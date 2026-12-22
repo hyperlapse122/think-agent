@@ -58,6 +58,7 @@ export default defineConfig({
 						"test/telegram.test.ts",
 						"test/telegram-restarts.test.ts",
 						"test/plans.test.ts",
+						"test/plans-restarts.test.ts",
 						"test/channels.test.ts",
 						"test/second-brain.test.ts",
 						"test/prompt-refresh.test.ts",
