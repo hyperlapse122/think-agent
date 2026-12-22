@@ -11,6 +11,8 @@ A personal agent on Cloudflare Workers, built with [`@cloudflare/think`](https:/
 - The agent searches the web with [Exa](https://exa.ai) through the same gateway. The gateway holds your Exa API key, so Exa bills the searches to your account.
 - The agent opens pages in [Browser Run](https://developers.cloudflare.com/browser-run/), so it can read pages that need JavaScript. PDFs, JSON, and anything the browser can't render are fetched directly.
 - The agent keeps files in its own Durable Object storage. It can read, search, write, edit, and delete them, and they persist between conversations. It can also run JavaScript against them in a [Dynamic Worker](https://developers.cloudflare.com/dynamic-workers/) without network access.
+- The agent's memory is [Second Brain](https://github.com/hyperlapse122/second-brain), another Worker in the same account, reached through a service binding. Your other agents read what it saves, and it reads what they save.
+- The model is offered Second Brain's `recall`, `get`, `remember`, `brief`, and `list_containers` tools. It looks up and calls the rest with `codemode`, a tool that runs JavaScript in a QuickJS sandbox inside the Durable Object. A script can call every other tool the agent has, under the same limits, and has no network access of its own.
 
 ## Set up
 
@@ -19,7 +21,8 @@ A personal agent on Cloudflare Workers, built with [`@cloudflare/think`](https:/
 3. Create a Cloudflare API token with these permissions, all **Edit**: **Workers Scripts**, **AI Gateway**, **Secrets Store**, and **Workers R2 Storage**.
 4. Run `pnpm install`.
 5. Copy `infra/.env.example` to `infra/.env` and fill in the values. You need an Anthropic API key and an Exa API key.
-6. Deploy:
+6. Deploy [Second Brain](https://github.com/hyperlapse122/second-brain) to the same account, or set `MEMORY_ENABLED=false` in `infra/.env`.
+7. Deploy:
 
    ```sh
    infra/deploy.sh apply
@@ -49,6 +52,13 @@ These settings are optional. To deploy, set them in `infra/.env` or as GitHub Ac
 | `AI_GATEWAY_ID` | `think-agent` |
 | `ASSISTANT_MODEL` | `claude-sonnet-5-6` |
 | `ASSISTANT_EFFORT` | `medium` |
+| `MEMORY_ENABLED` | `true` |
+| `SECOND_BRAIN_WORKER` | `second-brain` |
+| `OWNER_TIME_ZONE` | `UTC` |
+
+- `MEMORY_ENABLED` is `true` or `false`. With `false`, the Worker has no Second Brain binding, and the agent has no memory tools.
+- `SECOND_BRAIN_WORKER` is the name of the Second Brain Worker.
+- `OWNER_TIME_ZONE` is your IANA time zone name, such as `Europe/London`. The agent reads today's date in this zone.
 
 ## Continuous integration
 
@@ -62,8 +72,8 @@ Copy `apps/agent/.env.example` to `apps/agent/.env` and fill in the values. Depl
 | Command | Purpose |
 | --- | --- |
 | `pnpm check` | Check formatting, lint, and types |
-| `pnpm test` | Run the tests. They use a fake Telegram, model, web search, and browser |
-| `pnpm dev` | Run locally. Model calls, web searches, and page rendering go to the real Cloudflare account and cost money |
+| `pnpm test` | Run the tests. They use a fake Telegram, model, web search, browser, and Second Brain |
+| `pnpm dev` | Run locally. Model calls, web searches, and page rendering go to the real Cloudflare account and cost money. Memory calls go to your deployed Second Brain, and what the agent saves stays there |
 
 Telegram cannot reach a local server. While `pnpm dev` runs, send it an update yourself. The reply arrives in Telegram:
 
