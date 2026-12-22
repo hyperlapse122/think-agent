@@ -1,25 +1,51 @@
 import "../src/index.ts";
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { MockLanguageModelV4, simulateReadableStream } from "ai/test";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
-const model = vi.hoisted(() => ({ prompts: [] as Array<string> }));
+const model = vi.hoisted(() => ({
+	prompts: [] as Array<string>,
+	tools: [] as Array<Array<string>>,
+	// The model calls these, one per step, before it answers.
+	toolCalls: [] as Array<{ toolName: string; input: unknown }>,
+}));
+
+type Chunk =
+	Awaited<ReturnType<MockLanguageModelV4["doStream"]>>["stream"] extends ReadableStream<infer T>
+		? T
+		: never;
 
 vi.mock("../src/model.ts", () => ({
 	createModel: () =>
 		new MockLanguageModelV4({
-			doStream: async ({ prompt }) => {
+			doStream: async ({ prompt, tools = [] }) => {
 				model.prompts.push(JSON.stringify(prompt));
-				return {
-					stream: simulateReadableStream({
-						chunks: [
-							{ type: "stream-start", warnings: [] },
+				model.tools.push(tools.map((tool) => tool.name).sort());
+				const call = model.toolCalls.shift();
+				const content: Array<Chunk> = call
+					? [
+							{
+								type: "tool-call",
+								toolCallId: "call-1",
+								toolName: call.toolName,
+								input: JSON.stringify(call.input),
+							},
+						]
+					: [
 							{ type: "text-start", id: "1" },
 							{ type: "text-delta", id: "1", delta: "pong" },
 							{ type: "text-end", id: "1" },
+						];
+				return {
+					stream: simulateReadableStream<Chunk>({
+						chunks: [
+							{ type: "stream-start", warnings: [] },
+							...content,
 							{
 								type: "finish",
-								finishReason: { unified: "stop", raw: "end_turn" },
+								finishReason: call
+									? { unified: "tool-calls", raw: "tool_use" }
+									: { unified: "stop", raw: "end_turn" },
 								usage: {
 									inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
 									outputTokens: { total: 1, text: 1, reasoning: 0 },
@@ -81,9 +107,12 @@ function deliver(body: unknown, secret = "test-secret") {
 
 beforeEach(() => {
 	model.prompts.length = 0;
+	model.tools.length = 0;
+	model.toolCalls.length = 0;
 });
 afterEach(() => {
 	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
 });
 
 it("answers the owner once, even when Telegram delivers the update twice", async () => {
@@ -97,6 +126,31 @@ it("answers the owner once, even when Telegram delivers the update twice", async
 
 	expect(model.prompts).toHaveLength(1);
 	expect(model.prompts[0]).toContain("ping");
+});
+
+it("searches the web with the owner's Exa key and answers from the results", async () => {
+	const sent = fakeTelegram();
+	const search = vi.spyOn(env.AI, "websearch").mockImplementation(async ({ query }) =>
+		Response.json({
+			items: [{ url: "https://example.com/a", title: "A page", description: "Found on the web" }],
+			metadata: { query, requestId: "request-1", latencyMs: 1 },
+		}),
+	);
+	model.toolCalls.push({ toolName: "web_search", input: { query: "cloudflare think" } });
+
+	expect((await deliver(update(15, "What is new in Think?"))).status).toBe(200);
+	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
+
+	expect(search).toHaveBeenCalledExactlyOnceWith({
+		gatewayId: "think-agent",
+		provider: "exa",
+		byokAlias: "default",
+		limit: 5,
+		query: "cloudflare think",
+	});
+	expect(model.prompts).toHaveLength(2);
+	expect(model.prompts[1]).toContain("Found on the web");
+	expect(model.tools[0]).toEqual(["set_context", "web_search"]);
 });
 
 it("acknowledges strangers and group chats without answering", async () => {

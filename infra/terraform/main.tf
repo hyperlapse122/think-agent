@@ -24,6 +24,13 @@ locals {
     json   = "json"
     secret = "secret_text"
   }
+  # Each provider's API key, by the slug AI Gateway knows the provider by.
+  provider_keys = {
+    anthropic = var.anthropic_api_key
+    exa       = var.exa_api_key
+  }
+  provider_slugs = toset(keys(local.provider_keys))
+
   unsupported_env = [for name, entry in local.config.env : "${name} (${entry.type})" if !contains(keys(local.binding_types), entry.type)]
   missing_secrets = [for name, entry in local.config.env : name if entry.type == "secret" && !contains(keys(local.secrets), name)]
   bindings = [for name, entry in local.config.env : {
@@ -151,28 +158,35 @@ resource "cloudflare_ai_gateway" "agent" {
 
 # The gateway reads its key by name, and the naming scheme differs between accounts.
 # The provider doesn't expose the scheme, so a script asks the API.
-data "external" "anthropic_secret" {
-  program = ["bash", "${path.module}/../scripts/anthropic-secret-name.sh"]
+data "external" "provider_secret" {
+  for_each = local.provider_slugs
+
+  program = ["bash", "${path.module}/../scripts/provider-secret-name.sh"]
   query = {
     account_id = var.account_id
     # Unknown until the gateway exists, which defers this read to the apply.
-    gateway = cloudflare_ai_gateway.agent.internal_id
+    gateway  = cloudflare_ai_gateway.agent.internal_id
+    provider = each.key
   }
 }
 
-resource "cloudflare_secrets_store_secret" "anthropic" {
+resource "cloudflare_secrets_store_secret" "provider" {
+  for_each = local.provider_slugs
+
   account_id = var.account_id
   store_id   = local.store_id
-  name       = data.external.anthropic_secret.result.name
+  name       = data.external.provider_secret[each.key].result.name
   scopes     = ["ai_gateway"]
-  value      = var.anthropic_api_key
+  value      = local.provider_keys[each.key]
 }
 
 # The provider has no resource for a gateway's provider keys.
-resource "terraform_data" "anthropic_provider_key" {
+resource "terraform_data" "provider_key" {
+  for_each = local.provider_slugs
+
   triggers_replace = [
     cloudflare_ai_gateway.agent.internal_id,
-    cloudflare_secrets_store_secret.anthropic.id,
+    cloudflare_secrets_store_secret.provider[each.key].id,
   ]
 
   provisioner "local-exec" {
@@ -181,8 +195,19 @@ resource "terraform_data" "anthropic_provider_key" {
     environment = {
       ACCOUNT_ID = var.account_id
       GATEWAY_ID = cloudflare_ai_gateway.agent.id
+      PROVIDER   = each.key
     }
   }
+}
+
+moved {
+  from = cloudflare_secrets_store_secret.anthropic
+  to   = cloudflare_secrets_store_secret.provider["anthropic"]
+}
+
+moved {
+  from = terraform_data.anthropic_provider_key
+  to   = terraform_data.provider_key["anthropic"]
 }
 
 # random_id would print the secret as its ID.
@@ -211,6 +236,6 @@ resource "terraform_data" "telegram_webhook" {
   # Telegram sends updates as soon as the webhook is set, so it is set last.
   depends_on = [
     cloudflare_worker_version.agent,
-    terraform_data.anthropic_provider_key,
+    terraform_data.provider_key,
   ]
 }
