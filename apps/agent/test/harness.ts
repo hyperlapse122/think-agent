@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, vi } from "vite-plus/test";
 
 export const model = {
 	prompts: [] as Array<string>,
+	background: [] as Array<{ prompt: string; tools: number; maxOutputTokens?: number }>,
 	tools: [] as Array<Array<string>>,
 	// The model calls these, one per step, before it answers.
 	toolCalls: [] as Array<{ toolName: string; input: unknown }>,
@@ -16,17 +17,20 @@ type Chunk =
 
 export function createModel() {
 	return new MockLanguageModelV4({
-		doGenerate: async ({ prompt, tools = [] }) => {
-			model.prompts.push(JSON.stringify(prompt));
-			model.tools.push(tools.map((tool) => tool.name));
+		doGenerate: async ({ prompt, tools, maxOutputTokens }) => {
+			model.background.push({
+				prompt: JSON.stringify(prompt),
+				tools: tools?.length ?? 0,
+				maxOutputTokens,
+			});
 			return {
-				content: [{ type: "text", text: "Generated report" }],
+				content: [{ type: "text", text: "background result" }],
 				finishReason: { unified: "stop", raw: "end_turn" },
-				warnings: [],
 				usage: {
 					inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
 					outputTokens: { total: 1, text: 1, reasoning: 0 },
 				},
+				warnings: [],
 			};
 		},
 		doStream: async ({ prompt, tools = [] }) => {
@@ -130,6 +134,7 @@ export async function ask(id: number, text: string, sent: Array<string>) {
 export function resetFakes() {
 	beforeEach(() => {
 		model.prompts.length = 0;
+		model.background.length = 0;
 		model.tools.length = 0;
 		model.toolCalls.length = 0;
 	});

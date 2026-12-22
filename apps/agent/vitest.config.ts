@@ -48,6 +48,7 @@ export default defineConfig({
 					name: "memory",
 					include: [
 						"test/telegram.test.ts",
+						"test/plans.test.ts",
 						"test/channels.test.ts",
 						"test/second-brain.test.ts",
 						"test/prompt-refresh.test.ts",

@@ -9,6 +9,10 @@ import telegramMessenger from "@cloudflare/think/messengers/telegram";
 import { createCompactFunction } from "agents/sessions";
 import { webFetchTool } from "agents/webfetch/ai-sdk";
 import { webSearchTool } from "agents/websearch/ai-sdk";
+import { PlanRuntime } from "@h82/plans";
+import type { Plan } from "@h82/plans";
+import type { Schedule } from "agents";
+import { planTools } from "./plans.ts";
 import { generateText } from "ai";
 import type { ToolSet } from "ai";
 import { createCodemodeTool, directTools, namespaceSection } from "./codemode.ts";
@@ -56,6 +60,49 @@ export class Assistant extends Think<Env> {
 	});
 	// For the context blocks. getTools() sets it on each turn, before Think reads them.
 	private namespaces: Array<Namespace> = [];
+
+	private readonly plans = new PlanRuntime(
+		{
+			get: (id) => this.ctx.storage.kv.get<Plan>(`background-plan:${id}`),
+			save: (plan) => {
+				const kv = this.ctx.storage.kv;
+				this.ctx.storage.transactionSync(() => {
+					kv.put(`background-plan:${plan.id}`, plan);
+					if (plan.status === "active" || plan.status === "paused") {
+						kv.put("active-background-plan", plan.id);
+					} else if (kv.get<string>("active-background-plan") === plan.id) {
+						kv.delete("active-background-plan");
+					}
+				});
+			},
+			active: () => {
+				const kv = this.ctx.storage.kv;
+				const id = kv.get<string>("active-background-plan");
+				return id === undefined ? undefined : kv.get<Plan>(`background-plan:${id}`);
+			},
+			flush: () => this.ctx.storage.sync(),
+		},
+		async (goal, prompt) =>
+			(
+				await generateText({
+					model: this.getModel(),
+					system:
+						"Perform one read-only analysis or drafting task. Return the result as text. You have no access to files, messages or external services.",
+					prompt: JSON.stringify({ goal, task: prompt }),
+					maxOutputTokens: 1000,
+					maxRetries: 0,
+					abortSignal: AbortSignal.timeout(20_000),
+				})
+			).text,
+	);
+
+	async advancePlan(id: string, schedule: Schedule<string>) {
+		await this.plans.tick(id);
+		const plan = this.plans.status(id);
+		if (plan?.status !== "active" && plan?.status !== "paused") {
+			await this.cancelSchedule(schedule.id);
+		}
+	}
 
 	override getModel() {
 		return createModel(this.env);
@@ -140,6 +187,9 @@ export class Assistant extends Think<Env> {
 		const own = {
 			...web,
 			...this.getReminderTools(),
+			...planTools(this.plans, async (id) => {
+				await this.scheduleEvery(30, "advancePlan", id);
+			}),
 			exec: createExecTool(this.workspace),
 		};
 		if (!this.env.SECOND_BRAIN) {

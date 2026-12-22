@@ -68,3 +68,27 @@ requests without sending messages. Record evidence here before closing each row.
 ## Progress
 
 Integration branch published. Baseline passed all 32 tests. Source comparisons in progress.
+
+### Background plans
+
+Ask the Assistant to start a background plan with independent analysis or
+drafting tasks. Save the returned plan ID to check its status and retrieve the
+results, including after completion. Ask to pause, resume, cancel, or replace
+unfinished tasks. Replacement keeps completed results and the original call
+budget.
+
+The Assistant runs one active or paused plan per Durable Object. A plan can
+start with up to six tasks. The scheduler runs up to two tasks per 30-second
+tick. Each task sees its prompt and the plan goal and uses the configured
+Assistant model with a 1,000-output-token cap and a 20-second deadline. Workers
+produce text without tools, workspace access, conversation history, or
+automatic Telegram delivery. The configured model route can make one fallback
+attempt per call. The plan reserves at most 12 calls across all revisions and
+restarts.
+
+Pause leaves in-flight calls eligible to save results. Cancellation and task
+replacement discard late results for abandoned work. A restart retains
+completed checkpoints and can retry interrupted tasks with a new reservation
+from the same budget. Failed model calls appear in status. Ask to replace
+unfinished work while the plan is active or paused, or start a new plan once
+it reaches a terminal state.
