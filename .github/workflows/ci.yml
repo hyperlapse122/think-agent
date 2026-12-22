@@ -41,7 +41,7 @@ jobs:
         run: pnpm exec cf workers types && pnpm exec vp check --no-fmt
       - name: Test
         if: ${{ !cancelled() }}
-        run: pnpm test
+        run: pnpm test --no-file-parallelism
       - name: Build
         if: ${{ !cancelled() }}
         run: pnpm exec cf build
