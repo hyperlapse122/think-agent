@@ -17,6 +17,7 @@ function worker(
 	config: boolean | string,
 	workers: Array<typeof secondBrain> = [],
 	ownerMedia = "false",
+	workspace = "",
 ) {
 	return cloudflareTest({
 		config,
@@ -29,6 +30,7 @@ function worker(
 			},
 			bindings: {
 				AI_GATEWAY_ID: "think-agent",
+				SECOND_BRAIN_CONTEXT_WORKSPACE: workspace,
 				// UTC+14, so its date often differs from the date in UTC.
 				OWNER_TIME_ZONE: "Pacific/Kiritimati",
 				TELEGRAM_BOT_TOKEN: "1:test",
@@ -67,7 +69,11 @@ export default defineConfig({
 				test: { name: "owner-media", include: ["test/owner-media.test.ts"], testTimeout },
 			},
 			{
-				plugins: [worker("test/memory-off.config.ts")],
+				plugins: [worker(true, [secondBrain], "false", "personal")],
+				test: { name: "scoped-memory", include: ["test/scoped-memory.test.ts"], testTimeout },
+			},
+			{
+				plugins: [worker("test/memory-off.config.ts", [], "false", "personal")],
 				test: { name: "memory-off", include: ["test/memory-off.test.ts"], testTimeout },
 			},
 		],

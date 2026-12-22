@@ -40,6 +40,7 @@ export default defineConfig({
 					dev: { remote: true },
 				}),
 			RELEASE_SHA: bindings.text(process.env.GITHUB_SHA ?? "local"),
+			SECOND_BRAIN_CONTEXT_WORKSPACE: bindings.text(settings.SECOND_BRAIN_CONTEXT_WORKSPACE ?? ""),
 			AI_GATEWAY_ID: bindings.text(settings.AI_GATEWAY_ID),
 			ASSISTANT_EFFORT: bindings.text(settings.ASSISTANT_EFFORT),
 			ASSISTANT_MODEL: bindings.text(settings.ASSISTANT_MODEL),
