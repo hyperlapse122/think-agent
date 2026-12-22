@@ -2,9 +2,11 @@
 
 A personal agent on Cloudflare Workers, built with [`@cloudflare/think`](https://github.com/cloudflare/agents/tree/main/packages/think) and used through Telegram.
 
+[Architecture and recovery](docs/platform.md) · [Plugins and skills](docs/extensions.md) · [Hermes comparison](docs/hermes.md) · [OpenClaw comparison](docs/openclaw.md)
+
 ## How it works
 
-- Telegram sends each message to `POST /messengers/telegram/webhook` on the Worker. All other requests get a 404.
+- Telegram sends each message to `POST /messengers/telegram/webhook` on the Worker. GET /healthz returns the release identifier. Other routes return 404.
 - The Worker checks the webhook secret, then passes the message to the `Assistant` Durable Object.
 - Only private messages from `TELEGRAM_OWNER_ID` reach the agent. All other messages are dropped.
 - The default model is Claude Sonnet 5.6, called through AI Gateway. The gateway holds the Anthropic API key.
@@ -13,6 +15,19 @@ A personal agent on Cloudflare Workers, built with [`@cloudflare/think`](https:/
 - The agent keeps files in its own Durable Object storage. It can read, search, write, edit, and delete them, and they persist between conversations. It can also run JavaScript against them in a [Dynamic Worker](https://developers.cloudflare.com/dynamic-workers/) without network access.
 - The agent's memory is [Second Brain](https://github.com/hyperlapse122/second-brain), another Worker in the same account, reached through a service binding. Your other agents read what it saves, and it reads what they save.
 - The model is offered Second Brain's `recall`, `get`, `remember`, `brief`, and `list_containers` tools. It looks up and calls the rest with `codemode`, a tool that runs JavaScript in a QuickJS sandbox inside the Durable Object. A script can call every other tool the agent has, under the same limits, and has no network access of its own.
+
+## Background work and model limits
+
+Ask for a background plan with up to six independent drafting or analysis
+tasks. Keep its ID to inspect results, pause, revise, resume or cancel it.
+Tasks run without tools. Use a reminder for scheduled Telegram delivery.
+
+Set `ASSISTANT_MAX_OUTPUT_TOKENS` to a positive integer to cap each model
+call. It does not bound the total cost of a conversation. Set
+`ASSISTANT_FALLBACK_MODEL` to a Workers AI model ID to allow one fallback
+on a transient failure before substantive output. Enable
+`ASSISTANT_FALLBACK_TOOLS=true` only for a fallback that supports tool
+calls. Otherwise requests containing tools stay on the primary provider.
 
 ## Set up
 
