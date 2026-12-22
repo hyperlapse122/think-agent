@@ -41,6 +41,7 @@ const testTimeout = 15_000;
 export default defineConfig({
 	test: {
 		projects: [
+			{ test: { name: "models", include: ["test/model.test.ts"] } },
 			{
 				plugins: [worker(true, [secondBrain])],
 				test: {

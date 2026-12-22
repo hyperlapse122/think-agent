@@ -42,6 +42,11 @@ export default defineConfig({
 			AI_GATEWAY_ID: bindings.text(settings.AI_GATEWAY_ID),
 			ASSISTANT_EFFORT: bindings.text(settings.ASSISTANT_EFFORT),
 			ASSISTANT_MODEL: bindings.text(settings.ASSISTANT_MODEL),
+			ASSISTANT_FALLBACK_MODEL: bindings.text(settings.ASSISTANT_FALLBACK_MODEL ?? ""),
+			ASSISTANT_FALLBACK_TOOLS: bindings.text(settings.ASSISTANT_FALLBACK_TOOLS),
+			ASSISTANT_MAX_OUTPUT_TOKENS: bindings.text(
+				String(settings.ASSISTANT_MAX_OUTPUT_TOKENS ?? ""),
+			),
 			OWNER_TIME_ZONE: bindings.text(settings.OWNER_TIME_ZONE),
 			TELEGRAM_BOT_TOKEN: bindings.secret(),
 			TELEGRAM_OWNER_ID: bindings.secret(),

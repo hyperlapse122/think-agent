@@ -209,6 +209,9 @@ importers:
       '@h82/channels':
         specifier: workspace:*
         version: link:../../packages/channels
+      '@h82/models':
+        specifier: workspace:*
+        version: link:../../packages/models
       '@platformatic/vfs':
         specifier: ^0.4.1
         version: 0.4.1
@@ -251,6 +254,15 @@ importers:
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))
 
   packages/channels: {}
+
+  packages/models:
+    dependencies:
+      '@ai-sdk/provider':
+        specifier: 4.0.43
+        version: 4.0.43
+      '@ai-sdk/provider-utils':
+        specifier: 5.0.98
+        version: 5.0.98(zod@4.6.7)
 
 packages:
 

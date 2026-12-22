@@ -17,6 +17,7 @@
 		"@cloudflare/think": "0.26.0",
 		"@earendil-works/pi-codemode": "1.11.0",
 		"@h82/channels": "workspace:*",
+		"@h82/models": "workspace:*",
 		"@platformatic/vfs": "^0.4.1",
 		"agents": "0.37.1",
 		"ai": "^7.1.16",
