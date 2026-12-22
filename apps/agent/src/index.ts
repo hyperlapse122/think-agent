@@ -26,17 +26,30 @@ export default {
 			return new Response(null, { status: 200 });
 		}
 		const assistant = await getAgentByName(ctx.exports.Assistant, route.session);
-		if (route.command) {
-			const text = await assistant.manageSkills(route.command);
-			return Response.json({ method: "sendMessage", chat_id: env.TELEGRAM_OWNER_ID, text });
+		try {
+			if (route.status) {
+				const text = await assistant.ownerStatus();
+				return Response.json(
+					{ method: "sendMessage", chat_id: env.TELEGRAM_OWNER_ID, text },
+					{ headers: { "cache-control": "no-store" } },
+				);
+			}
+			if (route.command) {
+				const text = await assistant.manageSkills(route.command);
+				return Response.json({ method: "sendMessage", chat_id: env.TELEGRAM_OWNER_ID, text });
+			}
+			if (route.urls.length) {
+				await assistant.allowUrls(route.urls);
+			}
+			const media = env.TELEGRAM_OWNER_MEDIA === "true" && mediaUpdate(update);
+			const response = media
+				? await assistant.handleOwnerMedia(media, request)
+				: await assistant.fetch(request);
+			await assistant.recordWebhook(response.ok);
+			return response;
+		} catch {
+			await assistant.recordWebhook(false);
+			return new Response(null, { status: 500 });
 		}
-		if (route.urls.length) {
-			await assistant.allowUrls(route.urls);
-		}
-		const media = env.TELEGRAM_OWNER_MEDIA === "true" && mediaUpdate(update);
-		if (media) {
-			return assistant.handleOwnerMedia(media, request);
-		}
-		return assistant.fetch(request);
 	},
 } satisfies ExportedHandler<Env>;

@@ -60,6 +60,7 @@ export default defineConfig({
 						"test/second-brain.test.ts",
 						"test/prompt-refresh.test.ts",
 						"test/extensions.test.ts",
+						"test/operations.test.ts",
 					],
 					testTimeout,
 				},

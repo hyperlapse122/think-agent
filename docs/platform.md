@@ -157,3 +157,27 @@ The smoke checks do not exercise live inference, memory or Telegram delivery.
 - #19 adds capability-scoped actions and owner-managed procedures.
 - #20 adds opt-in media. A failed forward consumes an attempt and permits retry.
 - #21 adds post-apply verification. #22 adds scoped recall. Confirm the live SHA in the main deploy job before switching off any previous runner.
+
+### Owner operations
+
+Send `/status` in the bot’s private Telegram chat. The Worker verifies the
+webhook secret and configured owner before returning the reply through Telegram.
+The command bypasses model calls, tools, and conversation history.
+
+The assistant keeps up to 100 recent audit events in its Durable Object.
+Events contain a timestamp, a fixed event type, and either a webhook outcome
+or numeric token totals where applicable. They exclude messages, command
+arguments, URLs, identifiers, model names, credentials, and error details.
+The public health endpoint continues to report the release only.
+
+Status counts webhook dispatch failures and model completions within the retained
+events. Token totals use provider-reported completion usage. Missing or invalid
+counts contribute zero and each count is capped at one billion. Failed or
+interrupted model calls without a completion are absent. Webhook outcomes count
+dispatch attempts, including retries, and do not confirm Telegram delivery.
+The audit has a count limit and no time-based expiration.
+
+The synthetic evaluation fixtures in `apps/agent/test/operations.test.ts` cover
+owner and non-owner requests, group requests, bad webhook secrets, command
+bypass, content redaction, and eviction. Run them from `apps/agent` with
+`pnpm test test/operations.test.ts`.

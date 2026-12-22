@@ -19,6 +19,7 @@ import { createCodemodeTool, directTools, namespaceSection } from "./codemode.ts
 import type { Namespace } from "./codemode.ts";
 import { createExecTool } from "./exec.ts";
 import { extensionTool } from "./extensions.ts";
+import { Operations } from "./operations.ts";
 import { createModel } from "./model.ts";
 import { reminderTools } from "./reminders.ts";
 import type { Reminder, ReminderSchedule } from "./reminders.ts";
@@ -45,6 +46,18 @@ function today(timeZone: string) {
 }
 
 export class Assistant extends Think<Env> {
+	private operations = new Operations(this.ctx.storage);
+
+	recordWebhook(accepted: boolean) {
+		this.operations.record({ kind: "webhook", outcome: accepted ? "accepted" : "failed" });
+	}
+
+	ownerStatus() {
+		const text = this.operations.status();
+		this.operations.record({ kind: "status" });
+		return text;
+	}
+
 	// MCP tools will sit behind one gated tool, so that adding a server never
 	// changes the tool list and the prompt cache survives.
 	override includeMcpTools = false;
@@ -110,7 +123,7 @@ export class Assistant extends Think<Env> {
 	}
 
 	override getModel() {
-		return createModel(this.env);
+		return createModel(this.env, (input, output) => this.operations.recordUsage(input, output));
 	}
 
 	override getSystemPrompt() {
