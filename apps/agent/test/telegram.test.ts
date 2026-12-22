@@ -468,3 +468,12 @@ it("keeps /speak on the normal text route with owner media disabled", async () =
 	expect(model.prompts[0]).toContain("/speak hello");
 	expect(ai).not.toHaveBeenCalled();
 });
+
+it("reports only the release without invoking the assistant", async () => {
+	const response = await exports.default.fetch("https://agent.test/healthz");
+	expect(response.headers.get("cache-control")).toBe("no-store");
+	expect(await response.json()).toEqual({ release: env.RELEASE_SHA });
+	expect(env.RELEASE_SHA).toBeTruthy();
+	expect((await deliver(update(601, "ignored"), "wrong")).status).toBe(401);
+	expect(model.prompts).toEqual([]);
+});

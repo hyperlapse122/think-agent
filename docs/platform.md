@@ -92,3 +92,32 @@ completed checkpoints and can retry interrupted tasks with a new reservation
 from the same budget. Failed model calls appear in status. Ask to replace
 unfinished work while the plan is active or paused, or start a new plan once
 it reaches a terminal state.
+
+## Deployment verification
+
+The deploy job runs after CI and only on main. The build stores the Actions
+commit in RELEASE_SHA. After Terraform applies, the job reads the sensitive
+worker_origin output without printing the hostname. It retries two checks for
+up to 90 seconds while the new release propagates.
+
+1. GET /healthz must return only the expected release identifier. This route
+   skips inference and storage and disables response caching.
+2. POST /messengers/telegram/webhook without a secret must return 401 before
+   reading a message. This check sends nothing to Telegram.
+
+Run `infra/scripts/smoke.sh "$WORKER_ORIGIN" "$EXPECTED_SHA"` to repeat the
+checks. The script requires Bash, curl and jq. A failed smoke step can mean
+Terraform already changed production. Check the release ID before retrying.
+If the new Worker is serving and failing, revert the release through a reviewed
+PR and verify the resulting revert commit. Do not destroy Terraform resources,
+replace the Assistant namespace or rotate bot credentials during rollback.
+The smoke checks do not exercise live inference, memory or Telegram delivery.
+
+## Stack 15 progress
+
+- Merged to integration through #17. Channel routing, source comparisons,
+  optional fallback, token ceilings and scheduled delivery passed review.
+- #18 adds background execution. The last checkpoint now finalizes a plan.
+- #19 adds capability-scoped actions and owner-managed procedures.
+- #20 adds opt-in media. A failed forward consumes an attempt and permits retry.
+- Release verification awaits a main deployment. Production remains unchanged.

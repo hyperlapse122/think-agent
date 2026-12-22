@@ -92,3 +92,8 @@ if [[ -n ${GITHUB_ACTIONS-} ]]; then
 else
 	terraform -chdir="$infra/terraform" "$command" "$@"
 fi
+
+if [[ $command == apply && ${GITHUB_ACTIONS-} == true ]]; then
+	origin=$(terraform -chdir="$infra/terraform" output -raw worker_origin)
+	"$infra/scripts/smoke.sh" "$origin" "$GITHUB_SHA"
+fi
