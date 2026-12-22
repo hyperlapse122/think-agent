@@ -1,4 +1,4 @@
-import { bindings, defineConfig, exports, triggers } from "cf/config";
+import { bindings, defineConfig, exports } from "cf/config";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
 export default defineConfig({
@@ -7,10 +7,8 @@ export default defineConfig({
 		compatibilityDate: "2026-12-16",
 		compatibilityFlags: ["nodejs_compat"],
 		entrypoint,
-		// No public endpoint: the cron trigger is the only way in.
-		workersDev: false,
+		workersDev: true,
 		previewUrls: false,
-		triggers: [triggers.scheduled({ schedule: "* * * * *" })],
 		observability: {
 			enabled: true,
 			logs: { enabled: true },
@@ -24,6 +22,7 @@ export default defineConfig({
 			AI: bindings.ai({ dev: { remote: true } }),
 			TELEGRAM_BOT_TOKEN: bindings.secret(),
 			TELEGRAM_OWNER_ID: bindings.secret(),
+			TELEGRAM_WEBHOOK_SECRET: bindings.secret(),
 		},
 	},
 });

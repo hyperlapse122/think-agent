@@ -11,7 +11,11 @@ export default defineConfig({
 				durableObjects: {
 					MESSENGER_STATE: { className: "ThinkMessengerStateAgent", useSQLite: true },
 				},
-				bindings: { TELEGRAM_BOT_TOKEN: "1:test", TELEGRAM_OWNER_ID: "42" },
+				bindings: {
+					TELEGRAM_BOT_TOKEN: "1:test",
+					TELEGRAM_OWNER_ID: "42",
+					TELEGRAM_WEBHOOK_SECRET: "test-secret",
+				},
 			},
 		}),
 	],

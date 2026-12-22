@@ -1,14 +1,22 @@
 import { getAgentByName } from "agents";
+import { hasWebhookSecret, isFromOwner, TELEGRAM_WEBHOOK_PATH } from "./telegram.ts";
 
 export { ThinkMessengerStateAgent } from "@cloudflare/think/messengers";
 export { Assistant } from "./assistant.ts";
 
-/** Ends each poll just before the next cron tick, so two never overlap. */
-const POLL_WINDOW_MS = 55_000;
-
 export default {
-	async scheduled(controller, _env, ctx) {
+	async fetch(request, env, ctx) {
+		if (request.method !== "POST" || new URL(request.url).pathname !== TELEGRAM_WEBHOOK_PATH) {
+			return new Response(null, { status: 404 });
+		}
+		if (!(await hasWebhookSecret(request, env.TELEGRAM_WEBHOOK_SECRET))) {
+			return new Response(null, { status: 401 });
+		}
+		if (!isFromOwner(await request.clone().json(), env.TELEGRAM_OWNER_ID)) {
+			// Telegram resends an update until it gets a 2xx response.
+			return new Response(null, { status: 200 });
+		}
 		const assistant = await getAgentByName(ctx.exports.Assistant, "main");
-		await assistant.pollTelegram(controller.scheduledTime + POLL_WINDOW_MS);
+		return assistant.fetch(request);
 	},
 } satisfies ExportedHandler<Env>;

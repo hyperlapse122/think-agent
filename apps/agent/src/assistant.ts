@@ -4,9 +4,7 @@ import telegramMessenger from "@cloudflare/think/messengers/telegram";
 import { createCompactFunction } from "agents/sessions";
 import { generateText } from "ai";
 import { createModel } from "./model.ts";
-import { getUpdates, isFromOwner } from "./telegram.ts";
 
-const TELEGRAM_OFFSET_KEY = "telegram:offset";
 const COMPACT_AFTER_TOKENS = 60_000;
 
 export class Assistant extends Think<Env> {
@@ -15,9 +13,6 @@ export class Assistant extends Think<Env> {
 	override includeMcpTools = false;
 	// Shortening old tool results rewrites the cached prefix. Compaction bounds the history instead.
 	override truncationStep = Number.POSITIVE_INFINITY;
-
-	// Only pollTelegram knows this, so no other request can pose as Telegram.
-	readonly #ingressToken = crypto.randomUUID();
 
 	override getModel() {
 		return createModel(this.env.AI);
@@ -63,33 +58,9 @@ export class Assistant extends Think<Env> {
 			telegram: telegramMessenger({
 				token: this.env.TELEGRAM_BOT_TOKEN,
 				userName: "think_agent",
-				secretToken: this.#ingressToken,
+				secretToken: this.env.TELEGRAM_WEBHOOK_SECRET,
 				conversation: "self",
 			}),
 		};
-	}
-
-	/** Feeds the owner's Telegram messages to Think's own webhook route until `deadline`. */
-	async pollTelegram(deadline: number): Promise<void> {
-		let secondsLeft = Math.floor((deadline - Date.now()) / 1000);
-		while (secondsLeft > 0) {
-			const offset = await this.ctx.storage.get<number>(TELEGRAM_OFFSET_KEY);
-			for (const update of await getUpdates(this.env.TELEGRAM_BOT_TOKEN, offset, secondsLeft)) {
-				if (isFromOwner(update, this.env.TELEGRAM_OWNER_ID)) {
-					const response = await this.onRequest(
-						new Request("https://assistant/messengers/telegram/webhook", {
-							method: "POST",
-							headers: { "x-telegram-bot-api-secret-token": this.#ingressToken },
-							body: JSON.stringify(update),
-						}),
-					);
-					if (!response.ok) {
-						throw new Error(`Telegram update ${update.update_id} rejected: ${response.status}`);
-					}
-				}
-				await this.ctx.storage.put(TELEGRAM_OFFSET_KEY, update.update_id + 1);
-			}
-			secondsLeft = Math.floor((deadline - Date.now()) / 1000);
-		}
 	}
 }
