@@ -193,6 +193,15 @@ it("keeps the start and the end of a script's output that is over the limit", as
 	expect(toolResults()).not.toContain("-".repeat(50));
 });
 
+it("never gives the model half of an emoji that a script cut", async () => {
+	const sent = fakeTelegram();
+	runScripts(`return "party 🎉".slice(0, 7);`, `throw new Error("party 🎉".slice(0, 7));`);
+
+	await ask(115, "Shorten it", sent);
+
+	expect(toolResults().match(/party \uFFFD/gu)).toHaveLength(2);
+});
+
 it("dates a message in the owner's time zone", async () => {
 	const sent = fakeTelegram();
 	// Monday in UTC, and already Tuesday at UTC+14.

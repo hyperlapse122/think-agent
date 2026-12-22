@@ -74,9 +74,7 @@ function truncate(text: string, maxTokens: number) {
 		`Total output lines: ${text.split("\n").length}`,
 		"",
 		`${text.slice(0, head)}…${tokens(text.length - budget)} tokens truncated…${text.slice(text.length - tail)}`,
-	]
-		.join("\n")
-		.toWellFormed();
+	].join("\n");
 }
 
 function describeFailure({ error, calls }: Extract<CodemodeResult, { ok: false }>) {
@@ -202,10 +200,11 @@ export function createCodemodeTool({
 			} finally {
 				await sandbox.close();
 			}
+			// Half of a cut emoji would stay in the conversation, and it isn't valid in a model request.
 			const output = truncate(
 				formatResult(result),
 				source.options.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
-			);
+			).toWellFormed();
 			if (!result.ok) {
 				throw new Error(output);
 			}
