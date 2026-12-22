@@ -17,6 +17,9 @@ agents.lock
 # Node.js
 node_modules/
 
+# Package builds
+dist/
+
 # dotenv
 .env*
 !.env.example

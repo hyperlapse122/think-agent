@@ -5,7 +5,12 @@ export interface IncomingMessage {
 	caption?: string;
 }
 
-export function routeOwnerMessage(message: IncomingMessage, owner: string) {
+export interface OwnerRoute {
+	session: string;
+	urls: Array<string>;
+}
+
+export function routeOwnerMessage(message: IncomingMessage, owner: string): OwnerRoute | undefined {
 	if (!owner || !message.direct || message.sender !== owner) {
 		return;
 	}
