@@ -37,6 +37,7 @@ function worker(
 				TELEGRAM_OWNER_MEDIA: ownerMedia,
 				TELEGRAM_OWNER_ID: "42",
 				TELEGRAM_WEBHOOK_SECRET: "test-secret",
+				OWNER_EVENT_SECRET: "event-secret",
 			},
 		},
 	});
@@ -61,6 +62,7 @@ export default defineConfig({
 						"test/prompt-refresh.test.ts",
 						"test/extensions.test.ts",
 						"test/operations.test.ts",
+						"test/events.test.ts",
 					],
 					testTimeout,
 				},

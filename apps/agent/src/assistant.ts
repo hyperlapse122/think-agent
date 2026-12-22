@@ -18,6 +18,8 @@ import type { ToolSet } from "ai";
 import { createCodemodeTool, directTools, namespaceSection } from "./codemode.ts";
 import type { Namespace } from "./codemode.ts";
 import { createExecTool } from "./exec.ts";
+import { EVENT_LIMIT, EVENT_WINDOW_MS } from "./events.ts";
+import type { EventReceipt, OwnerEvent } from "./events.ts";
 import { extensionTool } from "./extensions.ts";
 import { Operations } from "./operations.ts";
 import { createModel } from "./model.ts";
@@ -31,6 +33,7 @@ import { memoryContext, readSecondBrain, secondBrainNamespace } from "./second-b
 import { createBrowserWebFetch } from "./web-fetch.ts";
 
 const COMPACT_AFTER_TOKENS = 60_000;
+const EVENT_RECEIPTS_KEY = "owner-event-receipts";
 const PROMPT_SHAPE_KEY = "prompt-shape";
 
 /** A block whose changes are appended to the conversation, so the cached prefix stays. */
@@ -273,6 +276,43 @@ export class Assistant extends Think<Env> {
 				kv: this.ctx.storage.kv,
 			}),
 		};
+	}
+
+	enqueueOwnerEvent(event: OwnerEvent) {
+		return this.ctx.blockConcurrencyWhile(async () => {
+			const kv = this.ctx.storage.kv;
+			const now = Date.now();
+			const receipts = (kv.get<Array<EventReceipt>>(EVENT_RECEIPTS_KEY) ?? []).filter(
+				(receipt) => receipt.expires > now,
+			);
+			if (receipts.some((receipt) => receipt.id === event.id)) {
+				return 200;
+			}
+			if (receipts.length >= EVENT_LIMIT) {
+				return 429;
+			}
+			const expires = now + EVENT_WINDOW_MS;
+			await this.schedule(1, "deliverOwnerEvent", { id: event.id, expires });
+			receipts.push({ ...event, expires });
+			kv.put(EVENT_RECEIPTS_KEY, receipts);
+			return 202;
+		});
+	}
+
+	async deliverOwnerEvent({ id, expires }: Pick<EventReceipt, "id" | "expires">) {
+		const kv = this.ctx.storage.kv;
+		const receipts = kv.get<Array<EventReceipt>>(EVENT_RECEIPTS_KEY) ?? [];
+		const receipt = receipts.find((entry) => entry.id === id && entry.expires === expires);
+		if (!receipt?.text) {
+			return;
+		}
+		const { text } = receipt;
+		delete receipt.text;
+		kv.put(EVENT_RECEIPTS_KEY, receipts);
+		await this.ctx.storage.sync();
+		if (this.env.OWNER_EVENT_SECRET && receipt.expires > Date.now()) {
+			await sendReminder(this.env, `Event: ${text}`, true);
+		}
 	}
 
 	async deliverReminder(reminder: Reminder, schedule: ReminderSchedule) {
