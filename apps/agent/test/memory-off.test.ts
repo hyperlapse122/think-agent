@@ -17,6 +17,7 @@ it("answers without memory tools or instructions when memory is off", async () =
 	expect(env.SECOND_BRAIN).toBeUndefined();
 	expect(model.tools[0]).toEqual([
 		"cancel_reminder",
+		"control_plan",
 		"delete",
 		"edit",
 		"exec",
@@ -24,8 +25,11 @@ it("answers without memory tools or instructions when memory is off", async () =
 		"grep",
 		"list_reminders",
 		"ls",
+		"plan_status",
 		"read",
+		"replan",
 		"schedule_reminder",
+		"start_plan",
 		"web_fetch",
 		"web_search",
 		"write",

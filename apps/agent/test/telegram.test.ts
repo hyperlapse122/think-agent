@@ -49,6 +49,7 @@ it("searches the web with the owner's Exa key and answers from the results", asy
 	expect(model.tools[0]).toEqual([
 		"cancel_reminder",
 		"codemode",
+		"control_plan",
 		"delete",
 		"edit",
 		"exec",
@@ -56,13 +57,16 @@ it("searches the web with the owner's Exa key and answers from the results", asy
 		"grep",
 		"list_reminders",
 		"ls",
+		"plan_status",
 		"read",
+		"replan",
 		"schedule_reminder",
 		"second_brain__brief",
 		"second_brain__get",
 		"second_brain__list_containers",
 		"second_brain__recall",
 		"second_brain__remember",
+		"start_plan",
 		"web_fetch",
 		"web_search",
 		"write",
@@ -449,7 +453,7 @@ it("generates scheduled reports without tools", async () => {
 		await instance.deliverReminder(reminder, job);
 		await instance.cancelSchedule(job.id);
 	});
-	expect(sent.join()).toContain("Generated report");
-	expect(model.prompts[0]).toContain("Plan my day");
-	expect(model.tools).toEqual([[]]);
+	expect(sent.join()).toContain("background result");
+	expect(model.background[0]?.prompt).toContain("Plan my day");
+	expect(model.background[0]?.tools).toBe(0);
 });
