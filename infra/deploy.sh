@@ -74,6 +74,8 @@ esac
 # An empty value counts as unset, and stops apps/agent/.env, the file for `pnpm dev`, from filling it in.
 export WORKER_NAME=${WORKER_NAME-} AI_GATEWAY_ID=${AI_GATEWAY_ID-}
 export ASSISTANT_MODEL=${ASSISTANT_MODEL-} ASSISTANT_EFFORT=${ASSISTANT_EFFORT-}
+export MEMORY_ENABLED=${MEMORY_ENABLED-} SECOND_BRAIN_WORKER=${SECOND_BRAIN_WORKER-}
+export OWNER_TIME_ZONE=${OWNER_TIME_ZONE-}
 (cd "$infra/../apps/agent" && pnpm exec cf build)
 
 terraform -chdir="$infra/terraform" init -input=false -reconfigure -backend-config="bucket=$bucket"

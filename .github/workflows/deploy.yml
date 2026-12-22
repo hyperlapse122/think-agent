@@ -45,3 +45,6 @@ jobs:
           AI_GATEWAY_ID: ${{ vars.AI_GATEWAY_ID }}
           ASSISTANT_MODEL: ${{ vars.ASSISTANT_MODEL }}
           ASSISTANT_EFFORT: ${{ vars.ASSISTANT_EFFORT }}
+          MEMORY_ENABLED: ${{ vars.MEMORY_ENABLED }}
+          SECOND_BRAIN_WORKER: ${{ vars.SECOND_BRAIN_WORKER }}
+          OWNER_TIME_ZONE: ${{ vars.OWNER_TIME_ZONE }}
