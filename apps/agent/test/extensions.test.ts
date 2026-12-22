@@ -1,5 +1,8 @@
 import "../src/index.ts";
-import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
+import { getAgentByName } from "agents";
+import { Skills } from "../src/skills.ts";
+import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 import { ask, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
@@ -114,4 +117,43 @@ it("requires owner review, prevents stale approval, and restores a previous revi
 	model.toolCalls.push(read);
 	await ask(messageId++, "Use the approved procedure", sent);
 	expect(model.prompts.at(-1)).toContain('"procedure":"Lead with calendar items."');
+});
+
+it("rejects duplicate approvals and frees pending capacity after owner decisions", async () => {
+	const assistant = await getAgentByName(exports.Assistant, "skill-capacity");
+	await runInDurableObject(assistant, async (_, state) => {
+		const skills = new Skills(state.storage.kv);
+		const execute = skills.tool().execute;
+		if (!execute) {
+			throw new Error("Missing skills tool");
+		}
+		const propose = async (name: string) =>
+			execute(
+				{
+					request: {
+						operation: "propose",
+						name,
+						description: "Daily plan",
+						body: "List meetings",
+						reason: "New format",
+					},
+				},
+				{ toolCallId: crypto.randomUUID(), messages: [], context: {} },
+			);
+		const first = z.object({ pending: z.string() }).parse(await propose("first")).pending;
+		for (let i = 1; i < 10; i++) {
+			expect(await propose("draft-" + i)).toHaveProperty("pending");
+		}
+		expect(await propose("overflow")).toHaveProperty("error");
+		expect(skills.ownerCommand("/skills approve " + first)).toContain("Activated first");
+		expect(skills.ownerCommand("/skills approve " + first)).toContain("no longer pending");
+		expect(skills.ownerCommand("/skills undo " + first)).toBe("Deactivated first.");
+		expect(
+			await execute(
+				{ request: { operation: "list" } },
+				{ toolCallId: crypto.randomUUID(), messages: [], context: {} },
+			),
+		).toEqual([]);
+		expect(await propose("overflow")).toHaveProperty("pending");
+	});
 });
