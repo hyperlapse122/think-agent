@@ -477,3 +477,28 @@ it("reports only the release without invoking the assistant", async () => {
 	expect((await deliver(update(601, "ignored"), "wrong")).status).toBe(401);
 	expect(model.prompts).toEqual([]);
 });
+
+it(
+	"drains a queued message without resending an unconfirmed Telegram reply",
+	{ timeout: 60_000 },
+	async () => {
+		const ack = Promise.withResolvers<void>();
+		const sent = fakeTelegram(undefined, ack.promise);
+		try {
+			expect((await deliver(update(501, "first"))).status).toBe(200);
+			await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
+			await abortAllDurableObjects();
+		} finally {
+			ack.resolve();
+		}
+
+		model.answer = "next answer";
+		expect((await deliver(update(502, "second"))).status).toBe(200);
+		// The patched Chat SDK polls for the abandoned lock (30 s TTL) for up to 35 s.
+		await vi.waitFor(() => expect(sent.join()).toContain("next answer"), { timeout: 45_000 });
+		expect(model.prompts).toHaveLength(2);
+		expect(model.prompts[1]).toContain("second");
+		expect(sent.filter((body) => body.includes("pong"))).toHaveLength(1);
+		expect(sent.filter((body) => body.includes("next answer"))).toHaveLength(1);
+	},
+);

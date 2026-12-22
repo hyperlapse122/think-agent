@@ -22,3 +22,6 @@ permissions:
     skills: true
   ai:
     skills: true
+
+patchedDependencies:
+  chat@4.49.0: patches/chat@4.49.0.patch
