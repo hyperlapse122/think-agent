@@ -40,6 +40,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          OWNER_EVENT_SECRET: ${{ secrets.OWNER_EVENT_SECRET }}
           TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
           WORKER_NAME: ${{ vars.WORKER_NAME }}
           AI_GATEWAY_ID: ${{ vars.AI_GATEWAY_ID }}

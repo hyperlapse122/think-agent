@@ -6,7 +6,7 @@ A personal agent on Cloudflare Workers, built with [`@cloudflare/think`](https:/
 
 ## How it works
 
-- Telegram sends each message to `POST /messengers/telegram/webhook` on the Worker. GET /healthz returns the release identifier. Other routes return 404.
+- Telegram sends each message to `POST /messengers/telegram/webhook` on the Worker. GET /healthz returns the release identifier. The optional `POST /events/webhook` route queues owner notifications. Other routes return 404.
 - The Worker checks the webhook secret, then passes the message to the `Assistant` Durable Object.
 - Only private messages from `TELEGRAM_OWNER_ID` reach the agent. All other messages are dropped.
 - The default model is Claude Sonnet 5.6, called through AI Gateway. The gateway holds the Anthropic API key.
@@ -161,3 +161,32 @@ Set `TELEGRAM_OWNER_MEDIA=true` in the agent's local `.env`, the deploy environm
 The owner gets 20 media attempts per UTC day across these actions. Successful updates are deduplicated within the UTC day. Failed forwarding can retry and consumes another attempt. Voice synthesis responses are capped at 2 MiB. The existing Workers AI binding needs access and quota for both models. Audio goes to Workers AI for transcription, and the transcript or attachment text is stored in the conversation like other chat text.
 
 After enabling on a live bot, send a short Telegram voice note, send `/speak Hello`, and upload a small UTF-8 text file with a caption. Check that the bot replies in the same chat, plays the generated voice message, and can answer a follow-up about the file. The Worker tests use fakes for Telegram and Workers AI.
+
+### Owner event webhook
+
+Set a dedicated, randomly generated `OWNER_EVENT_SECRET` in `infra/.env` for
+local Terraform deployments or in the GitHub Actions repository secrets for CI
+deployments. For Worker development, put it in `apps/agent/.env`. An unset or
+empty secret disables the endpoint.
+
+Send `POST /events/webhook` with the secret in `X-Owner-Event-Secret` and a UTF-8
+JSON body such as `{"id":"backup-2026-12-23","text":"Backup completed"}`. Use a
+stable ID across retries. IDs accept 1–80 ASCII letters, digits, underscores,
+or hyphens. The body limit is 4 KiB and the trimmed message limit is 500
+characters. The scheduler sends the text to the configured Telegram owner
+with link previews disabled.
+
+HTTP 202 means queued and 200 means the ID was already accepted within the past
+24 hours. The webhook accepts up to 50 distinct IDs per rolling 24 hours and
+returns 429 at capacity. Retry a 503 with the same ID. Telegram delivery is
+best effort with one attempt per accepted event. An accepted event can be
+dropped if delivery fails, it expires before delivery, or the feature is
+disabled before the scheduler runs.
+
+With `OWNER_EVENT_ORIGIN` and `OWNER_EVENT_SECRET` already set in the command
+environment, use the following commands to submit a JSON file or queue a sample notification.
+
+```sh
+node scripts/owner-event.mjs submit event.json
+node scripts/owner-event.mjs test
+```

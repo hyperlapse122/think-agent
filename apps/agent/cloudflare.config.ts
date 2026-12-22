@@ -54,6 +54,7 @@ export default defineConfig({
 			TELEGRAM_BOT_TOKEN: bindings.secret(),
 			TELEGRAM_OWNER_ID: bindings.secret(),
 			TELEGRAM_WEBHOOK_SECRET: bindings.secret(),
+			OWNER_EVENT_SECRET: bindings.secret(),
 		},
 	},
 });
