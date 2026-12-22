@@ -2,7 +2,9 @@
   "name": "@h82/think-agent",
   "version": "0.0.1",
   "description": "",
-  "scripts": {},
+  "scripts": {
+    "check:packages": "node scripts/check-workspaces.mjs && apps/agent/node_modules/.bin/vp fmt packages scripts --config apps/agent/vite.config.ts --check && apps/agent/node_modules/.bin/vp lint packages scripts --config apps/agent/vite.config.ts"
+  },
   "keywords": [],
   "private": true,
   "devEngines": {

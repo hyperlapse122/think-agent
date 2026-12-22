@@ -86,7 +86,7 @@ The per-file process boundary avoids oversized Worker pool WebSocket frames.
 ```bash
 set -e
 pnpm install --frozen-lockfile
-node scripts/check-workspaces.mjs
+pnpm run check:packages
 (
   cd apps/agent
   pnpm check

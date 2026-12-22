@@ -3,9 +3,13 @@ import { globSync, readFileSync } from "node:fs";
 const manifests = new Map();
 for (const path of globSync("{apps,packages}/*/package.json")) {
 	const manifest = JSON.parse(readFileSync(path, "utf8"));
-	if (manifests.has(manifest.name)) throw new Error("Duplicate workspace " + manifest.name);
+	if (manifests.has(manifest.name)) {
+		throw new Error("Duplicate workspace " + manifest.name);
+	}
 	const app = path.startsWith("apps/");
-	if (!app && !manifest.exports) throw new Error("Missing exports in " + path);
+	if (!app && !manifest.exports) {
+		throw new Error("Missing exports in " + path);
+	}
 	manifests.set(manifest.name, { app, manifest });
 }
 
@@ -15,8 +19,12 @@ if (!manifests.size) {
 
 const checked = new Set();
 function visit(name, parents) {
-	if (checked.has(name)) return;
-	if (parents.includes(name)) throw new Error([...parents, name].join(" -> "));
+	if (checked.has(name)) {
+		return;
+	}
+	if (parents.includes(name)) {
+		throw new Error([...parents, name].join(" -> "));
+	}
 	const { manifest } = manifests.get(name);
 	for (const group of [
 		"dependencies",
@@ -25,7 +33,9 @@ function visit(name, parents) {
 		"peerDependencies",
 	]) {
 		for (const [target, version] of Object.entries(manifest[group] ?? {})) {
-			if (!manifests.has(target) && !version.startsWith("workspace:")) continue;
+			if (!manifests.has(target) && !version.startsWith("workspace:")) {
+				continue;
+			}
 			if (
 				!manifests.has(target) ||
 				manifests.get(target).app ||
@@ -38,4 +48,6 @@ function visit(name, parents) {
 	}
 	checked.add(name);
 }
-for (const name of manifests.keys()) visit(name, []);
+for (const name of manifests.keys()) {
+	visit(name, []);
+}

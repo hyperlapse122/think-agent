@@ -33,7 +33,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Workspace dependencies
         working-directory: .
-        run: node scripts/check-workspaces.mjs
+        run: pnpm run check:packages
       - name: Format
         run: pnpm exec vp fmt --check
       - name: Lint and types
