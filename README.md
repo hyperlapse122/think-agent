@@ -103,7 +103,9 @@ the bot in a private chat before relying on proactive delivery.
 Agents persists schedules in the existing Assistant Durable Object. It skips
 runs more than 24 hours overdue and advances recurring jobs to the next
 future occurrence. Explicit temporary Telegram rejections get up to three
-attempts. The Worker records a claim before sending, so a crash around the
+attempts. Each retry respects Telegram’s requested delay up to 120 seconds.
+Longer waits stop the occurrence. Reports regenerate on retry because delivery
+markers store timing and claim status only. The Worker records a claim before sending, so a crash around the
 send or an ambiguous network failure can leave an occurrence undelivered.
 Cancellation stops future attempts and cannot recall a request already sent
 to Telegram.

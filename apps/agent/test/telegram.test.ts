@@ -330,14 +330,19 @@ it("delivers a reminder from a real alarm, retrying a Telegram rejection", async
 	const sent = fakeTelegram();
 	const telegram = globalThis.fetch;
 	const attempts: Array<unknown> = [];
+	const times: Array<number> = [];
 	vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
 		const request = new Request(input, init);
 		if (request.url.endsWith("/sendMessage")) {
 			const body: unknown = await request.clone().json();
 			if (JSON.stringify(body).includes("Take a break")) {
 				attempts.push(body);
+				times.push(Date.now());
 				if (attempts.length === 1) {
-					return Response.json({ ok: false, error_code: 429 }, { status: 429 });
+					return Response.json(
+						{ ok: false, error_code: 429, parameters: { retry_after: 3 } },
+						{ status: 429 },
+					);
 				}
 			}
 		}
@@ -353,6 +358,7 @@ it("delivers a reminder from a real alarm, retrying a Telegram rejection", async
 	});
 	await ask(401, "Remind me to take a break", sent);
 	await vi.waitFor(() => expect(sent.join()).toContain("Take a break"), { timeout: 10_000 });
+	expect(times[1] - times[0]).toBeGreaterThanOrEqual(3000);
 	expect(attempts).toEqual([
 		{ chat_id: "42", text: "Take a break" },
 		{ chat_id: "42", text: "Take a break" },
@@ -389,9 +395,12 @@ it("suppresses a replay of a recurring occurrence after the Assistant restarts",
 	const sent = fakeTelegram();
 	const assistant = await getAgentByName(exports.Assistant, "main");
 	const reminder = { mode: "message", text: "Recurring delivery" } as const;
-	const schedule = await runInDurableObject(assistant, async (instance) => {
+	const schedule = await runInDurableObject(assistant, async (instance, state) => {
 		const created = await instance.schedule("0 0 * * *", "deliverReminder", reminder);
 		await instance.deliverReminder(reminder, created);
+		expect(JSON.stringify(state.storage.kv.get(`reminder-delivery:${created.id}`))).not.toContain(
+			reminder.text,
+		);
 		return created;
 	});
 
@@ -399,6 +408,48 @@ it("suppresses a replay of a recurring occurrence after the Assistant restarts",
 	const restarted = await getAgentByName(exports.Assistant, "main");
 	await runInDurableObject(restarted, async (instance) => {
 		await instance.deliverReminder(reminder, schedule);
+		await instance.cancelSchedule(schedule.id);
 	});
 	expect(sent.filter((body) => body.includes(reminder.text))).toHaveLength(1);
+});
+
+it("keeps identical reminders on different dates and deduplicates the same instant", async () => {
+	const now = Date.now();
+	const dates = [1, 2].map((day) => new Date(now + day * 86_400_000).toISOString());
+	const assistant = await getAgentByName(exports.Assistant, "main");
+	await runInDurableObject(assistant, async (instance) => {
+		const execute = instance.getReminderTools().schedule_reminder.execute;
+		if (!execute) {
+			throw new Error("Missing schedule_reminder");
+		}
+		for (const when of [...dates, dates[0]]) {
+			await execute(
+				{ when, text: "Same text", mode: "message" },
+				{ toolCallId: crypto.randomUUID(), messages: [], context: {} },
+			);
+		}
+		const jobs = (await instance.listSchedules()).filter(
+			(job) => job.callback === "deliverReminder",
+		);
+		expect(jobs.map((job) => job.time).sort((a, b) => a - b)).toEqual(
+			dates.map((date) => Math.floor(Date.parse(date) / 1000)),
+		);
+		for (const job of jobs) {
+			await instance.cancelSchedule(job.id);
+		}
+	});
+});
+
+it("generates scheduled reports without tools", async () => {
+	const sent = fakeTelegram();
+	const assistant = await getAgentByName(exports.Assistant, "main");
+	await runInDurableObject(assistant, async (instance) => {
+		const reminder = { mode: "report", text: "Plan my day" } as const;
+		const job = await instance.schedule("0 0 * * *", "deliverReminder", reminder);
+		await instance.deliverReminder(reminder, job);
+		await instance.cancelSchedule(job.id);
+	});
+	expect(sent.join()).toContain("Generated report");
+	expect(model.prompts[0]).toContain("Plan my day");
+	expect(model.tools).toEqual([[]]);
 });

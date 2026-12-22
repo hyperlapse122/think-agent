@@ -57,14 +57,18 @@ export async function sendReminder(env: Env, text: string) {
 			},
 		);
 		const result = z
-			.object({ ok: z.boolean(), error_code: z.number().optional() })
+			.object({
+				ok: z.boolean(),
+				error_code: z.number().optional(),
+				parameters: z.object({ retry_after: z.number().int().nonnegative().optional() }).optional(),
+			})
 			.safeParse(await response.json());
 		if (response.ok && result.success && result.data.ok) {
 			return "sent";
 		}
 		const code = result.success ? (result.data.error_code ?? response.status) : response.status;
 		if (result.success && !result.data.ok && (code === 429 || code >= 500)) {
-			return "retry";
+			return { retryAfter: result.data.parameters?.retry_after ?? 0 };
 		}
 	} catch {
 		// The request may have reached Telegram. Retrying could duplicate delivery.

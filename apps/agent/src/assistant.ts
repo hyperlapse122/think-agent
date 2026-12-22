@@ -117,25 +117,29 @@ export class Assistant extends Think<Env> {
 		}
 	}
 
+	getReminderTools() {
+		return reminderTools(
+			{
+				add: (when, reminder) =>
+					this.schedule(when, "deliverReminder", reminder, {
+						idempotent: true,
+						retry: { maxAttempts: 3, baseDelayMs: 1000, maxDelayMs: 5000 },
+					}),
+				list: () => this.listSchedules(),
+				get: (id) => this.getScheduleById(id),
+				cancel: (id) => this.cancelSchedule(id),
+			},
+			this.env.OWNER_TIME_ZONE,
+		);
+	}
+
 	// @ts-expect-error -- Think awaits getTools(), but types it as synchronous.
 	override async getTools(): Promise<ToolSet> {
 		const web = this.webTools();
 		// Replaces the `exec` that Think offers for the workspace.
 		const own = {
 			...web,
-			...reminderTools(
-				{
-					add: (when, reminder) =>
-						this.schedule(when, "deliverReminder", reminder, {
-							idempotent: true,
-							retry: { maxAttempts: 3, baseDelayMs: 1000, maxDelayMs: 5000 },
-						}),
-					list: () => this.listSchedules(),
-					get: (id) => this.getScheduleById(id),
-					cancel: (id) => this.cancelSchedule(id),
-				},
-				this.env.OWNER_TIME_ZONE,
-			),
+			...this.getReminderTools(),
 			exec: createExecTool(this.workspace),
 		};
 		if (!this.env.SECOND_BRAIN) {
@@ -164,7 +168,7 @@ export class Assistant extends Think<Env> {
 
 	async deliverReminder(reminder: Reminder, schedule: ReminderSchedule) {
 		const key = `reminder-delivery:${schedule.id}`;
-		type Delivery = { time: number; text: string; claimed: boolean };
+		type Delivery = { time: number; retryAt?: number; claimed: boolean };
 		const kv = this.ctx.storage.kv;
 		const existing = kv.get<Delivery>(key);
 		// Scheduler retains the original due time during retries. Skip stale jobs
@@ -177,20 +181,21 @@ export class Assistant extends Think<Env> {
 			return;
 		}
 
+		if (existing?.time === schedule.time && existing.retryAt && existing.retryAt > Date.now()) {
+			await scheduler.wait(existing.retryAt - Date.now());
+		}
 		const text =
-			existing?.time === schedule.time
-				? existing.text
-				: reminder.mode === "message"
-					? reminder.text
-					: (
-							await generateText({
-								model: this.getModel(),
-								system: `Write a short standalone Telegram report for the owner. ${today(this.env.OWNER_TIME_ZONE)}`,
-								prompt: reminder.text,
-								maxOutputTokens: 1000,
-								abortSignal: AbortSignal.timeout(20_000),
-							})
-						).text.trim();
+			reminder.mode === "message"
+				? reminder.text
+				: (
+						await generateText({
+							model: this.getModel(),
+							system: `Write a short standalone Telegram report for the owner. ${today(this.env.OWNER_TIME_ZONE)}`,
+							prompt: reminder.text,
+							maxOutputTokens: 1000,
+							abortSignal: AbortSignal.timeout(20_000),
+						})
+					).text.trim();
 		const active = await this.getScheduleById(schedule.id);
 		if (!active || active.time !== schedule.time) {
 			return;
@@ -199,12 +204,20 @@ export class Assistant extends Think<Env> {
 		if (claimed?.claimed && claimed.time >= schedule.time) {
 			return;
 		}
-		kv.put(key, { time: schedule.time, text, claimed: true });
+		kv.put(key, { time: schedule.time, claimed: true });
 		await this.ctx.storage.sync();
 
 		const outcome = await sendReminder(this.env, text);
-		if (outcome === "retry") {
-			kv.put(key, { time: schedule.time, text, claimed: false });
+		if (typeof outcome === "object") {
+			if (outcome.retryAfter > 120) {
+				console.warn("Scheduled delivery exceeded the retry window");
+				return;
+			}
+			kv.put(key, {
+				time: schedule.time,
+				retryAt: Date.now() + outcome.retryAfter * 1000,
+				claimed: false,
+			});
 			throw new Error("Telegram rejected scheduled delivery temporarily");
 		}
 	}

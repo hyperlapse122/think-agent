@@ -12,7 +12,7 @@ const inputSchema = z.object({
 		.describe("Send literal text, or generate a report from this prompt"),
 });
 
-type Reminder = Pick<z.infer<typeof inputSchema>, "text" | "mode">;
+type Reminder = Pick<z.infer<typeof inputSchema>, "text" | "mode"> & { dueAt?: string };
 type ReminderSchedule = Schedule<Reminder>;
 
 function isReminder(schedule: Schedule<unknown> | undefined): schedule is ReminderSchedule {
@@ -51,7 +51,13 @@ export function reminderTools(scheduler: Scheduler, timeZone: string) {
 					return { error: "Choose a future time at least one second away." };
 				}
 				try {
-					return describe(await scheduler.add(timing, { mode, text }));
+					return describe(
+						await scheduler.add(timing, {
+							mode,
+							text,
+							...(typeof timing === "string" ? null : { dueAt: timing.toISOString() }),
+						}),
+					);
 				} catch (error) {
 					if (typeof timing !== "string") {
 						throw error;
