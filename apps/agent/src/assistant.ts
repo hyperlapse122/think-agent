@@ -23,6 +23,8 @@ import { createModel } from "./model.ts";
 import { reminderTools } from "./reminders.ts";
 import type { Reminder, ReminderSchedule } from "./reminders.ts";
 import { sendReminder } from "./telegram.ts";
+import { MEDIA_DAILY_LIMIT, mediaNotice, prepareMedia } from "./owner-media.ts";
+import type { MediaUpdate } from "./owner-media.ts";
 import { secondBrainNamespace } from "./second-brain.ts";
 import { Skills } from "./skills.ts";
 import { createBrowserWebFetch } from "./web-fetch.ts";
@@ -163,6 +165,42 @@ export class Assistant extends Think<Env> {
 
 	manageSkills(command: string) {
 		return this.skills.ownerCommand(command);
+	}
+
+	private readonly processingMedia = new Set<number>();
+
+	async handleOwnerMedia(update: MediaUpdate, request: Request): Promise<Response> {
+		const id = update.update_id;
+		if (this.processingMedia.has(id)) {
+			return new Response(null, { status: 503 });
+		}
+		const kv = this.ctx.storage.kv;
+		const day = Math.floor(Date.now() / 86_400_000);
+		type MediaDay = { day: number; attempts?: number; ids: Array<number> };
+		const recent = kv.get<MediaDay>("owner-media");
+		const usage = recent?.day === day ? recent : { day, ids: [], attempts: 0 };
+		if (usage.ids.includes(id)) {
+			return new Response(null);
+		}
+		const attempts = usage.attempts ?? usage.ids.length;
+		if (attempts >= MEDIA_DAILY_LIMIT) {
+			return mediaNotice("Today's Telegram media limit has been reached.", this.env);
+		}
+		kv.put("owner-media", { ...usage, attempts: attempts + 1 });
+		this.processingMedia.add(id);
+		try {
+			const prepared = await prepareMedia(this.env, update, request);
+			const response = prepared.request ? await this.fetch(prepared.request) : prepared.response;
+			if (response.ok) {
+				const latest = kv.get<MediaDay>("owner-media");
+				if (latest?.day === day) {
+					kv.put("owner-media", { ...latest, ids: [...latest.ids, id] });
+				}
+			}
+			return response;
+		} finally {
+			this.processingMedia.delete(id);
+		}
 	}
 
 	allowUrls(urls: Array<string>) {

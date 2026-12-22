@@ -459,3 +459,12 @@ it("generates scheduled reports without tools", async () => {
 	expect(model.background[0]?.prompt).toContain("Plan my day");
 	expect(model.background[0]?.tools).toBe(0);
 });
+
+it("keeps /speak on the normal text route with owner media disabled", async () => {
+	const sent = fakeTelegram();
+	const ai = vi.spyOn(env.AI, "run");
+	await deliver(update(111, "/speak hello"));
+	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
+	expect(model.prompts[0]).toContain("/speak hello");
+	expect(ai).not.toHaveBeenCalled();
+});
