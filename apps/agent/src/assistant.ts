@@ -66,18 +66,47 @@ export class Assistant extends Think<Env> {
 			.compactAfter(COMPACT_AFTER_TOKENS);
 	}
 
+	override async onStart() {
+		await super.onStart();
+		void this.sql`CREATE TABLE IF NOT EXISTS allowed_urls (url TEXT PRIMARY KEY)`;
+	}
+
+	allowUrls(urls: Array<string>) {
+		for (const url of urls) {
+			void this.sql`INSERT OR IGNORE INTO allowed_urls (url) VALUES (${url})`;
+		}
+	}
+
 	override getTools() {
+		const fetchPage = webFetchTool({
+			source: createBrowserWebFetch({ browser: this.env.BROWSER, ai: this.env.AI }),
+		});
+		const search = webSearchTool({
+			binding: this.env.AI,
+			gateway: this.env.AI_GATEWAY_ID,
+			provider: "exa",
+			// Naming the alias makes a missing key fail, instead of billing AI Gateway credits.
+			byokAlias: "default",
+		});
 		return {
-			web_search: webSearchTool({
-				binding: this.env.AI,
-				gateway: this.env.AI_GATEWAY_ID,
-				provider: "exa",
-				// Naming the alias makes a missing key fail, instead of billing AI Gateway credits.
-				byokAlias: "default",
-			}),
-			web_fetch: webFetchTool({
-				source: createBrowserWebFetch({ browser: this.env.BROWSER, ai: this.env.AI }),
-			}),
+			web_search: {
+				...search,
+				execute: async (...args: Parameters<typeof search.execute>) => {
+					const result = await search.execute(...args);
+					this.allowUrls(result.items.map((item) => item.url));
+					return result;
+				},
+			},
+			web_fetch: {
+				...fetchPage,
+				execute: async (...args: Parameters<typeof fetchPage.execute>) => {
+					const [{ url }] = args;
+					if (!this.sql`SELECT 1 FROM allowed_urls WHERE url = ${url}`.length) {
+						throw new Error("Only exact URLs from the owner or web_search results can be fetched.");
+					}
+					return fetchPage.execute(...args);
+				},
+			},
 		};
 	}
 

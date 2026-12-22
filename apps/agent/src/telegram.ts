@@ -5,6 +5,8 @@ export const TELEGRAM_WEBHOOK_PATH = "/messengers/telegram/webhook";
 const updateSchema = z.looseObject({
 	message: z
 		.looseObject({
+			text: z.string().optional(),
+			caption: z.string().optional(),
 			from: z.looseObject({ id: z.number() }).optional(),
 			chat: z.looseObject({ type: z.string() }),
 		})
@@ -21,7 +23,9 @@ export async function hasWebhookSecret(request: Request, secret: string): Promis
 	return a !== undefined && b !== undefined && crypto.subtle.timingSafeEqual(a, b);
 }
 
-export function isFromOwner(update: unknown, ownerId: string): boolean {
+export function ownerMessage(update: unknown, ownerId: string) {
 	const { message } = updateSchema.parse(update);
-	return message?.chat.type === "private" && String(message.from?.id) === ownerId;
+	return message?.chat.type === "private" && String(message.from?.id) === ownerId
+		? message
+		: undefined;
 }
