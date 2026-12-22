@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_call:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CF_SEND_TELEMETRY: "false"
+  MISE_NO_HOOKS: "1"
+
+jobs:
+  ci:
+    name: Format, lint, test, build, validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/agent
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: node pnpm terraform
+      - run: pnpm install --frozen-lockfile
+      - name: Format
+        run: pnpm exec vp fmt --check
+      - name: Lint and types
+        if: ${{ !cancelled() }}
+        run: pnpm exec cf workers types && pnpm exec vp check --no-fmt
+      - name: Test
+        if: ${{ !cancelled() }}
+        run: pnpm test
+      - name: Build
+        if: ${{ !cancelled() }}
+        run: pnpm exec cf build
+      - name: Terraform format
+        if: ${{ !cancelled() }}
+        working-directory: infra/terraform
+        run: terraform fmt -check -recursive
+      # validate reads the build output, so it runs after the build.
+      - name: Terraform validate
+        if: ${{ !cancelled() }}
+        working-directory: infra/terraform
+        run: terraform init -backend=false -input=false -lockfile=readonly && terraform validate
