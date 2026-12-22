@@ -18,6 +18,10 @@ export default {
 			return new Response(null, { status: 200 });
 		}
 		const assistant = await getAgentByName(ctx.exports.Assistant, route.session);
+		if (route.command) {
+			const text = await assistant.manageSkills(route.command);
+			return Response.json({ method: "sendMessage", chat_id: env.TELEGRAM_OWNER_ID, text });
+		}
 		if (route.urls.length) {
 			await assistant.allowUrls(route.urls);
 		}

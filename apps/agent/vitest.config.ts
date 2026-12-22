@@ -51,6 +51,7 @@ export default defineConfig({
 						"test/channels.test.ts",
 						"test/second-brain.test.ts",
 						"test/prompt-refresh.test.ts",
+						"test/extensions.test.ts",
 					],
 					testTimeout,
 				},

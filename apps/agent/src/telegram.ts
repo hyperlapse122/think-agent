@@ -29,7 +29,7 @@ export function ownerMessage(update: unknown, ownerId: string) {
 	if (!message) {
 		return;
 	}
-	return routeOwnerMessage(
+	const route = routeOwnerMessage(
 		{
 			sender: message.from?.id.toString(),
 			direct: message.chat.type === "private",
@@ -38,4 +38,9 @@ export function ownerMessage(update: unknown, ownerId: string) {
 		},
 		ownerId,
 	);
+	if (!route) {
+		return;
+	}
+	const text = message.text?.trim();
+	return { ...route, command: text && /^\/skills(?:\s|$)/u.test(text) ? text : undefined };
 }

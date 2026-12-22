@@ -83,3 +83,5 @@ curl http://localhost:5173/messengers/telegram/webhook \
   -H "x-telegram-bot-api-secret-token: $TELEGRAM_WEBHOOK_SECRET" \
   -d '{"update_id":1,"message":{"message_id":1,"date":1800000000,"text":"Hello","from":{"id":'$TELEGRAM_OWNER_ID',"is_bot":false,"first_name":"Owner"},"chat":{"id":'$TELEGRAM_OWNER_ID',"type":"private"}}}'
 ```
+
+See [Agent extensions and skills](docs/extensions.md) for tool discovery, plugin registration, and the Telegram skill review workflow.
