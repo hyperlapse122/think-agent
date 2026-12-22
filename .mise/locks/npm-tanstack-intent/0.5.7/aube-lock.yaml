@@ -1,0 +1,24 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      '@tanstack/intent':
+        specifier: 0.5.7
+        version: 0.5.7
+
+packages:
+
+  '@tanstack/intent@0.5.7':
+    resolution: {integrity: sha512-d20Ra+ejIe7VH4hYmxtPKpsODHVi96102spYwf87zVA5VxfVj9tFMik4EN6e5IJQNaQyLHRo+LBNxQa4BYt2Mw==}
+    engines: {node: '>=20.12.0'}
+    hasBin: true
+
+snapshots:
+
+  '@tanstack/intent@0.5.7': {}

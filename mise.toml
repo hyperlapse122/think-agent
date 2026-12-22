@@ -1,0 +1,17 @@
+[tools]
+node = "lts"
+"npm:@sentry/dotagents" = "latest"
+"npm:@tanstack/intent" = "latest"
+"npm:cf" = "latest"
+pnpm = "latest"
+
+[hooks]
+postinstall = [
+  { run = "dotagents --project install" },
+  { run = "pnpm install" },
+  { run = "intent install" },
+  { run = "intent hooks install --scope project" },
+]
+
+[settings]
+lockfile = true
