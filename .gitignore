@@ -15,4 +15,16 @@ agents.lock
 node_modules/
 
 # dotenv
-.env*.local
+.env*
+!.env.example
+
+# Cloudflare
+.cloudflare/
+.wrangler/
+.dev.vars*
+
+# Terraform
+.terraform/
+*.tfstate*
+tfplan
+*.tfvars

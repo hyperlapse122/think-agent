@@ -4,6 +4,7 @@ node = "lts"
 "npm:@tanstack/intent" = "latest"
 "npm:cf" = "latest"
 pnpm = "latest"
+terraform = "1"
 
 [hooks]
 postinstall = [

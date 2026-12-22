@@ -1,0 +1,27 @@
+import { z } from "zod";
+
+export const TELEGRAM_WEBHOOK_PATH = "/messengers/telegram/webhook";
+
+const updateSchema = z.looseObject({
+	message: z
+		.looseObject({
+			from: z.looseObject({ id: z.number() }).optional(),
+			chat: z.looseObject({ type: z.string() }),
+		})
+		.optional(),
+});
+
+export async function hasWebhookSecret(request: Request, secret: string): Promise<boolean> {
+	const encoder = new TextEncoder();
+	const given = request.headers.get("x-telegram-bot-api-secret-token") ?? "";
+	// Hashing gives timingSafeEqual the equal lengths it needs.
+	const [a, b] = await Promise.all(
+		[given, secret].map((value) => crypto.subtle.digest("SHA-256", encoder.encode(value))),
+	);
+	return a !== undefined && b !== undefined && crypto.subtle.timingSafeEqual(a, b);
+}
+
+export function isFromOwner(update: unknown, ownerId: string): boolean {
+	const { message } = updateSchema.parse(update);
+	return message?.chat.type === "private" && String(message.from?.id) === ownerId;
+}

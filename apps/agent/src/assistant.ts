@@ -1,0 +1,66 @@
+import { Think } from "@cloudflare/think";
+import type { Session, TurnConfig } from "@cloudflare/think";
+import telegramMessenger from "@cloudflare/think/messengers/telegram";
+import { createCompactFunction } from "agents/sessions";
+import { generateText } from "ai";
+import { createModel } from "./model.ts";
+
+const COMPACT_AFTER_TOKENS = 60_000;
+
+export class Assistant extends Think<Env> {
+	// MCP tools will sit behind one gated tool, so that adding a server never
+	// changes the tool list and the prompt cache survives.
+	override includeMcpTools = false;
+	// Shortening old tool results rewrites the cached prefix. Compaction bounds the history instead.
+	override truncationStep = Number.POSITIVE_INFINITY;
+
+	override getModel() {
+		return createModel(this.env);
+	}
+
+	override getSystemPrompt() {
+		return "You are the user's personal assistant. Answer briefly, in the language the user writes in.";
+	}
+
+	override configureContext() {
+		return [
+			{
+				label: "memory",
+				description: "Lasting facts and preferences about the user",
+				maxTokens: 2000,
+			},
+		];
+	}
+
+	override configureSession(session: Session) {
+		return session
+			.onCompaction(
+				createCompactFunction({
+					summarize: async (prompt) =>
+						(await generateText({ model: this.getModel(), prompt, maxOutputTokens: 16_000 })).text,
+				}),
+			)
+			.compactAfter(COMPACT_AFTER_TOKENS);
+	}
+
+	override beforeTurn(): TurnConfig {
+		return {
+			activeTools: ["set_context"],
+			maxOutputTokens: 16_000,
+			providerOptions: {
+				anthropic: { effort: this.env.ASSISTANT_EFFORT, cacheControl: { type: "ephemeral" } },
+			},
+		};
+	}
+
+	override getMessengers() {
+		return {
+			telegram: telegramMessenger({
+				token: this.env.TELEGRAM_BOT_TOKEN,
+				userName: "think_agent",
+				secretToken: this.env.TELEGRAM_WEBHOOK_SECRET,
+				conversation: "self",
+			}),
+		};
+	}
+}
