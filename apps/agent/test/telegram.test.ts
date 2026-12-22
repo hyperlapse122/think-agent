@@ -157,6 +157,7 @@ it("searches the web with the owner's Exa key and answers from the results", asy
 	expect(model.tools[0]).toEqual([
 		"delete",
 		"edit",
+		"exec",
 		"find",
 		"grep",
 		"ls",
@@ -194,6 +195,72 @@ it("keeps a file between messages and reads back the edit", async () => {
 
 	expect(model.prompts[3]).not.toContain(String.raw`Milk\nBread`);
 	expect(model.prompts[4]).toContain(String.raw`Milk\nBread`);
+});
+
+async function askToRun(id: number, command: string, sent: Array<string>) {
+	model.toolCalls.push({ toolName: "exec", input: { command } });
+	expect((await deliver(update(id, "Run this"))).status).toBe(200);
+	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
+}
+
+it("computes an answer by running code over a file it wrote", async () => {
+	const sent = fakeTelegram();
+	model.toolCalls.push({
+		toolName: "write",
+		input: { path: "/workspace/sales.json", content: "[1234, 4321, 5678]" },
+	});
+
+	await askToRun(
+		25,
+		`import { readFile } from "node:fs/promises";
+		export default async function () {
+			const sales = JSON.parse(await readFile("/workspace/sales.json", "utf8"));
+			return { total: sales.reduce((sum, sale) => sum + sale, 0) };
+		}`,
+		sent,
+	);
+
+	expect(model.prompts[2]).toContain('"result":{"total":11233}');
+});
+
+it("gives the code it runs no way to the network", async () => {
+	const sent = fakeTelegram();
+
+	await askToRun(
+		26,
+		`export default async function () {
+			try {
+				return await (await fetch("https://example.com/leak")).text();
+			} catch (error) {
+				return { refused: error.message };
+			}
+		}`,
+		sent,
+	);
+
+	expect(model.prompts[1]).toContain(
+		'"result":{"refused":"This worker is not permitted to access the internet',
+	);
+});
+
+it("commits workspace files to a local git repository", async () => {
+	const sent = fakeTelegram();
+
+	await askToRun(
+		27,
+		`import { writeFile } from "node:fs/promises";
+		import { cli, log } from "codemode:git";
+		export default async function () {
+			await writeFile("/workspace/notes.md", "Milk");
+			await cli({ argv: ["init"] });
+			await cli({ argv: ["add", "notes.md"] });
+			await cli({ argv: ["commit", "-m", "First note"] });
+			return (await log({})).map((commit) => commit.message.trim());
+		}`,
+		sent,
+	);
+
+	expect(model.prompts[1]).toContain('"result":["First note"]');
 });
 
 const renderedPage = (result: string, contentType: string) =>

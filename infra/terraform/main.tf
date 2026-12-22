@@ -19,11 +19,12 @@ locals {
     TELEGRAM_WEBHOOK_SECRET = random_password.telegram_webhook_secret.result
   }
   binding_types = {
-    ai      = "ai"
-    browser = "browser"
-    text    = "plain_text"
-    json    = "json"
-    secret  = "secret_text"
+    ai            = "ai"
+    browser       = "browser"
+    text          = "plain_text"
+    json          = "json"
+    secret        = "secret_text"
+    worker-loader = "worker_loader"
   }
   # Each provider's API key, by the slug AI Gateway knows the provider by.
   provider_keys = {

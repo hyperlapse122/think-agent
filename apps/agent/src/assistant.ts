@@ -1,3 +1,7 @@
+import { Workspace } from "@cloudflare/computer";
+import { CodemodeBackend } from "@cloudflare/computer/backends/codemode";
+import { createGitClient } from "@cloudflare/computer/git";
+import { createGitModule } from "@cloudflare/computer/modules/git";
 import { Think } from "@cloudflare/think";
 import type { Session, TurnConfig } from "@cloudflare/think";
 import telegramMessenger from "@cloudflare/think/messengers/telegram";
@@ -16,6 +20,18 @@ export class Assistant extends Think<Env> {
 	override includeMcpTools = false;
 	// Shortening old tool results rewrites the cached prefix. Compaction bounds the history instead.
 	override truncationStep = Number.POSITIVE_INFINITY;
+	override workspace = new Workspace({
+		storage: this.ctx.storage,
+		git: createGitClient(),
+		// Without an identity, a commit fails with an exit code that code can overlook.
+		defaultGitIdentity: { name: "Assistant", email: "assistant@example.invalid" },
+		backends: [
+			new CodemodeBackend({
+				loader: this.env.LOADER,
+				modules: { "codemode:git": createGitModule() },
+			}),
+		],
+	});
 
 	override getModel() {
 		return createModel(this.env);
@@ -78,6 +94,7 @@ export class Assistant extends Think<Env> {
 				"write",
 				"edit",
 				"delete",
+				"exec",
 			],
 			maxOutputTokens: 16_000,
 			providerOptions: {
