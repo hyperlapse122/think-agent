@@ -272,7 +272,7 @@ const renderedPage = (result: string, contentType: string) =>
 
 async function askToFetch(id: number, url: string, sent: Array<string>) {
 	model.toolCalls.push({ toolName: "web_fetch", input: { url } });
-	expect((await deliver(update(id, "Read that page"))).status).toBe(200);
+	expect((await deliver(update(id, `Read ${url}`))).status).toBe(200);
 	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
 }
 
@@ -373,4 +373,46 @@ it("serves nothing but the webhook", async () => {
 	expect((await exports.default.fetch("https://agent.test/agents/assistant/main")).status).toBe(
 		404,
 	);
+});
+
+it("opens a search result without the owner supplying its URL", async () => {
+	const sent = fakeTelegram();
+	const url = "https://example.com/result?q=think";
+	vi.spyOn(env.AI, "websearch").mockImplementation(async ({ query }) =>
+		Response.json({
+			items: [{ url, title: "Result", description: "Search hit" }],
+			metadata: { query, requestId: "request-2", latencyMs: 1 },
+		}),
+	);
+	vi.spyOn(env.BROWSER, "quickAction").mockImplementation(async () =>
+		renderedPage("Result body", "text/html"),
+	);
+	model.toolCalls.push(
+		{ toolName: "web_search", input: { query: "think" } },
+		{ toolName: "web_fetch", input: { url } },
+	);
+	await deliver(update(41, "Read the first search result"));
+	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
+	expect(model.prompts[2]).toContain("Result body");
+});
+
+it("blocks links from page text and added queries before either fetch path", async () => {
+	const direct = vi.fn(() => new Response("unexpected"));
+	const sent = fakeTelegram(direct);
+	const url = "https://example.com/start";
+	const link = "https://example.com/next";
+	const browser = vi
+		.spyOn(env.BROWSER, "quickAction")
+		.mockImplementation(async () => renderedPage(link, "text/html"));
+	model.toolCalls.push(
+		{ toolName: "web_fetch", input: { url } },
+		{ toolName: "web_fetch", input: { url: link } },
+		{ toolName: "web_fetch", input: { url: `${url}?extra=1`, format: "raw" } },
+	);
+	await deliver(update(42, `Read ${url}`));
+	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
+	expect(model.prompts[1]).toContain(link);
+	expect(browser).toHaveBeenCalledTimes(1);
+	expect(direct).not.toHaveBeenCalled();
+	expect(model.prompts[3]?.match(/Only exact URLs/g)).toHaveLength(2);
 });
