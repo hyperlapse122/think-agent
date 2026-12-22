@@ -15,7 +15,7 @@ export class Assistant extends Think<Env> {
 	override truncationStep = Number.POSITIVE_INFINITY;
 
 	override getModel() {
-		return createModel(this.env.AI);
+		return createModel(this.env);
 	}
 
 	override getSystemPrompt() {
@@ -48,7 +48,7 @@ export class Assistant extends Think<Env> {
 			activeTools: ["set_context"],
 			maxOutputTokens: 16_000,
 			providerOptions: {
-				anthropic: { effort: "medium", cacheControl: { type: "ephemeral" } },
+				anthropic: { effort: this.env.ASSISTANT_EFFORT, cacheControl: { type: "ephemeral" } },
 			},
 		};
 	}

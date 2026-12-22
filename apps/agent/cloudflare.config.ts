@@ -1,9 +1,17 @@
+import { existsSync } from "node:fs";
 import { bindings, defineConfig, exports } from "cf/config";
+import { readSettings } from "./settings.ts";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+
+// cf passes .env to the Worker in development, but not to this file.
+if (existsSync(".env")) {
+	process.loadEnvFile(".env");
+}
+const settings = readSettings(process.env);
 
 export default defineConfig({
 	worker: {
-		name: "think-agent",
+		name: settings.WORKER_NAME,
 		compatibilityDate: "2026-12-16",
 		compatibilityFlags: ["nodejs_compat"],
 		entrypoint,
@@ -20,6 +28,9 @@ export default defineConfig({
 		},
 		env: {
 			AI: bindings.ai({ dev: { remote: true } }),
+			AI_GATEWAY_ID: bindings.text(settings.AI_GATEWAY_ID),
+			ASSISTANT_EFFORT: bindings.text(settings.ASSISTANT_EFFORT),
+			ASSISTANT_MODEL: bindings.text(settings.ASSISTANT_MODEL),
 			TELEGRAM_BOT_TOKEN: bindings.secret(),
 			TELEGRAM_OWNER_ID: bindings.secret(),
 			TELEGRAM_WEBHOOK_SECRET: bindings.secret(),

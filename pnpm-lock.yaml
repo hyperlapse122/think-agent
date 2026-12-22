@@ -222,6 +222,9 @@ importers:
       '@cloudflare/vitest-plugin':
         specifier: ^1.8.3
         version: 1.13.0(@types/node@26.6.12)(vitest@5.1.2)
+      '@types/node':
+        specifier: ^26.6.12
+        version: 26.6.12
       cf:
         specifier: ^1.2.0
         version: 1.2.0(@types/node@26.6.12)
@@ -239,12 +242,6 @@ importers:
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))
 
 packages:
-
-  '@ai-sdk/anthropic@4.0.126':
-    resolution: {integrity: sha512-XxEpScftg7EmzA2SHBbE5HTn6jzUXvhAhM7WPQ7zST2eXofpLfffAu3TW98I82ytZDaD2fsteMZN0aBXQRwfnQ==}
-    engines: {node: '>=22'}
-    peerDependencies:
-      zod: ^3.25.76 || ^4.1.8
 
   '@ai-sdk/anthropic@4.0.127':
     resolution: {integrity: sha512-xo74LjBLk4HirzCS8GmQSqngZv8+CXQ9MEsYVFlfAFew2y8PQhFnmNdmtSDC+ehcxWWMBj2l41c5lsy+c5GSdg==}
@@ -2739,12 +2736,6 @@ packages:
 
 snapshots:
 
-  '@ai-sdk/anthropic@4.0.126(zod@4.6.7)':
-    dependencies:
-      '@ai-sdk/provider': 4.0.43
-      '@ai-sdk/provider-utils': 5.0.97(zod@4.6.7)
-      zod: 4.6.7
-
   '@ai-sdk/anthropic@4.0.127(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 4.0.43
@@ -3008,14 +2999,14 @@ snapshots:
 
   '@cloudflare/think@0.26.0(@ai-sdk/provider@4.0.43)(@chat-adapter/telegram@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(@cloudflare/computer@0.10.0(@cloudflare/workers-types@5.20261216.1)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@opentelemetry/api@1.10.0)(agents@0.37.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@cloudflare/codemode@0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/client@2.4.0)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(rolldown@1.5.1)(zod@4.6.7))(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/anthropic': 4.0.126(zod@4.6.7)
+      '@ai-sdk/anthropic': 4.0.127(zod@4.6.7)
       '@ai-sdk/openai': 4.0.142(zod@4.6.7)
       '@cloudflare/codemode': 0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7)
       '@cloudflare/computer': 0.10.0(@cloudflare/workers-types@5.20261216.1)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(zod@4.6.7)
       agents: 0.37.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@cloudflare/codemode@0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/client@2.4.0)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(rolldown@1.5.1)(zod@4.6.7)
       ai: 7.1.16(zod@4.6.7)
       chat: 4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
-      workers-ai-provider: 4.0.1(@ai-sdk/anthropic@4.0.126(zod@4.6.7))(@ai-sdk/openai@4.0.142(zod@4.6.7))(@ai-sdk/provider@4.0.43)(ai@7.1.16(zod@4.6.7))
+      workers-ai-provider: 4.0.1(@ai-sdk/anthropic@4.0.127(zod@4.6.7))(@ai-sdk/openai@4.0.142(zod@4.6.7))(@ai-sdk/provider@4.0.43)(ai@7.1.16(zod@4.6.7))
       zod: 4.6.7
     optionalDependencies:
       '@chat-adapter/telegram': 4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
@@ -4887,12 +4878,12 @@ snapshots:
       '@cloudflare/workerd-linux-arm64': 1.20261216.1
       '@cloudflare/workerd-windows-64': 1.20261216.1
 
-  workers-ai-provider@4.0.1(@ai-sdk/anthropic@4.0.126(zod@4.6.7))(@ai-sdk/openai@4.0.142(zod@4.6.7))(@ai-sdk/provider@4.0.43)(ai@7.1.16(zod@4.6.7)):
+  workers-ai-provider@4.0.1(@ai-sdk/anthropic@4.0.127(zod@4.6.7))(@ai-sdk/openai@4.0.142(zod@4.6.7))(@ai-sdk/provider@4.0.43)(ai@7.1.16(zod@4.6.7)):
     dependencies:
       '@ai-sdk/provider': 4.0.43
       ai: 7.1.16(zod@4.6.7)
     optionalDependencies:
-      '@ai-sdk/anthropic': 4.0.126(zod@4.6.7)
+      '@ai-sdk/anthropic': 4.0.127(zod@4.6.7)
       '@ai-sdk/openai': 4.0.142(zod@4.6.7)
 
   ws@8.23.1: {}
