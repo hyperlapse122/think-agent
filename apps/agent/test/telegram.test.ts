@@ -118,6 +118,15 @@ it("computes an answer by running code over a file it wrote", async () => {
 	expect(model.prompts[2]).toContain('"result":{"total":11233}');
 });
 
+it("never gives the model half of an emoji that the code it runs cut", async () => {
+	const sent = fakeTelegram();
+	const cut = `"party 🎉".slice(0, 7)`;
+
+	await askToRun(28, `export default () => ({ [${cut}]: [${cut}] });`, sent);
+
+	expect(model.prompts[1]).toContain('"result":{"party \uFFFD":["party \uFFFD"]}');
+});
+
 it("gives the code it runs no way to the network", async () => {
 	const sent = fakeTelegram();
 
