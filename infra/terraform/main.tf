@@ -245,3 +245,8 @@ resource "terraform_data" "telegram_webhook" {
     terraform_data.provider_key,
   ]
 }
+
+output "worker_origin" {
+  value     = trimsuffix(local.webhook_url, "/messengers/telegram/webhook")
+  sensitive = true
+}

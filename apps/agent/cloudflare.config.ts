@@ -39,6 +39,7 @@ export default defineConfig({
 					exportName: "ThinkAgentEntrypoint",
 					dev: { remote: true },
 				}),
+			RELEASE_SHA: bindings.text(process.env.GITHUB_SHA ?? "local"),
 			AI_GATEWAY_ID: bindings.text(settings.AI_GATEWAY_ID),
 			ASSISTANT_EFFORT: bindings.text(settings.ASSISTANT_EFFORT),
 			ASSISTANT_MODEL: bindings.text(settings.ASSISTANT_MODEL),

@@ -7,6 +7,12 @@ export { Assistant } from "./assistant.ts";
 
 export default {
 	async fetch(request, env, ctx) {
+		if (request.method === "GET" && new URL(request.url).pathname === "/healthz") {
+			return Response.json(
+				{ release: env.RELEASE_SHA },
+				{ headers: { "cache-control": "no-store" } },
+			);
+		}
 		if (request.method !== "POST" || new URL(request.url).pathname !== TELEGRAM_WEBHOOK_PATH) {
 			return new Response(null, { status: 404 });
 		}
