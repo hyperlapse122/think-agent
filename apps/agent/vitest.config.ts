@@ -20,4 +20,6 @@ export default defineConfig({
 			},
 		}),
 	],
+	// The first test starts the Worker, and its own waits alone can take 6.5 s.
+	test: { testTimeout: 15_000 },
 });
