@@ -18,11 +18,13 @@ import type { ToolSet } from "ai";
 import { createCodemodeTool, directTools, namespaceSection } from "./codemode.ts";
 import type { Namespace } from "./codemode.ts";
 import { createExecTool } from "./exec.ts";
+import { extensionTool } from "./extensions.ts";
 import { createModel } from "./model.ts";
 import { reminderTools } from "./reminders.ts";
 import type { Reminder, ReminderSchedule } from "./reminders.ts";
 import { sendReminder } from "./telegram.ts";
 import { secondBrainNamespace } from "./second-brain.ts";
+import { Skills } from "./skills.ts";
 import { createBrowserWebFetch } from "./web-fetch.ts";
 
 const COMPACT_AFTER_TOKENS = 60_000;
@@ -58,6 +60,7 @@ export class Assistant extends Think<Env> {
 			}),
 		],
 	});
+	private skills = new Skills(this.ctx.storage.kv);
 	// For the context blocks. getTools() sets it on each turn, before Think reads them.
 	private namespaces: Array<Namespace> = [];
 
@@ -158,6 +161,10 @@ export class Assistant extends Think<Env> {
 		}
 	}
 
+	manageSkills(command: string) {
+		return this.skills.ownerCommand(command);
+	}
+
 	allowUrls(urls: Array<string>) {
 		for (const url of urls) {
 			void this.sql`INSERT OR IGNORE INTO allowed_urls (url) VALUES (${url})`;
@@ -191,6 +198,8 @@ export class Assistant extends Think<Env> {
 				await this.scheduleEvery(30, "advancePlan", id);
 			}),
 			exec: createExecTool(this.workspace),
+			extensions: extensionTool(web),
+			skills: this.skills.tool(),
 		};
 		if (!this.env.SECOND_BRAIN) {
 			return own;
