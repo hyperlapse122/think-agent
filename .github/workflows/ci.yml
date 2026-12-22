@@ -31,6 +31,9 @@ jobs:
         with:
           install_args: node pnpm terraform
       - run: pnpm install --frozen-lockfile
+      - name: Workspace dependencies
+        working-directory: .
+        run: node scripts/check-workspaces.mjs
       - name: Format
         run: pnpm exec vp fmt --check
       - name: Lint and types
