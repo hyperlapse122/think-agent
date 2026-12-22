@@ -10,6 +10,7 @@ A personal agent on Cloudflare Workers, built with [`@cloudflare/think`](https:/
 - The default model is Claude Sonnet 5.6, called through AI Gateway. The gateway holds the Anthropic API key.
 - The agent searches the web with [Exa](https://exa.ai) through the same gateway. The gateway holds your Exa API key, so Exa bills the searches to your account.
 - The agent opens pages in [Browser Run](https://developers.cloudflare.com/browser-run/), so it can read pages that need JavaScript. PDFs, JSON, and anything the browser can't render are fetched directly.
+- The agent keeps files in its own Durable Object storage. It can read, search, write, edit, and delete them, and they persist between conversations.
 
 ## Set up
 

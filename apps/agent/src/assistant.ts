@@ -22,7 +22,11 @@ export class Assistant extends Think<Env> {
 	}
 
 	override getSystemPrompt() {
-		return "You are the user's personal assistant. Answer briefly, in the language the user writes in.";
+		return [
+			"You are the user's personal assistant. Answer briefly, in the language the user writes in.",
+			"Keep documents, lists, and drafts the user wants to keep in files under /workspace.",
+			"Use memory only for short, lasting facts and preferences.",
+		].join(" ");
 	}
 
 	override configureContext() {
@@ -63,7 +67,18 @@ export class Assistant extends Think<Env> {
 
 	override beforeTurn(): TurnConfig {
 		return {
-			activeTools: ["set_context", "web_search", "web_fetch"],
+			activeTools: [
+				"set_context",
+				"web_search",
+				"web_fetch",
+				"read",
+				"ls",
+				"find",
+				"grep",
+				"write",
+				"edit",
+				"delete",
+			],
 			maxOutputTokens: 16_000,
 			providerOptions: {
 				anthropic: { effort: this.env.ASSISTANT_EFFORT, cacheControl: { type: "ephemeral" } },

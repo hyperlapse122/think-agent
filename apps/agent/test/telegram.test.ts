@@ -26,7 +26,7 @@ vi.mock("../src/model.ts", () => ({
 					? [
 							{
 								type: "tool-call",
-								toolCallId: "call-1",
+								toolCallId: crypto.randomUUID(),
 								toolName: call.toolName,
 								input: JSON.stringify(call.input),
 							},
@@ -154,7 +154,46 @@ it("searches the web with the owner's Exa key and answers from the results", asy
 	});
 	expect(model.prompts).toHaveLength(2);
 	expect(model.prompts[1]).toContain("Found on the web");
-	expect(model.tools[0]).toEqual(["set_context", "web_fetch", "web_search"]);
+	expect(model.tools[0]).toEqual([
+		"delete",
+		"edit",
+		"find",
+		"grep",
+		"ls",
+		"read",
+		"set_context",
+		"web_fetch",
+		"web_search",
+		"write",
+	]);
+});
+
+it("keeps a file between messages and reads back the edit", async () => {
+	const sent = fakeTelegram();
+	const path = "/workspace/shopping.md";
+	model.toolCalls.push(
+		{ toolName: "write", input: { path, content: "Milk\nEggs" } },
+		{ toolName: "edit", input: { path, edits: [{ oldText: "Eggs", newText: "Bread" }] } },
+	);
+
+	expect(
+		(await deliver(update(23, "Start a shopping list, then swap eggs for bread"))).status,
+	).toBe(200);
+	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
+	const replies = sent.length;
+
+	model.toolCalls.push({ toolName: "read", input: { path } });
+	expect((await deliver(update(24, "What is on the list?"))).status).toBe(200);
+	await vi.waitFor(
+		() => {
+			expect(model.prompts).toHaveLength(5);
+			expect(sent.slice(replies).join()).toContain("pong");
+		},
+		{ timeout: 5000 },
+	);
+
+	expect(model.prompts[3]).not.toContain(String.raw`Milk\nBread`);
+	expect(model.prompts[4]).toContain(String.raw`Milk\nBread`);
 });
 
 const renderedPage = (result: string, contentType: string) =>
