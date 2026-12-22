@@ -12,15 +12,14 @@ export default {
 		if (!(await hasWebhookSecret(request, env.TELEGRAM_WEBHOOK_SECRET))) {
 			return new Response(null, { status: 401 });
 		}
-		const message = ownerMessage(await request.clone().json(), env.TELEGRAM_OWNER_ID);
-		if (!message) {
+		const route = ownerMessage(await request.clone().json(), env.TELEGRAM_OWNER_ID);
+		if (!route) {
 			// Telegram resends an update until it gets a 2xx response.
 			return new Response(null, { status: 200 });
 		}
-		const assistant = await getAgentByName(ctx.exports.Assistant, "main");
-		const urls = (message.text ?? message.caption ?? "").match(/\bhttps?:\/\/[^\s<>"]+/giu);
-		if (urls) {
-			await assistant.allowUrls(urls);
+		const assistant = await getAgentByName(ctx.exports.Assistant, route.session);
+		if (route.urls.length) {
+			await assistant.allowUrls(route.urls);
 		}
 		return assistant.fetch(request);
 	},
