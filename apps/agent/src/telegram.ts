@@ -15,8 +15,11 @@ const updateSchema = z.looseObject({
 });
 
 export async function hasWebhookSecret(request: Request, secret: string): Promise<boolean> {
+	return secretsMatch(request.headers.get("x-telegram-bot-api-secret-token") ?? "", secret);
+}
+
+export async function secretsMatch(given: string, secret: string): Promise<boolean> {
 	const encoder = new TextEncoder();
-	const given = request.headers.get("x-telegram-bot-api-secret-token") ?? "";
 	// Hashing gives timingSafeEqual the equal lengths it needs.
 	const [a, b] = await Promise.all(
 		[given, secret].map((value) => crypto.subtle.digest("SHA-256", encoder.encode(value))),
@@ -49,7 +52,7 @@ export function ownerMessage(update: unknown, ownerId: string) {
 	};
 }
 
-export async function sendReminder(env: Env, text: string) {
+export async function sendReminder(env: Env, text: string, disablePreview = false) {
 	try {
 		const response = await fetch(
 			`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,
@@ -58,6 +61,7 @@ export async function sendReminder(env: Env, text: string) {
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify({
 					chat_id: env.TELEGRAM_OWNER_ID,
+					link_preview_options: disablePreview ? { is_disabled: true } : undefined,
 					text: Array.from(text || "The scheduled report returned no text.")
 						.slice(0, 4000)
 						.join(""),

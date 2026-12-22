@@ -1,4 +1,5 @@
 import { getAgentByName } from "agents";
+import { EVENT_PATH, eventWebhook } from "./events.ts";
 import { mediaUpdate } from "./owner-media.ts";
 import { hasWebhookSecret, ownerMessage, TELEGRAM_WEBHOOK_PATH } from "./telegram.ts";
 
@@ -7,13 +8,20 @@ export { Assistant } from "./assistant.ts";
 
 export default {
 	async fetch(request, env, ctx) {
-		if (request.method === "GET" && new URL(request.url).pathname === "/healthz") {
+		const { pathname } = new URL(request.url);
+		if (pathname === EVENT_PATH) {
+			return eventWebhook(request, env.OWNER_EVENT_SECRET, async (event) => {
+				const assistant = await getAgentByName(ctx.exports.Assistant, "main");
+				return assistant.enqueueOwnerEvent(event);
+			});
+		}
+		if (request.method === "GET" && pathname === "/healthz") {
 			return Response.json(
 				{ release: env.RELEASE_SHA },
 				{ headers: { "cache-control": "no-store" } },
 			);
 		}
-		if (request.method !== "POST" || new URL(request.url).pathname !== TELEGRAM_WEBHOOK_PATH) {
+		if (request.method !== "POST" || pathname !== TELEGRAM_WEBHOOK_PATH) {
 			return new Response(null, { status: 404 });
 		}
 		if (!(await hasWebhookSecret(request, env.TELEGRAM_WEBHOOK_SECRET))) {

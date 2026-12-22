@@ -42,3 +42,11 @@ variable "telegram_owner_id" {
     error_message = "telegram_owner_id is empty."
   }
 }
+
+variable "owner_event_secret" {
+  description = "Optional secret for the owner event webhook."
+  type        = string
+  sensitive   = true
+  default     = ""
+  nullable    = false
+}
