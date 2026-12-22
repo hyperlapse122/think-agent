@@ -1,5 +1,7 @@
 import "../src/index.ts";
-import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
+import { getAgentByName } from "agents";
+import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import { ask, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
 
@@ -109,4 +111,28 @@ it("caps owner media attempts before any further provider calls", async () => {
 	expect(await (await deliver(voice(220))).text()).toContain("media limit");
 	expect(download).not.toHaveBeenCalled();
 	expect(ai).not.toHaveBeenCalled();
+});
+
+it("retries failed forwarding and suppresses only successful media deliveries", async () => {
+	fakeMedia();
+	const ai = vi.spyOn(env.AI, "run").mockResolvedValue({ text: "retry me" });
+	const assistant = await getAgentByName(exports.Assistant, "media-retry");
+	await runInDurableObject(assistant, async (instance) => {
+		const forward = vi
+			.spyOn(instance, "fetch")
+			.mockResolvedValueOnce(new Response(null, { status: 503 }))
+			.mockRejectedValueOnce(new Error("interrupted"))
+			.mockResolvedValue(new Response(null));
+		const submit = () =>
+			instance.handleOwnerMedia(
+				voice(300),
+				new Request("https://example.org/", { method: "POST" }),
+			);
+		expect((await submit()).status).toBe(503);
+		await expect(submit()).rejects.toThrow("interrupted");
+		expect((await submit()).ok).toBe(true);
+		expect((await submit()).ok).toBe(true);
+		expect(forward).toHaveBeenCalledTimes(3);
+		expect(ai).toHaveBeenCalledTimes(3);
+	});
 });

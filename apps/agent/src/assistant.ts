@@ -167,21 +167,40 @@ export class Assistant extends Think<Env> {
 		return this.skills.ownerCommand(command);
 	}
 
+	private readonly processingMedia = new Set<number>();
+
 	async handleOwnerMedia(update: MediaUpdate, request: Request): Promise<Response> {
-		// SQLite operations run together before the first await, including concurrent deliveries.
+		const id = update.update_id;
+		if (this.processingMedia.has(id)) {
+			return new Response(null, { status: 503 });
+		}
+		const kv = this.ctx.storage.kv;
 		const day = Math.floor(Date.now() / 86_400_000);
-		const recent = this.ctx.storage.kv.get<{ day: number; ids: Array<number> }>("owner-media");
-		const ids = recent?.day === day ? recent.ids : [];
-		if (ids.includes(update.update_id)) {
+		type MediaDay = { day: number; attempts?: number; ids: Array<number> };
+		const recent = kv.get<MediaDay>("owner-media");
+		const usage = recent?.day === day ? recent : { day, ids: [], attempts: 0 };
+		if (usage.ids.includes(id)) {
 			return new Response(null);
 		}
-		if (ids.length >= MEDIA_DAILY_LIMIT) {
+		const attempts = usage.attempts ?? usage.ids.length;
+		if (attempts >= MEDIA_DAILY_LIMIT) {
 			return mediaNotice("Today's Telegram media limit has been reached.", this.env);
 		}
-		this.ctx.storage.kv.put("owner-media", { day, ids: [...ids, update.update_id] });
-
-		const prepared = await prepareMedia(this.env, update, request);
-		return prepared.request ? this.fetch(prepared.request) : prepared.response;
+		kv.put("owner-media", { ...usage, attempts: attempts + 1 });
+		this.processingMedia.add(id);
+		try {
+			const prepared = await prepareMedia(this.env, update, request);
+			const response = prepared.request ? await this.fetch(prepared.request) : prepared.response;
+			if (response.ok) {
+				const latest = kv.get<MediaDay>("owner-media");
+				if (latest?.day === day) {
+					kv.put("owner-media", { ...latest, ids: [...latest.ids, id] });
+				}
+			}
+			return response;
+		} finally {
+			this.processingMedia.delete(id);
+		}
 	}
 
 	allowUrls(urls: Array<string>) {
