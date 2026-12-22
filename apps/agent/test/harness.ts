@@ -16,6 +16,19 @@ type Chunk =
 
 export function createModel() {
 	return new MockLanguageModelV4({
+		doGenerate: async ({ prompt, tools = [] }) => {
+			model.prompts.push(JSON.stringify(prompt));
+			model.tools.push(tools.map((tool) => tool.name));
+			return {
+				content: [{ type: "text", text: "Generated report" }],
+				finishReason: { unified: "stop", raw: "end_turn" },
+				warnings: [],
+				usage: {
+					inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+					outputTokens: { total: 1, text: 1, reasoning: 0 },
+				},
+			};
+		},
 		doStream: async ({ prompt, tools = [] }) => {
 			model.prompts.push(JSON.stringify(prompt));
 			model.tools.push(tools.map((tool) => tool.name).sort());

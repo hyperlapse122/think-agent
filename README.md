@@ -83,3 +83,32 @@ curl http://localhost:5173/messengers/telegram/webhook \
   -H "x-telegram-bot-api-secret-token: $TELEGRAM_WEBHOOK_SECRET" \
   -d '{"update_id":1,"message":{"message_id":1,"date":1800000000,"text":"Hello","from":{"id":'$TELEGRAM_OWNER_ID',"is_bot":false,"first_name":"Owner"},"chat":{"id":'$TELEGRAM_OWNER_ID',"type":"private"}}}'
 ```
+
+### Telegram reminders and recurring reports
+
+Ask the bot in your private chat to remind you at a specific time, send a
+message on a recurring schedule, or generate a recurring report. For example,
+“Remind me tomorrow at 9 AM to check the invoice” schedules literal text, and
+“Every Monday at 9 AM, send me a short planning prompt” schedules a recurring
+delivery. Ask “List my reminders” to see schedule IDs and upcoming times, or
+“Cancel reminder <ID>” to remove future runs.
+
+The Assistant interprets dates in `OWNER_TIME_ZONE`. One-time reminders store
+an explicit offset. Recurring schedules use five-field UTC cron, so their
+local time can shift in zones that observe daylight saving time. A generated
+report calls the configured model with the saved prompt and without tools.
+Scheduled Telegram delivery uses the existing bot token and owner ID. Start
+the bot in a private chat before relying on proactive delivery.
+
+Agents persists schedules in the existing Assistant Durable Object. It skips
+runs more than 24 hours overdue and advances recurring jobs to the next
+future occurrence. Explicit temporary Telegram rejections get up to three
+attempts. Each retry respects Telegram’s requested delay up to 120 seconds.
+Longer waits stop the occurrence. Reports regenerate on retry because delivery
+markers store timing and claim status only. The Worker records a claim before sending, so a crash around the
+send or an ambiguous network failure can leave an occurrence undelivered.
+Cancellation stops future attempts and cannot recall a request already sent
+to Telegram.
+
+Recreate existing Hermes or OpenClaw jobs in the bot and confirm their next
+run times before disabling the old jobs.

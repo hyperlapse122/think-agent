@@ -39,3 +39,40 @@ export function ownerMessage(update: unknown, ownerId: string) {
 		ownerId,
 	);
 }
+
+export async function sendReminder(env: Env, text: string) {
+	try {
+		const response = await fetch(
+			`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,
+			{
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					chat_id: env.TELEGRAM_OWNER_ID,
+					text: Array.from(text || "The scheduled report returned no text.")
+						.slice(0, 4000)
+						.join(""),
+				}),
+				signal: AbortSignal.timeout(10_000),
+			},
+		);
+		const result = z
+			.object({
+				ok: z.boolean(),
+				error_code: z.number().optional(),
+				parameters: z.object({ retry_after: z.number().int().nonnegative().optional() }).optional(),
+			})
+			.safeParse(await response.json());
+		if (response.ok && result.success && result.data.ok) {
+			return "sent";
+		}
+		const code = result.success ? (result.data.error_code ?? response.status) : response.status;
+		if (result.success && !result.data.ok && (code === 429 || code >= 500)) {
+			return { retryAfter: result.data.parameters?.retry_after ?? 0 };
+		}
+	} catch {
+		// The request may have reached Telegram. Retrying could duplicate delivery.
+	}
+	console.warn("Scheduled Telegram delivery failed or could not be confirmed");
+	return "stop";
+}
