@@ -9,10 +9,12 @@ the Worker suite. Terraform consumes the built Worker.
 
 ## Release plan and feature matrix
 
-Each row is a review unit. Base independent rows on refactor/agent-platform and dependent
-rows on their predecessor. Reference source inventories are being prepared separately.
+The row numbers identify planned work, not GitHub PR numbers. See
+[stack 15](https://github.com/hyperlapse122/think-agent/stack/15) for the
+actual order and the [Hermes](hermes.md) and [OpenClaw](openclaw.md)
+inventories for source evidence. Targets below are acceptance criteria.
 
-|PR|Baseline|Target and acceptance test|Depends on|
+|Stage|Baseline|Target and acceptance test|Depends on|
 |---|---|---|---|
 |1|Inline Telegram policy|Channel contract, boundary checks, reject groups and preserve owner route|base|
 |2|Single model|Capability-aware routes, bounded transient retry before output, usage ledger and budget tests|base|
@@ -36,12 +38,13 @@ Second Brain remains the sole long-term knowledge store.
 
 ```mermaid
 graph TD
-  Worker --> Channels
-  Worker --> Runtime
-  Runtime --> Models
-  Runtime --> Extensions
-  Worker --> Think
-  Worker --> MCP
+  Worker[apps/agent] --> Channels[packages/channels]
+  Worker --> Plans[packages/plans]
+  Worker --> Models[packages/models]
+  Worker --> Think[Think and Agents]
+  Worker --> Brain[Second Brain service binding]
+  Worker --> Plugins[Local extension registry]
+  Models --> SDK[AI SDK provider contracts]
 ```
 
 ```mermaid
@@ -67,7 +70,40 @@ requests without sending messages. Record evidence here before closing each row.
 
 ## Progress
 
-Integration branch published. Baseline passed all 32 tests. Source comparisons in progress.
+Baseline passed 32 tests. The comparisons are in PRs #13 and #14.
+
+### Package guide and verification
+
+The Worker owns secrets, bindings, database access and external calls.
+Use the exported package names from the app. `@h82/channels` maps a direct
+owner message to a session and URL grants. `@h82/models` wraps an AI SDK
+model and scopes fallback to compatible requests. `@h82/plans` accepts a
+store and an executor so state transitions can run without Cloudflare.
+
+From the repository root, run the following in Bash with the pinned mise tools.
+The per-file process boundary avoids oversized Worker pool WebSocket frames.
+
+```bash
+set -e
+pnpm install --frozen-lockfile
+node scripts/check-workspaces.mjs
+(
+  cd apps/agent
+  pnpm check
+  for suite in test/*.test.ts; do pnpm test "$suite"; done
+  pnpm build
+)
+terraform -chdir=infra/terraform fmt -check -recursive
+terraform -chdir=infra/terraform init -backend=false -input=false -lockfile=readonly
+terraform -chdir=infra/terraform validate
+```
+
+The graph check rejects missing exports, dependencies on apps, cycles and
+empty discovery. It checks manifests. Keep relative source imports inside
+their package. Test doubles replace Telegram, model calls and Second Brain.
+Run the Telegram suite for session and file continuity, prompt-refresh for
+a pre-upgrade prompt, plans for alarm recovery and scoped-memory for lookup
+isolation. These checks use disposable storage and never read production files.
 
 ### Background plans
 
@@ -120,4 +156,4 @@ The smoke checks do not exercise live inference, memory or Telegram delivery.
 - #18 adds background execution. The last checkpoint now finalizes a plan.
 - #19 adds capability-scoped actions and owner-managed procedures.
 - #20 adds opt-in media. A failed forward consumes an attempt and permits retry.
-- Release verification awaits a main deployment. Production remains unchanged.
+- #21 adds post-apply verification. #22 adds scoped recall. Confirm the live SHA in the main deploy job before switching off any previous runner.
