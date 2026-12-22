@@ -2,6 +2,7 @@ import { Think } from "@cloudflare/think";
 import type { Session, TurnConfig } from "@cloudflare/think";
 import telegramMessenger from "@cloudflare/think/messengers/telegram";
 import { createCompactFunction } from "agents/sessions";
+import { webSearchTool } from "agents/websearch/ai-sdk";
 import { generateText } from "ai";
 import { createModel } from "./model.ts";
 
@@ -43,9 +44,21 @@ export class Assistant extends Think<Env> {
 			.compactAfter(COMPACT_AFTER_TOKENS);
 	}
 
+	override getTools() {
+		return {
+			web_search: webSearchTool({
+				binding: this.env.AI,
+				gateway: this.env.AI_GATEWAY_ID,
+				provider: "exa",
+				// Naming the alias makes a missing key fail, instead of billing AI Gateway credits.
+				byokAlias: "default",
+			}),
+		};
+	}
+
 	override beforeTurn(): TurnConfig {
 		return {
-			activeTools: ["set_context"],
+			activeTools: ["set_context", "web_search"],
 			maxOutputTokens: 16_000,
 			providerOptions: {
 				anthropic: { effort: this.env.ASSISTANT_EFFORT, cacheControl: { type: "ephemeral" } },

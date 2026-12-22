@@ -12,6 +12,7 @@ export default defineConfig({
 					MESSENGER_STATE: { className: "ThinkMessengerStateAgent", useSQLite: true },
 				},
 				bindings: {
+					AI_GATEWAY_ID: "think-agent",
 					TELEGRAM_BOT_TOKEN: "1:test",
 					TELEGRAM_OWNER_ID: "42",
 					TELEGRAM_WEBHOOK_SECRET: "test-secret",

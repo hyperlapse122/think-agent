@@ -13,6 +13,16 @@ variable "anthropic_api_key" {
   }
 }
 
+variable "exa_api_key" {
+  type      = string
+  sensitive = true
+
+  validation {
+    condition     = var.exa_api_key != ""
+    error_message = "exa_api_key is empty."
+  }
+}
+
 variable "telegram_bot_token" {
   type      = string
   sensitive = true

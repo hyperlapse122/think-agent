@@ -19,7 +19,7 @@ if [[ -f $infra/.env ]]; then
 fi
 
 missing=()
-for name in CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN ANTHROPIC_API_KEY TELEGRAM_BOT_TOKEN TELEGRAM_OWNER_ID; do
+for name in CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN ANTHROPIC_API_KEY EXA_API_KEY TELEGRAM_BOT_TOKEN TELEGRAM_OWNER_ID; do
 	[[ -n ${!name-} ]] || missing+=("$name")
 done
 if ((${#missing[@]})); then
@@ -29,6 +29,7 @@ fi
 export CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN
 export TF_VAR_account_id=$CLOUDFLARE_ACCOUNT_ID
 export TF_VAR_anthropic_api_key=$ANTHROPIC_API_KEY
+export TF_VAR_exa_api_key=$EXA_API_KEY
 export TF_VAR_telegram_bot_token=$TELEGRAM_BOT_TOKEN
 export TF_VAR_telegram_owner_id=$TELEGRAM_OWNER_ID
 
