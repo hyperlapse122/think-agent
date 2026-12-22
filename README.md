@@ -54,11 +54,31 @@ These settings are optional. To deploy, set them in `infra/.env` or as GitHub Ac
 | `ASSISTANT_EFFORT` | `medium` |
 | `MEMORY_ENABLED` | `true` |
 | `SECOND_BRAIN_WORKER` | `second-brain` |
+| `SECOND_BRAIN_CONTEXT_WORKSPACE` | Unset |
 | `OWNER_TIME_ZONE` | `UTC` |
 
 - `MEMORY_ENABLED` is `true` or `false`. With `false`, the Worker has no Second Brain binding, and the agent has no memory tools.
 - `SECOND_BRAIN_WORKER` is the name of the Second Brain Worker.
 - `OWNER_TIME_ZONE` is your IANA time zone name, such as `Europe/London`. The agent reads today's date in this zone.
+
+Set `SECOND_BRAIN_CONTEXT_WORKSPACE=personal` in `infra/.env` to enable automatic
+Second Brain context for that workspace. Use the workspace slug. For GitHub
+Actions deployments, set the repository variable of the same name. When the setting
+is empty, the assistant uses its existing Second Brain tools on demand. The
+setting has no effect when memory is disabled.
+
+For each new text turn, the assistant sends up to 600 characters of the latest
+user text to Second Brain's recall tool and requests up to four matches alongside
+up to four recent canonical preferences in the same workspace. Each result is
+capped at 1,500 characters before prompt formatting. The lookups share a
+1.5-second deadline and supply context for that turn only. Explicit tool calls
+continue to use the Second Brain binding's existing workspace permissions.
+
+The binding handles search, including any semantic capability provided by
+Second Brain. The assistant adds no embedding provider or memory store. A
+read marked retryable by the binding can run one more time. Writes are submitted
+once per tool invocation. If the response is lost, check Second Brain before
+issuing the write again.
 
 ## Continuous integration
 

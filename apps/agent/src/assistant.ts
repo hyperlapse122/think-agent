@@ -18,7 +18,7 @@ import { createModel } from "./model.ts";
 import { reminderTools } from "./reminders.ts";
 import type { Reminder, ReminderSchedule } from "./reminders.ts";
 import { sendReminder } from "./telegram.ts";
-import { secondBrainNamespace } from "./second-brain.ts";
+import { memoryContext, readSecondBrain, secondBrainNamespace } from "./second-brain.ts";
 import { createBrowserWebFetch } from "./web-fetch.ts";
 
 const COMPACT_AFTER_TOKENS = 60_000;
@@ -142,13 +142,12 @@ export class Assistant extends Think<Env> {
 			...this.getReminderTools(),
 			exec: createExecTool(this.workspace),
 		};
-		if (!this.env.SECOND_BRAIN) {
+		const brain = this.env.SECOND_BRAIN;
+		if (!brain) {
 			return own;
 		}
 		try {
-			this.namespaces = [
-				secondBrainNamespace(this.env.SECOND_BRAIN, await this.env.SECOND_BRAIN.catalog()),
-			];
+			this.namespaces = [secondBrainNamespace(brain, await readSecondBrain(() => brain.catalog()))];
 		} catch (error) {
 			// Think also builds the tools to follow a conversation, where a throw drops the message
 			// without a word. beforeTurn() fails a turn that has no codemode tool.
@@ -255,14 +254,33 @@ export class Assistant extends Think<Env> {
 		};
 	}
 
-	override async beforeTurn({ tools }: TurnContext): Promise<TurnConfig> {
+	override async beforeTurn({
+		tools,
+		system,
+		messages,
+		continuation,
+		abortSignal,
+	}: TurnContext): Promise<TurnConfig> {
 		// The agent must not answer as if it had no memory. Think tells the user nothing about a failed
 		// turn, so this does.
 		if (this.env.SECOND_BRAIN && !("codemode" in tools)) {
 			await this.deliverNotice("Sorry, I can't reach my memory right now. Please try again.");
 			throw new Error("Second Brain is unavailable");
 		}
+		const workspace = this.env.SECOND_BRAIN_CONTEXT_WORKSPACE;
+		const last = messages.at(-1);
+		const context =
+			this.env.SECOND_BRAIN && workspace && !continuation && last?.role === "user"
+				? await memoryContext(this.env.SECOND_BRAIN, workspace, last.content, abortSignal)
+				: "";
 		return {
+			...(context
+				? {
+						instructions: `${system}
+
+${context}`,
+					}
+				: null),
 			maxOutputTokens: 16_000,
 			maxRetries: this.env.ASSISTANT_FALLBACK_MODEL ? 0 : undefined,
 			providerOptions: {
