@@ -26,6 +26,13 @@ export default {
 			return new Response(null, { status: 200 });
 		}
 		const assistant = await getAgentByName(ctx.exports.Assistant, route.session);
+		async function audit(accepted: boolean) {
+			try {
+				await assistant.recordWebhook(accepted);
+			} catch {
+				console.warn("Webhook audit unavailable");
+			}
+		}
 		try {
 			if (route.status) {
 				const text = await assistant.ownerStatus();
@@ -45,10 +52,10 @@ export default {
 			const response = media
 				? await assistant.handleOwnerMedia(media, request)
 				: await assistant.fetch(request);
-			await assistant.recordWebhook(response.ok);
+			ctx.waitUntil(audit(response.ok));
 			return response;
 		} catch {
-			await assistant.recordWebhook(false);
+			ctx.waitUntil(audit(false));
 			return new Response(null, { status: 500 });
 		}
 	},

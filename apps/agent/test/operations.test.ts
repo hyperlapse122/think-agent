@@ -1,4 +1,5 @@
 import "../src/index.ts";
+import { Assistant } from "../src/assistant.ts";
 import { getAgentByName } from "agents";
 import { runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
@@ -68,4 +69,15 @@ it("evicts old events and bounds token values", async () => {
 		expect(operations.status()).toContain("Reported input tokens: 0");
 		expect(operations.status()).toContain("Reported output tokens: 100");
 	});
+});
+
+it("keeps the accepted webhook response when the audit RPC fails", async () => {
+	const sent = fakeTelegram();
+	const audit = vi.spyOn(Assistant.prototype, "recordWebhook").mockImplementation(() => {
+		throw new Error("audit failure");
+	});
+	expect((await deliver(update(704, "Check delivery"))).status).toBe(200);
+	await vi.waitFor(() => expect(audit).toHaveBeenCalledWith(true));
+	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
+	expect(model.prompts).toHaveLength(1);
 });
