@@ -1,10 +1,28 @@
 import { z } from "zod";
 
+function isTimeZone(name: string) {
+	try {
+		new Intl.DateTimeFormat("en-US", { timeZone: name });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 const schema = z.object({
 	WORKER_NAME: z.string().default("think-agent"),
 	AI_GATEWAY_ID: z.string().default("think-agent"),
 	ASSISTANT_MODEL: z.string().default("claude-sonnet-5-6"),
 	ASSISTANT_EFFORT: z.enum(["low", "medium", "high", "xhigh", "max"]).default("medium"),
+	MEMORY_ENABLED: z
+		.enum(["true", "false"])
+		.default("true")
+		.transform((value) => value === "true"),
+	SECOND_BRAIN_WORKER: z.string().default("second-brain"),
+	OWNER_TIME_ZONE: z
+		.string()
+		.default("UTC")
+		.refine(isTimeZone, "Not an IANA time zone name, such as UTC or Europe/London"),
 });
 
 /** Reads the settings from environment variables. An empty variable counts as unset. */

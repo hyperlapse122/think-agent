@@ -2,17 +2,35 @@ import { Workspace } from "@cloudflare/computer";
 import { CodemodeBackend } from "@cloudflare/computer/backends/codemode";
 import { createGitClient } from "@cloudflare/computer/git";
 import { createGitModule } from "@cloudflare/computer/modules/git";
+import { createAITools } from "@cloudflare/computer/tools/ai-sdk";
 import { Think } from "@cloudflare/think";
-import type { Session, TurnConfig } from "@cloudflare/think";
+import type { Session, TurnConfig, TurnContext } from "@cloudflare/think";
 import telegramMessenger from "@cloudflare/think/messengers/telegram";
 import { createCompactFunction } from "agents/sessions";
 import { webFetchTool } from "agents/webfetch/ai-sdk";
 import { webSearchTool } from "agents/websearch/ai-sdk";
 import { generateText } from "ai";
+import type { ToolSet } from "ai";
+import { createCodemodeTool, directTools, namespaceSection } from "./codemode.ts";
+import type { Namespace } from "./codemode.ts";
 import { createModel } from "./model.ts";
+import { secondBrainNamespace } from "./second-brain.ts";
 import { createBrowserWebFetch } from "./web-fetch.ts";
 
 const COMPACT_AFTER_TOKENS = 60_000;
+const PROMPT_SHAPE_KEY = "prompt-shape";
+
+/** A block whose changes are appended to the conversation, so the cached prefix stays. */
+function remindBlock(label: string, content: () => string) {
+	return { label, whenChanged: "remind" as const, provider: { get: async () => content() } };
+}
+
+function today(timeZone: string) {
+	const now = new Date();
+	const date = now.toLocaleDateString("en-CA", { timeZone });
+	const weekday = now.toLocaleDateString("en-US", { timeZone, weekday: "long" });
+	return `Today is ${weekday}, ${date}, in the user's time zone (${timeZone}).`;
+}
 
 export class Assistant extends Think<Env> {
 	// MCP tools will sit behind one gated tool, so that adding a server never
@@ -32,6 +50,8 @@ export class Assistant extends Think<Env> {
 			}),
 		],
 	});
+	// For the context blocks. getTools() sets it on each turn, before Think reads them.
+	private namespaces: Array<Namespace> = [];
 
 	override getModel() {
 		return createModel(this.env);
@@ -41,18 +61,20 @@ export class Assistant extends Think<Env> {
 		return [
 			"You are the user's personal assistant. Answer briefly, in the language the user writes in.",
 			"Keep documents, lists, and drafts the user wants to keep in files under /workspace.",
-			"Use memory only for short, lasting facts and preferences.",
 		].join(" ");
 	}
 
 	override configureContext() {
-		return [
-			{
-				label: "memory",
-				description: "Lasting facts and preferences about the user",
-				maxTokens: 2000,
-			},
-		];
+		// No block calls catalog(): Think reads them all at startup, where a failure would stop the object.
+		const memory = this.env.SECOND_BRAIN
+			? [
+					remindBlock("codemode", () => namespaceSection(this.namespaces)),
+					remindBlock("second_brain", () =>
+						this.namespaces.map((namespace) => namespace.instructions).join("\n\n"),
+					),
+				]
+			: [];
+		return [...memory, remindBlock("date", () => today(this.env.OWNER_TIME_ZONE))];
 	}
 
 	override configureSession(session: Session) {
@@ -69,6 +91,13 @@ export class Assistant extends Think<Env> {
 	override async onStart() {
 		await super.onStart();
 		void this.sql`CREATE TABLE IF NOT EXISTS allowed_urls (url TEXT PRIMARY KEY)`;
+		// Think keeps the system prompt it recorded with the conversation, so rebuild it once when
+		// its blocks change.
+		const shape = this.env.SECOND_BRAIN ? "second-brain" : "no-memory";
+		if (this.ctx.storage.kv.get(PROMPT_SHAPE_KEY) !== shape) {
+			await this.context.refreshSystemPrompt();
+			this.ctx.storage.kv.put(PROMPT_SHAPE_KEY, shape);
+		}
 	}
 
 	allowUrls(urls: Array<string>) {
@@ -77,7 +106,34 @@ export class Assistant extends Think<Env> {
 		}
 	}
 
-	override getTools() {
+	// @ts-expect-error -- Think awaits getTools(), but types it as synchronous.
+	override async getTools(): Promise<ToolSet> {
+		const web = this.webTools();
+		if (!this.env.SECOND_BRAIN) {
+			return web;
+		}
+		try {
+			this.namespaces = [
+				secondBrainNamespace(this.env.SECOND_BRAIN, await this.env.SECOND_BRAIN.catalog()),
+			];
+		} catch (error) {
+			// Think also builds the tools to follow a conversation, where a throw drops the message
+			// without a word. beforeTurn() fails a turn that has no codemode tool.
+			console.error("Second Brain's catalog failed", error);
+			return web;
+		}
+		return {
+			...web,
+			...directTools(this.namespaces),
+			codemode: createCodemodeTool({
+				tools: { ...web, ...createAITools({ workspace: this.workspace }) },
+				namespaces: this.namespaces,
+				kv: this.ctx.storage.kv,
+			}),
+		};
+	}
+
+	private webTools() {
 		const fetchPage = webFetchTool({
 			source: createBrowserWebFetch({ browser: this.env.BROWSER, ai: this.env.AI }),
 		});
@@ -110,21 +166,14 @@ export class Assistant extends Think<Env> {
 		};
 	}
 
-	override beforeTurn(): TurnConfig {
+	override async beforeTurn({ tools }: TurnContext): Promise<TurnConfig> {
+		// The agent must not answer as if it had no memory. Think tells the user nothing about a failed
+		// turn, so this does.
+		if (this.env.SECOND_BRAIN && !("codemode" in tools)) {
+			await this.deliverNotice("Sorry, I can't reach my memory right now. Please try again.");
+			throw new Error("Second Brain is unavailable");
+		}
 		return {
-			activeTools: [
-				"set_context",
-				"web_search",
-				"web_fetch",
-				"read",
-				"ls",
-				"find",
-				"grep",
-				"write",
-				"edit",
-				"delete",
-				"exec",
-			],
 			maxOutputTokens: 16_000,
 			providerOptions: {
 				anthropic: { effort: this.env.ASSISTANT_EFFORT, cacheControl: { type: "ephemeral" } },
