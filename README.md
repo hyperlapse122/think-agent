@@ -112,3 +112,5 @@ to Telegram.
 
 Recreate existing Hermes or OpenClaw jobs in the bot and confirm their next
 run times before disabling the old jobs.
+
+See [Agent extensions and skills](docs/extensions.md) for tool discovery, plugin registration, and the Telegram skill review workflow.
