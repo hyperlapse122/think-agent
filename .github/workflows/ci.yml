@@ -41,7 +41,11 @@ jobs:
         run: pnpm exec cf workers types && pnpm exec vp check --no-fmt
       - name: Test
         if: ${{ !cancelled() }}
-        run: pnpm test --no-file-parallelism
+        # Fresh Vitest processes keep the Worker pool from sending oversized WebSocket messages.
+        run: |
+          for suite in test/*.test.ts; do
+            pnpm test "$suite"
+          done
       - name: Build
         if: ${{ !cancelled() }}
         run: pnpm exec cf build
