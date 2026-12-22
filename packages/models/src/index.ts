@@ -12,7 +12,7 @@ export type ModelRoute = {
 	capabilities: ReadonlySet<"tools" | "files">;
 };
 
-type ModelPolicy = {
+export type ModelPolicy = {
 	fallback?: ModelRoute;
 	maxOutputTokens?: number;
 	recordUsage: (model: LanguageModelV4, usage: LanguageModelV4Usage) => void;

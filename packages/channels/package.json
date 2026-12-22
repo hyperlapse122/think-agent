@@ -1,6 +1,19 @@
 {
 	"name": "@h82/channels",
 	"private": true,
+	"files": [
+		"dist"
+	],
 	"type": "module",
-	"exports": "./src/index.ts"
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		}
+	},
+	"scripts": {
+		"build": "vp pack",
+		"dev": "vp pack --watch --no-clean",
+		"test": "tsc -p . && node test/consumer.ts"
+	}
 }

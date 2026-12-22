@@ -4,11 +4,12 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"dev": "cf dev",
-		"build": "cf build",
-		"check": "cf workers types && vp check",
+		"build:deps": "pnpm --filter \"@h82/agent^...\" run build",
+		"dev": "pnpm run build:deps && cf dev",
+		"build": "pnpm run build:deps && cf build",
+		"check": "pnpm run build:deps && cf workers types && vp check",
 		"format": "vp fmt",
-		"test": "vp test --run"
+		"test": "pnpm run build:deps && vp test --run"
 	},
 	"dependencies": {
 		"@ai-sdk/anthropic": "^4.0.127",
@@ -25,7 +26,6 @@
 		"zod": "^4.6.7"
 	},
 	"devDependencies": {
-		"@cloudflare/oxlint-config": "0.3.0",
 		"@cloudflare/vite-plugin": "^2.0.0",
 		"@cloudflare/vitest-plugin": "^1.8.3",
 		"@types/node": "^26.6.12",

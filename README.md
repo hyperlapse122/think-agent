@@ -2,7 +2,7 @@
 
 A personal agent on Cloudflare Workers, built with [`@cloudflare/think`](https://github.com/cloudflare/agents/tree/main/packages/think) and used through Telegram.
 
-[Architecture and recovery](docs/platform.md) · [Plugins and skills](docs/extensions.md) · [Hermes comparison](docs/hermes.md) · [OpenClaw comparison](docs/openclaw.md)
+[Architecture and recovery](docs/platform.md) · [Plugins and skills](docs/extensions.md) · [Hermes comparison](docs/hermes.md) · [OpenClaw comparison](docs/openclaw.md) · [Turborepo evaluation](docs/adr/0002-turborepo.md)
 
 ## How it works
 

@@ -82,7 +82,7 @@ export MEMORY_ENABLED=${MEMORY_ENABLED-} SECOND_BRAIN_WORKER=${SECOND_BRAIN_WORK
 export TELEGRAM_OWNER_MEDIA=${TELEGRAM_OWNER_MEDIA-}
 export SECOND_BRAIN_CONTEXT_WORKSPACE=${SECOND_BRAIN_CONTEXT_WORKSPACE-}
 export OWNER_TIME_ZONE=${OWNER_TIME_ZONE-}
-(cd "$infra/../apps/agent" && pnpm exec cf build)
+(cd "$infra/../apps/agent" && pnpm build)
 
 terraform -chdir="$infra/terraform" init -input=false -reconfigure -backend-config="bucket=$bucket"
 

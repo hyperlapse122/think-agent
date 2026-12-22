@@ -86,10 +86,9 @@ The per-file process boundary avoids oversized Worker pool WebSocket frames.
 ```bash
 set -e
 pnpm install --frozen-lockfile
-pnpm run check:packages
+pnpm run check
 (
   cd apps/agent
-  pnpm check
   for suite in test/*.test.ts; do pnpm test "$suite"; done
   pnpm build
 )
@@ -98,12 +97,76 @@ terraform -chdir=infra/terraform init -backend=false -input=false -lockfile=read
 terraform -chdir=infra/terraform validate
 ```
 
-The graph check rejects missing exports, dependencies on apps, cycles and
-empty discovery. It checks manifests. Keep relative source imports inside
-their package. Test doubles replace Telegram, model calls and Second Brain.
+`check` verifies the workspace layout, builds the packages, runs their tests,
+and checks format, lint and types for the apps, packages and scripts.
+`check:packages` stops after the package tests. `pnpm check` in `apps/agent`
+checks the app alone. The layout step rejects a package that breaks the
+conventions below, a workspace that does not use the shared configs, relative
+imports that leave their workspace, dependencies on apps, cycles and empty
+discovery. Test doubles replace Telegram, model calls and Second Brain.
 Run the Telegram suite for session and file continuity, prompt-refresh for
 a pre-upgrade prompt, plans for alarm recovery and scoped-memory for lookup
 isolation. These checks use disposable storage and never read production files.
+
+#### Shared configs
+
+`tsconfig.base.json` holds the compiler options for every workspace.
+`packages/tsconfig.json` adds the library options on top of it.
+`vite.config.ts` holds the format, lint and package build settings.
+`apps/agent/vite.config.ts` adds the Cloudflare plugin to it. Lint override
+globs resolve from the directory of the config that loads them, so write an
+app's path both from the root and from the app.
+
+#### Package builds
+
+The app imports each package's built `dist/` output. The `dev`, `build`,
+`check` and `test` scripts in `apps/agent` build its workspace dependencies
+first. To pick up package edits while `pnpm dev` runs, start the package
+watchers from the repository root in a second terminal:
+
+```sh
+pnpm --filter "./packages/*" --parallel run dev
+```
+
+`pnpm run build:packages` builds every package in dependency order. To build
+one package and its dependencies, then test it:
+
+```sh
+pnpm --filter "@h82/models..." run build
+pnpm --filter "@h82/models" run test
+```
+
+#### Add a package
+
+Create `packages/<name>/` with these files. Copy `tsconfig.json`, which extends
+`../tsconfig.json`, and `vite.config.ts`, which re-exports the root config,
+from another package.
+
+- `package.json` named `@h82/<name>`, with `"private": true`,
+  `"type": "module"`, `"files": ["dist"]`,
+  `"exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } }`
+  and the scripts `"build": "vp pack"`, `"dev": "vp pack --watch --no-clean"` and
+  `"test": "tsc -p . && node test/consumer.ts"`.
+- `src/index.ts`, the only public entry point. Exports need explicit types
+  because the build uses `isolatedDeclarations`.
+- `test/consumer.ts`, which imports `@h82/<name>`, exercises each runtime
+  export and throws on a mismatch. A `// @ts-expect-error` import of
+  `@h82/<name>/src/index.ts` shows that internal files stay private.
+
+Then run `pnpm install`. To use the package from the app, add
+`"@h82/<name>": "workspace:*"` to its dependencies.
+
+List a library the package imports under `dependencies`. List it under
+`peerDependencies` when the consumer must supply the same instance, and repeat
+it under `devDependencies` for the package's own build and test. Both stay
+imports in `dist/`. The build fails when it would bundle a dependency, or when
+the code imports a `node:` module.
+
+Packages build with `vp pack`, which runs tsdown, using the `pack` settings in
+the root `vite.config.ts`. Vite library mode was the alternative. On
+`@h82/models`, `vp pack` took 0.17 s and emitted 3,142 bytes of JavaScript and
+a declaration file. Vite library mode took 0.15 s, emitted 3,140 bytes and no
+declarations.
 
 ### Background plans
 

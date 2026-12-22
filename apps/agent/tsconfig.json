@@ -1,16 +1,7 @@
 {
+	"extends": "../../tsconfig.base.json",
 	"compilerOptions": {
-		"target": "es2024",
-		"lib": ["es2024"],
-		"module": "preserve",
-		"moduleResolution": "bundler",
-		"types": ["@cloudflare/vitest-plugin/types", "node"],
-		"strict": true,
-		"noEmit": true,
-		"allowImportingTsExtensions": true,
-		"isolatedModules": true,
-		"verbatimModuleSyntax": true,
-		"skipLibCheck": true
+		"types": ["@cloudflare/vitest-plugin/types", "node"]
 	},
 	"include": ["src", "test", "cloudflare.config.ts", "settings.ts", ".cloudflare/types"]
 }

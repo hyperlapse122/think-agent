@@ -1,6 +1,6 @@
 export const planLimits = { tasks: 6, calls: 12, parallel: 2, input: 4000, output: 6000 };
 
-type Task = {
+export type Task = {
 	id: string;
 	prompt: string;
 } & (
@@ -23,6 +23,8 @@ export type PlanStore = {
 	flush(): Promise<void>;
 };
 
+export type PlanError = { error: string };
+
 function pending(prompts: Array<string>): Array<Task> {
 	return prompts.map((prompt) => ({ id: crypto.randomUUID(), prompt, status: "pending" }));
 }
@@ -35,11 +37,11 @@ export class PlanRuntime {
 		private readonly run: (goal: string, prompt: string) => Promise<string>,
 	) {}
 
-	status(id?: string) {
+	status(id?: string): Plan | undefined {
 		return id === undefined ? this.store.active() : this.store.get(id);
 	}
 
-	start(id: string, goal: string, prompts: Array<string>) {
+	start(id: string, goal: string, prompts: Array<string>): Plan | PlanError {
 		const existing = this.store.get(id);
 		if (existing) {
 			return existing;
@@ -52,7 +54,7 @@ export class PlanRuntime {
 		return plan;
 	}
 
-	control(id: string, action: "pause" | "resume" | "cancel") {
+	control(id: string, action: "pause" | "resume" | "cancel"): Plan | PlanError {
 		const plan = this.store.get(id);
 		if (!plan) {
 			return { error: "Plan not found." };
@@ -65,7 +67,7 @@ export class PlanRuntime {
 		return plan;
 	}
 
-	replan(id: string, prompts: Array<string>) {
+	replan(id: string, prompts: Array<string>): Plan | PlanError {
 		const plan = this.store.get(id);
 		if (!plan || (plan.status !== "active" && plan.status !== "paused")) {
 			return { error: "Only active or paused plans can be revised." };
@@ -102,7 +104,7 @@ export class PlanRuntime {
 		return true;
 	}
 
-	async tick(id: string) {
+	async tick(id: string): Promise<void> {
 		if (this.busy) {
 			return;
 		}
