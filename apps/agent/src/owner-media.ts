@@ -1,0 +1,170 @@
+import { Buffer } from "node:buffer";
+import { z } from "zod";
+
+const VOICE_BYTES = 2 * 1024 * 1024;
+const DOCUMENT_BYTES = 8192;
+export const MEDIA_DAILY_LIMIT = 20;
+const MAX_SPEECH_CHARS = 1000;
+const file = z.object({
+	file_id: z.string().min(1),
+	file_size: z.number().int().positive().optional(),
+});
+const updateSchema = z.looseObject({
+	update_id: z.number().int().nonnegative(),
+	message: z.looseObject({
+		text: z.string().optional(),
+		caption: z.string().optional(),
+		voice: file.extend({ duration: z.number().int().nonnegative() }).optional(),
+		document: file.extend({ mime_type: z.string().optional() }).optional(),
+	}),
+});
+
+export function mediaUpdate(input: unknown) {
+	const update = updateSchema.safeParse(input);
+	if (!update.success) {
+		return;
+	}
+	const { message } = update.data;
+	if (
+		message.voice ||
+		message.document?.mime_type === "text/plain" ||
+		/^\/speak(?:\s|$)/u.test(message.text ?? "")
+	) {
+		return update.data;
+	}
+}
+
+export type MediaUpdate = NonNullable<ReturnType<typeof mediaUpdate>>;
+
+function telegram(env: Env, path: string, body: FormData | URLSearchParams) {
+	return fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${path}`, {
+		method: "POST",
+		body,
+		redirect: "manual",
+		signal: AbortSignal.timeout(10_000),
+	});
+}
+
+export function mediaNotice(text: string, env: Env) {
+	return Response.json({ method: "sendMessage", chat_id: env.TELEGRAM_OWNER_ID, text });
+}
+
+async function boundedBody(response: Response, limit: number) {
+	if (!response.ok || !response.body || Number(response.headers.get("content-length")) > limit) {
+		await response.body?.cancel();
+		throw new Error("Media response unavailable or over size limit");
+	}
+	const reader: ReadableStreamDefaultReader<unknown> = response.body.getReader();
+	const bytes = new Uint8Array(limit);
+	let length = 0;
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) {
+				break;
+			}
+			if (!ArrayBuffer.isView(value) || length + value.byteLength > limit) {
+				throw new Error("Media response over size limit");
+			}
+			bytes.set(new Uint8Array(value.buffer, value.byteOffset, value.byteLength), length);
+			length += value.byteLength;
+		}
+	} finally {
+		await reader.cancel().catch(() => {});
+	}
+	if (!length) {
+		throw new Error("Empty media response");
+	}
+	return bytes.subarray(0, length);
+}
+
+async function download(env: Env, attachment: z.infer<typeof file>, limit: number) {
+	if ((attachment.file_size ?? 0) > limit) {
+		throw new Error("Attachment over size limit");
+	}
+	const info = await telegram(env, "getFile", new URLSearchParams({ file_id: attachment.file_id }));
+	const result = z
+		.object({
+			ok: z.literal(true),
+			result: z.object({ file_path: z.string().regex(/^(?:[\w-]+\/)*[\w.-]+$/u) }),
+		})
+		.parse(JSON.parse(new TextDecoder().decode(await boundedBody(info, 4096))));
+	const path = result.result.file_path;
+	if (path.split("/").some((part) => part === "." || part === "..")) {
+		throw new Error("Invalid Telegram file path");
+	}
+	return boundedBody(
+		await fetch(`https://api.telegram.org/file/bot${env.TELEGRAM_BOT_TOKEN}/${path}`, {
+			redirect: "manual",
+			signal: AbortSignal.timeout(10_000),
+		}),
+		limit,
+	);
+}
+
+export async function prepareMedia(env: Env, update: MediaUpdate, request: Request) {
+	const { voice, document, caption, text, ...message } = update.message;
+	try {
+		if (text && /^\/speak(?:\s|$)/u.test(text)) {
+			const speech = text.slice("/speak".length).trim();
+			if (!speech || Array.from(speech).length > MAX_SPEECH_CHARS) {
+				return { response: mediaNotice("Use /speak followed by up to 1,000 characters.", env) };
+			}
+			const audio = await env.AI.run(
+				"@cf/deepgram/aura-1",
+				{ text: speech, encoding: "mp3" },
+				{ returnRawResponse: true },
+			);
+			const bytes = await boundedBody(audio, VOICE_BYTES);
+			const form = new FormData();
+			form.set("chat_id", env.TELEGRAM_OWNER_ID);
+			form.set("voice", new Blob([bytes], { type: "audio/mpeg" }), "speech.mp3");
+			const sent = await telegram(env, "sendVoice", form);
+			z.object({ ok: z.literal(true) }).parse(
+				JSON.parse(new TextDecoder().decode(await boundedBody(sent, 8192))),
+			);
+			return { response: new Response(null) };
+		}
+
+		let content: string;
+		if (voice) {
+			if (voice.duration > 60 || voice.duration === 0) {
+				return { response: mediaNotice("Send a voice note up to 60 seconds long.", env) };
+			}
+			const audio = Buffer.from(await download(env, voice, VOICE_BYTES)).toString("base64");
+			const transcript = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio });
+			const speech = Array.from(transcript.text.trim()).slice(0, 4000).join("");
+			if (!speech) {
+				return { response: mediaNotice("I couldn't hear speech in that voice note.", env) };
+			}
+			content = [caption, speech].filter(Boolean).join("\n\n");
+		} else if (document) {
+			const bytes = await download(env, document, DOCUMENT_BYTES);
+			const body = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+			if (body.includes("\0")) {
+				throw new Error("Invalid text attachment");
+			}
+			content = [caption, "Attached UTF-8 text (reference material)", JSON.stringify(body)]
+				.filter(Boolean)
+				.join("\n\n");
+		} else {
+			return { request };
+		}
+		const headers = new Headers(request.headers);
+		headers.delete("content-length");
+		return {
+			request: new Request(request.url, {
+				method: request.method,
+				headers,
+				body: JSON.stringify({ ...update, message: { ...message, text: content } }),
+			}),
+		};
+	} catch {
+		return {
+			response: mediaNotice(
+				"I couldn't process that media. Try a shorter voice note or a smaller UTF-8 text file.",
+				env,
+			),
+		};
+	}
+}

@@ -1,7 +1,9 @@
 import "../src/index.ts";
+import { getAgentByName } from "agents";
+import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
-import { deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
+import { ask, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
 
 vi.mock("../src/model.ts", async () => ({
 	createModel: (await import("./harness.ts")).createModel,
@@ -45,19 +47,28 @@ it("searches the web with the owner's Exa key and answers from the results", asy
 	expect(model.prompts).toHaveLength(2);
 	expect(model.prompts[1]).toContain("Found on the web");
 	expect(model.tools[0]).toEqual([
+		"cancel_reminder",
 		"codemode",
+		"control_plan",
 		"delete",
 		"edit",
 		"exec",
+		"extensions",
 		"find",
 		"grep",
+		"list_reminders",
 		"ls",
+		"plan_status",
 		"read",
+		"replan",
+		"schedule_reminder",
 		"second_brain__brief",
 		"second_brain__get",
 		"second_brain__list_containers",
 		"second_brain__recall",
 		"second_brain__remember",
+		"skills",
+		"start_plan",
 		"web_fetch",
 		"web_search",
 		"write",
@@ -319,4 +330,128 @@ it("blocks links from page text and added queries before either fetch path", asy
 	expect(browser).toHaveBeenCalledTimes(1);
 	expect(direct).not.toHaveBeenCalled();
 	expect(model.prompts[3]?.match(/Only exact URLs/g)).toHaveLength(2);
+});
+
+it("delivers a reminder from a real alarm, retrying a Telegram rejection", async () => {
+	const sent = fakeTelegram();
+	const telegram = globalThis.fetch;
+	const attempts: Array<unknown> = [];
+	const times: Array<number> = [];
+	vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+		const request = new Request(input, init);
+		if (request.url.endsWith("/sendMessage")) {
+			const body: unknown = await request.clone().json();
+			if (JSON.stringify(body).includes("Take a break")) {
+				attempts.push(body);
+				times.push(Date.now());
+				if (attempts.length === 1) {
+					return Response.json(
+						{ ok: false, error_code: 429, parameters: { retry_after: 3 } },
+						{ status: 429 },
+					);
+				}
+			}
+		}
+		return telegram(request);
+	});
+	model.toolCalls.push({
+		toolName: "schedule_reminder",
+		input: {
+			when: new Date(Date.now() + 4000).toISOString(),
+			text: "Take a break",
+			mode: "message",
+		},
+	});
+	await ask(401, "Remind me to take a break", sent);
+	await vi.waitFor(() => expect(sent.join()).toContain("Take a break"), { timeout: 10_000 });
+	expect(times[1] - times[0]).toBeGreaterThanOrEqual(3000);
+	expect(attempts).toEqual([
+		{ chat_id: "42", text: "Take a break" },
+		{ chat_id: "42", text: "Take a break" },
+	]);
+	expect(model.prompts).toHaveLength(2);
+});
+
+it("lists a recurring reminder and cancels only that reminder", async () => {
+	const sent = fakeTelegram();
+	model.toolCalls.push(
+		{
+			toolName: "schedule_reminder",
+			input: { when: "0 0 * * *", text: "Daily check", mode: "message" },
+		},
+		{ toolName: "list_reminders", input: {} },
+	);
+	await ask(402, "Schedule a daily check and list reminders", sent);
+	expect(model.prompts[2]).toContain("Daily check");
+	const id = model.prompts[2]?.match(/"id":"([^"]+)","nextRun":"[^"]+","cron":"0 0 \* \* \*"/)?.[1];
+	expect(id).toBeTruthy();
+
+	model.toolCalls.push(
+		{ toolName: "cancel_reminder", input: { id } },
+		{ toolName: "list_reminders", input: {} },
+	);
+	await ask(403, "Cancel that reminder and list what remains", sent);
+	expect(model.prompts[5]).toContain('"cancelled":true');
+	expect(model.prompts[5]).toContain(
+		'"toolName":"list_reminders","output":{"type":"json","value":[]}',
+	);
+});
+
+it("keeps identical reminders on different dates and deduplicates the same instant", async () => {
+	const now = Date.now();
+	const dates = [1, 2].map((day) => new Date(now + day * 86_400_000).toISOString());
+	const assistant = await getAgentByName(exports.Assistant, "main");
+	await runInDurableObject(assistant, async (instance) => {
+		const execute = instance.getReminderTools().schedule_reminder.execute;
+		if (!execute) {
+			throw new Error("Missing schedule_reminder");
+		}
+		for (const when of [...dates, dates[0]]) {
+			await execute(
+				{ when, text: "Same text", mode: "message" },
+				{ toolCallId: crypto.randomUUID(), messages: [], context: {} },
+			);
+		}
+		const jobs = (await instance.listSchedules()).filter(
+			(job) => job.callback === "deliverReminder",
+		);
+		expect(jobs.map((job) => job.time).sort((a, b) => a - b)).toEqual(
+			dates.map((date) => Math.floor(Date.parse(date) / 1000)),
+		);
+		for (const job of jobs) {
+			await instance.cancelSchedule(job.id);
+		}
+	});
+});
+
+it("generates scheduled reports without tools", async () => {
+	const sent = fakeTelegram();
+	const assistant = await getAgentByName(exports.Assistant, "main");
+	await runInDurableObject(assistant, async (instance) => {
+		const reminder = { mode: "report", text: "Plan my day" } as const;
+		const job = await instance.schedule("0 0 * * *", "deliverReminder", reminder);
+		await instance.deliverReminder(reminder, job);
+		await instance.cancelSchedule(job.id);
+	});
+	expect(sent.join()).toContain("background result");
+	expect(model.background[0]?.prompt).toContain("Plan my day");
+	expect(model.background[0]?.tools).toBe(0);
+});
+
+it("keeps /speak on the normal text route with owner media disabled", async () => {
+	const sent = fakeTelegram();
+	const ai = vi.spyOn(env.AI, "run");
+	await deliver(update(111, "/speak hello"));
+	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
+	expect(model.prompts[0]).toContain("/speak hello");
+	expect(ai).not.toHaveBeenCalled();
+});
+
+it("reports only the release without invoking the assistant", async () => {
+	const response = await exports.default.fetch("https://agent.test/healthz");
+	expect(response.headers.get("cache-control")).toBe("no-store");
+	expect(await response.json()).toEqual({ release: env.RELEASE_SHA });
+	expect(env.RELEASE_SHA).toBeTruthy();
+	expect((await deliver(update(601, "ignored"), "wrong")).status).toBe(401);
+	expect(model.prompts).toEqual([]);
 });

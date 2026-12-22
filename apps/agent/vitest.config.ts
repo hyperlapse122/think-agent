@@ -13,7 +13,12 @@ const secondBrain = {
 	compatibilityDate: "2026-12-16",
 };
 
-function worker(config: boolean | string, workers: Array<typeof secondBrain> = []) {
+function worker(
+	config: boolean | string,
+	workers: Array<typeof secondBrain> = [],
+	ownerMedia = "false",
+	workspace = "",
+) {
 	return cloudflareTest({
 		config,
 		remoteBindings: false,
@@ -25,11 +30,14 @@ function worker(config: boolean | string, workers: Array<typeof secondBrain> = [
 			},
 			bindings: {
 				AI_GATEWAY_ID: "think-agent",
+				SECOND_BRAIN_CONTEXT_WORKSPACE: workspace,
 				// UTC+14, so its date often differs from the date in UTC.
 				OWNER_TIME_ZONE: "Pacific/Kiritimati",
 				TELEGRAM_BOT_TOKEN: "1:test",
+				TELEGRAM_OWNER_MEDIA: ownerMedia,
 				TELEGRAM_OWNER_ID: "42",
 				TELEGRAM_WEBHOOK_SECRET: "test-secret",
+				OWNER_EVENT_SECRET: "event-secret",
 			},
 		},
 	});
@@ -41,20 +49,35 @@ const testTimeout = 15_000;
 export default defineConfig({
 	test: {
 		projects: [
+			{ test: { name: "models", include: ["test/model.test.ts"] } },
 			{
 				plugins: [worker(true, [secondBrain])],
 				test: {
 					name: "memory",
 					include: [
 						"test/telegram.test.ts",
+						"test/telegram-restarts.test.ts",
+						"test/plans.test.ts",
+						"test/channels.test.ts",
 						"test/second-brain.test.ts",
 						"test/prompt-refresh.test.ts",
+						"test/extensions.test.ts",
+						"test/operations.test.ts",
+						"test/events.test.ts",
 					],
 					testTimeout,
 				},
 			},
 			{
-				plugins: [worker("test/memory-off.config.ts")],
+				plugins: [worker(true, [secondBrain], "true")],
+				test: { name: "owner-media", include: ["test/owner-media.test.ts"], testTimeout },
+			},
+			{
+				plugins: [worker(true, [secondBrain], "false", "personal")],
+				test: { name: "scoped-memory", include: ["test/scoped-memory.test.ts"], testTimeout },
+			},
+			{
+				plugins: [worker("test/memory-off.config.ts", [], "false", "personal")],
 				test: { name: "memory-off", include: ["test/memory-off.test.ts"], testTimeout },
 			},
 		],

@@ -3,7 +3,9 @@ import { MockLanguageModelV4, simulateReadableStream } from "ai/test";
 import { afterEach, beforeEach, expect, vi } from "vite-plus/test";
 
 export const model = {
+	answer: "pong",
 	prompts: [] as Array<string>,
+	background: [] as Array<{ prompt: string; tools: number; maxOutputTokens?: number }>,
 	tools: [] as Array<Array<string>>,
 	// The model calls these, one per step, before it answers.
 	toolCalls: [] as Array<{ toolName: string; input: unknown }>,
@@ -16,6 +18,22 @@ type Chunk =
 
 export function createModel() {
 	return new MockLanguageModelV4({
+		doGenerate: async ({ prompt, tools, maxOutputTokens }) => {
+			model.background.push({
+				prompt: JSON.stringify(prompt),
+				tools: tools?.length ?? 0,
+				maxOutputTokens,
+			});
+			return {
+				content: [{ type: "text", text: "background result" }],
+				finishReason: { unified: "stop", raw: "end_turn" },
+				usage: {
+					inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+					outputTokens: { total: 1, text: 1, reasoning: 0 },
+				},
+				warnings: [],
+			};
+		},
 		doStream: async ({ prompt, tools = [] }) => {
 			model.prompts.push(JSON.stringify(prompt));
 			model.tools.push(tools.map((tool) => tool.name).sort());
@@ -31,7 +49,7 @@ export function createModel() {
 					]
 				: [
 						{ type: "text-start", id: "1" },
-						{ type: "text-delta", id: "1", delta: "pong" },
+						{ type: "text-delta", id: "1", delta: model.answer },
 						{ type: "text-end", id: "1" },
 					];
 			return {
@@ -72,7 +90,7 @@ export function update(id: number, text: string, from = 42, chatType = "private"
 
 const ok = (result: unknown) => Response.json({ ok: true, result });
 
-export function fakeTelegram(web?: (url: URL) => Response) {
+export function fakeTelegram(web?: (url: URL) => Response, replyAck?: Promise<void>) {
 	const sent: Array<string> = [];
 	const handle = async (input: RequestInfo | URL, init?: RequestInit) => {
 		const request = new Request(input, init);
@@ -87,6 +105,9 @@ export function fakeTelegram(web?: (url: URL) => Response) {
 				return ok(true);
 			default:
 				sent.push(await request.text());
+				if (replyAck && sent.at(-1)?.includes("pong")) {
+					await replyAck;
+				}
 				return ok({
 					message_id: 1000 + sent.length,
 					date: 1_800_000_000,
@@ -117,6 +138,8 @@ export async function ask(id: number, text: string, sent: Array<string>) {
 export function resetFakes() {
 	beforeEach(() => {
 		model.prompts.length = 0;
+		model.answer = "pong";
+		model.background.length = 0;
 		model.tools.length = 0;
 		model.toolCalls.length = 0;
 	});

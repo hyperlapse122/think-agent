@@ -2,9 +2,11 @@
 
 A personal agent on Cloudflare Workers, built with [`@cloudflare/think`](https://github.com/cloudflare/agents/tree/main/packages/think) and used through Telegram.
 
+[Architecture and recovery](docs/platform.md) · [Plugins and skills](docs/extensions.md) · [Hermes comparison](docs/hermes.md) · [OpenClaw comparison](docs/openclaw.md)
+
 ## How it works
 
-- Telegram sends each message to `POST /messengers/telegram/webhook` on the Worker. All other requests get a 404.
+- Telegram sends each message to `POST /messengers/telegram/webhook` on the Worker. GET /healthz returns the release identifier. The optional `POST /events/webhook` route queues owner notifications. Other routes return 404.
 - The Worker checks the webhook secret, then passes the message to the `Assistant` Durable Object.
 - Only private messages from `TELEGRAM_OWNER_ID` reach the agent. All other messages are dropped.
 - The default model is Claude Sonnet 5.6, called through AI Gateway. The gateway holds the Anthropic API key.
@@ -13,6 +15,19 @@ A personal agent on Cloudflare Workers, built with [`@cloudflare/think`](https:/
 - The agent keeps files in its own Durable Object storage. It can read, search, write, edit, and delete them, and they persist between conversations. It can also run JavaScript against them in a [Dynamic Worker](https://developers.cloudflare.com/dynamic-workers/) without network access.
 - The agent's memory is [Second Brain](https://github.com/hyperlapse122/second-brain), another Worker in the same account, reached through a service binding. Your other agents read what it saves, and it reads what they save.
 - The model is offered Second Brain's `recall`, `get`, `remember`, `brief`, and `list_containers` tools. It looks up and calls the rest with `codemode`, a tool that runs JavaScript in a QuickJS sandbox inside the Durable Object. A script can call every other tool the agent has, under the same limits, and has no network access of its own.
+
+## Background work and model limits
+
+Ask for a background plan with up to six independent drafting or analysis
+tasks. Keep its ID to inspect results, pause, revise, resume or cancel it.
+Tasks run without tools. Use a reminder for scheduled Telegram delivery.
+
+Set `ASSISTANT_MAX_OUTPUT_TOKENS` to a positive integer to cap each model
+call. It does not bound the total cost of a conversation. Set
+`ASSISTANT_FALLBACK_MODEL` to a Workers AI model ID to allow one fallback
+on a transient failure before substantive output. Enable
+`ASSISTANT_FALLBACK_TOOLS=true` only for a fallback that supports tool
+calls. Otherwise requests containing tools stay on the primary provider.
 
 ## Set up
 
@@ -54,11 +69,31 @@ These settings are optional. To deploy, set them in `infra/.env` or as GitHub Ac
 | `ASSISTANT_EFFORT` | `medium` |
 | `MEMORY_ENABLED` | `true` |
 | `SECOND_BRAIN_WORKER` | `second-brain` |
+| `SECOND_BRAIN_CONTEXT_WORKSPACE` | Unset |
 | `OWNER_TIME_ZONE` | `UTC` |
 
 - `MEMORY_ENABLED` is `true` or `false`. With `false`, the Worker has no Second Brain binding, and the agent has no memory tools.
 - `SECOND_BRAIN_WORKER` is the name of the Second Brain Worker.
 - `OWNER_TIME_ZONE` is your IANA time zone name, such as `Europe/London`. The agent reads today's date in this zone.
+
+Set `SECOND_BRAIN_CONTEXT_WORKSPACE=personal` in `infra/.env` to enable automatic
+Second Brain context for that workspace. Use the workspace slug. For GitHub
+Actions deployments, set the repository variable of the same name. When the setting
+is empty, the assistant uses its existing Second Brain tools on demand. The
+setting has no effect when memory is disabled.
+
+For each new text turn, the assistant sends up to 600 characters of the latest
+user text to Second Brain's recall tool and requests up to four matches alongside
+up to four recent canonical preferences in the same workspace. Each result is
+capped at 1,500 characters before prompt formatting. The lookups share a
+1.5-second deadline and supply context for that turn only. Explicit tool calls
+continue to use the Second Brain binding's existing workspace permissions.
+
+The binding handles search, including any semantic capability provided by
+Second Brain. The assistant adds no embedding provider or memory store. A
+read marked retryable by the binding can run one more time. Writes are submitted
+once per tool invocation. If the response is lost, check Second Brain before
+issuing the write again.
 
 ## Continuous integration
 
@@ -82,4 +117,76 @@ set -a; . ./.env; set +a
 curl http://localhost:5173/messengers/telegram/webhook \
   -H "x-telegram-bot-api-secret-token: $TELEGRAM_WEBHOOK_SECRET" \
   -d '{"update_id":1,"message":{"message_id":1,"date":1800000000,"text":"Hello","from":{"id":'$TELEGRAM_OWNER_ID',"is_bot":false,"first_name":"Owner"},"chat":{"id":'$TELEGRAM_OWNER_ID',"type":"private"}}}'
+```
+
+### Telegram reminders and recurring reports
+
+Ask the bot in your private chat to remind you at a specific time, send a
+message on a recurring schedule, or generate a recurring report. For example,
+“Remind me tomorrow at 9 AM to check the invoice” schedules literal text, and
+“Every Monday at 9 AM, send me a short planning prompt” schedules a recurring
+delivery. Ask “List my reminders” to see schedule IDs and upcoming times, or
+“Cancel reminder <ID>” to remove future runs.
+
+The Assistant interprets dates in `OWNER_TIME_ZONE`. One-time reminders store
+an explicit offset. Recurring schedules use five-field UTC cron, so their
+local time can shift in zones that observe daylight saving time. A generated
+report calls the configured model with the saved prompt and without tools.
+Scheduled Telegram delivery uses the existing bot token and owner ID. Start
+the bot in a private chat before relying on proactive delivery.
+
+Agents persists schedules in the existing Assistant Durable Object. It skips
+runs more than 24 hours overdue and advances recurring jobs to the next
+future occurrence. Explicit temporary Telegram rejections get up to three
+attempts. Each retry respects Telegram’s requested delay up to 120 seconds.
+Longer waits stop the occurrence. Reports regenerate on retry because delivery
+markers store timing and claim status only. The Worker records a claim before sending, so a crash around the
+send or an ambiguous network failure can leave an occurrence undelivered.
+Cancellation stops future attempts and cannot recall a request already sent
+to Telegram.
+
+Recreate existing Hermes or OpenClaw jobs in the bot and confirm their next
+run times before disabling the old jobs.
+
+See [Agent extensions and skills](docs/extensions.md) for tool discovery, plugin registration, and the Telegram skill review workflow.
+
+### Telegram voice and text attachments
+
+Set `TELEGRAM_OWNER_MEDIA=true` in the agent's local `.env`, the deploy environment, or the GitHub Actions repository variables. It defaults to `false`. The Telegram bot token, webhook secret, and owner ID must already be configured. Only the owner's private chat can use the feature.
+
+- Send a voice note up to 60 seconds and 2 MiB. Workers AI transcribes it with [Whisper](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/) and the assistant answers in the existing text conversation.
+- Send a `text/plain` UTF-8 document up to 8 KiB. Its caption and text enter the existing conversation. Links inside the file or a transcript do not grant web-fetch access. Other media types continue through Think's existing Telegram handling.
+- Send `/speak <text>` to get an MP3 voice message for up to 1,000 characters via [Aura](https://developers.cloudflare.com/workers-ai/models/aura-1/). This command speaks the supplied text and does not add a conversation turn.
+
+The owner gets 20 media attempts per UTC day across these actions. Successful updates are deduplicated within the UTC day. Failed forwarding can retry and consumes another attempt. Voice synthesis responses are capped at 2 MiB. The existing Workers AI binding needs access and quota for both models. Audio goes to Workers AI for transcription, and the transcript or attachment text is stored in the conversation like other chat text.
+
+After enabling on a live bot, send a short Telegram voice note, send `/speak Hello`, and upload a small UTF-8 text file with a caption. Check that the bot replies in the same chat, plays the generated voice message, and can answer a follow-up about the file. The Worker tests use fakes for Telegram and Workers AI.
+
+### Owner event webhook
+
+Set a dedicated, randomly generated `OWNER_EVENT_SECRET` in `infra/.env` for
+local Terraform deployments or in the GitHub Actions repository secrets for CI
+deployments. For Worker development, put it in `apps/agent/.env`. An unset or
+empty secret disables the endpoint.
+
+Send `POST /events/webhook` with the secret in `X-Owner-Event-Secret` and a UTF-8
+JSON body such as `{"id":"backup-2026-12-23","text":"Backup completed"}`. Use a
+stable ID across retries. IDs accept 1–80 ASCII letters, digits, underscores,
+or hyphens. The body limit is 4 KiB and the trimmed message limit is 500
+characters. The scheduler sends the text to the configured Telegram owner
+with link previews disabled.
+
+HTTP 202 means queued and 200 means the ID was already accepted within the past
+24 hours. The webhook accepts up to 50 distinct IDs per rolling 24 hours and
+returns 429 at capacity. Retry a 503 with the same ID. Telegram delivery is
+best effort with one attempt per accepted event. An accepted event can be
+dropped if delivery fails, it expires before delivery, or the feature is
+disabled before the scheduler runs.
+
+With `OWNER_EVENT_ORIGIN` and `OWNER_EVENT_SECRET` already set in the command
+environment, use the following commands to submit a JSON file or queue a sample notification.
+
+```sh
+node scripts/owner-event.mjs submit event.json
+node scripts/owner-event.mjs test
 ```

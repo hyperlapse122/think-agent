@@ -31,6 +31,9 @@ jobs:
         with:
           install_args: node pnpm terraform
       - run: pnpm install --frozen-lockfile
+      - name: Workspace dependencies
+        working-directory: .
+        run: pnpm run check:packages
       - name: Format
         run: pnpm exec vp fmt --check
       - name: Lint and types
@@ -38,7 +41,11 @@ jobs:
         run: pnpm exec cf workers types && pnpm exec vp check --no-fmt
       - name: Test
         if: ${{ !cancelled() }}
-        run: pnpm test
+        # Fresh Vitest processes keep the Worker pool from sending oversized WebSocket messages.
+        run: |
+          for suite in test/*.test.ts; do
+            pnpm test "$suite"
+          done
       - name: Build
         if: ${{ !cancelled() }}
         run: pnpm exec cf build

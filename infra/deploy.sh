@@ -31,6 +31,7 @@ export TF_VAR_account_id=$CLOUDFLARE_ACCOUNT_ID
 export TF_VAR_anthropic_api_key=$ANTHROPIC_API_KEY
 export TF_VAR_exa_api_key=$EXA_API_KEY
 export TF_VAR_telegram_bot_token=$TELEGRAM_BOT_TOKEN
+export TF_VAR_owner_event_secret=${OWNER_EVENT_SECRET:-}
 export TF_VAR_telegram_owner_id=$TELEGRAM_OWNER_ID
 
 # shellcheck source-path=SCRIPTDIR source=scripts/cloudflare-api.sh
@@ -74,7 +75,12 @@ esac
 # An empty value counts as unset, and stops apps/agent/.env, the file for `pnpm dev`, from filling it in.
 export WORKER_NAME=${WORKER_NAME-} AI_GATEWAY_ID=${AI_GATEWAY_ID-}
 export ASSISTANT_MODEL=${ASSISTANT_MODEL-} ASSISTANT_EFFORT=${ASSISTANT_EFFORT-}
+export ASSISTANT_FALLBACK_MODEL=${ASSISTANT_FALLBACK_MODEL-}
+export ASSISTANT_FALLBACK_TOOLS=${ASSISTANT_FALLBACK_TOOLS-}
+export ASSISTANT_MAX_OUTPUT_TOKENS=${ASSISTANT_MAX_OUTPUT_TOKENS-}
 export MEMORY_ENABLED=${MEMORY_ENABLED-} SECOND_BRAIN_WORKER=${SECOND_BRAIN_WORKER-}
+export TELEGRAM_OWNER_MEDIA=${TELEGRAM_OWNER_MEDIA-}
+export SECOND_BRAIN_CONTEXT_WORKSPACE=${SECOND_BRAIN_CONTEXT_WORKSPACE-}
 export OWNER_TIME_ZONE=${OWNER_TIME_ZONE-}
 (cd "$infra/../apps/agent" && pnpm exec cf build)
 
@@ -87,4 +93,9 @@ if [[ -n ${GITHUB_ACTIONS-} ]]; then
 			-e 's/\.[[:alnum:]-]+\.workers\.dev/.[subdomain].workers.dev/g'
 else
 	terraform -chdir="$infra/terraform" "$command" "$@"
+fi
+
+if [[ $command == apply && ${GITHUB_ACTIONS-} == true ]]; then
+	origin=$(terraform -chdir="$infra/terraform" output -raw worker_origin)
+	"$infra/scripts/smoke.sh" "$origin" "$GITHUB_SHA"
 fi

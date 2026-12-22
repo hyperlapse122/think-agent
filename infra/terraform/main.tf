@@ -17,6 +17,7 @@ locals {
     TELEGRAM_BOT_TOKEN      = var.telegram_bot_token
     TELEGRAM_OWNER_ID       = var.telegram_owner_id
     TELEGRAM_WEBHOOK_SECRET = random_password.telegram_webhook_secret.result
+    OWNER_EVENT_SECRET      = var.owner_event_secret
   }
   binding_types = {
     ai            = "ai"
@@ -43,7 +44,7 @@ locals {
     json       = entry.type == "json" ? jsonencode(entry.value) : null
     service    = entry.type == "worker" ? entry.worker : null
     entrypoint = entry.type == "worker" ? try(entry.exportName, null) : null
-  }]
+  } if name != "OWNER_EVENT_SECRET" || var.owner_event_secret != ""]
 
   # A partial manifest doesn't list the .js, .mjs and .map files of the bundle, which are modules too.
   module_types = merge(
@@ -244,4 +245,9 @@ resource "terraform_data" "telegram_webhook" {
     cloudflare_worker_version.agent,
     terraform_data.provider_key,
   ]
+}
+
+output "worker_origin" {
+  value     = trimsuffix(local.webhook_url, "/messengers/telegram/webhook")
+  sensitive = true
 }
