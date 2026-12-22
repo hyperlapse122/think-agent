@@ -1,123 +1,13 @@
 import "../src/index.ts";
 import { env, exports } from "cloudflare:workers";
-import { MockLanguageModelV4, simulateReadableStream } from "ai/test";
-import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
+import { deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
 
-const model = vi.hoisted(() => ({
-	prompts: [] as Array<string>,
-	tools: [] as Array<Array<string>>,
-	// The model calls these, one per step, before it answers.
-	toolCalls: [] as Array<{ toolName: string; input: unknown }>,
+vi.mock("../src/model.ts", async () => ({
+	createModel: (await import("./harness.ts")).createModel,
 }));
 
-type Chunk =
-	Awaited<ReturnType<MockLanguageModelV4["doStream"]>>["stream"] extends ReadableStream<infer T>
-		? T
-		: never;
-
-vi.mock("../src/model.ts", () => ({
-	createModel: () =>
-		new MockLanguageModelV4({
-			doStream: async ({ prompt, tools = [] }) => {
-				model.prompts.push(JSON.stringify(prompt));
-				model.tools.push(tools.map((tool) => tool.name).sort());
-				const call = model.toolCalls.shift();
-				const content: Array<Chunk> = call
-					? [
-							{
-								type: "tool-call",
-								toolCallId: crypto.randomUUID(),
-								toolName: call.toolName,
-								input: JSON.stringify(call.input),
-							},
-						]
-					: [
-							{ type: "text-start", id: "1" },
-							{ type: "text-delta", id: "1", delta: "pong" },
-							{ type: "text-end", id: "1" },
-						];
-				return {
-					stream: simulateReadableStream<Chunk>({
-						chunks: [
-							{ type: "stream-start", warnings: [] },
-							...content,
-							{
-								type: "finish",
-								finishReason: call
-									? { unified: "tool-calls", raw: "tool_use" }
-									: { unified: "stop", raw: "end_turn" },
-								usage: {
-									inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
-									outputTokens: { total: 1, text: 1, reasoning: 0 },
-								},
-							},
-						],
-					}),
-				};
-			},
-		}),
-}));
-
-function update(id: number, text: string, from = 42, chatType = "private") {
-	const user = { id: from, is_bot: false, first_name: "User" };
-	return {
-		update_id: id,
-		message: {
-			message_id: id,
-			date: 1_800_000_000,
-			from: user,
-			chat: { id: from, type: chatType, first_name: "User" },
-			text,
-		},
-	};
-}
-
-const ok = (result: unknown) => Response.json({ ok: true, result });
-
-function fakeTelegram(web?: (url: URL) => Response) {
-	const sent: Array<string> = [];
-	const handle = async (input: RequestInfo | URL, init?: RequestInit) => {
-		const request = new Request(input, init);
-		const url = new URL(request.url);
-		if (web && url.hostname !== "api.telegram.org") {
-			return web(url);
-		}
-		switch (url.pathname.split("/").at(-1)) {
-			case "getMe":
-				return ok({ id: 1, is_bot: true, first_name: "Bot", username: "think_agent" });
-			case "sendChatAction":
-				return ok(true);
-			default:
-				sent.push(await request.text());
-				return ok({
-					message_id: 1000 + sent.length,
-					date: 1_800_000_000,
-					chat: { id: 42, type: "private" },
-					text: "pong",
-				});
-		}
-	};
-	vi.stubGlobal("fetch", handle);
-	return sent;
-}
-
-function deliver(body: unknown, secret = "test-secret") {
-	return exports.default.fetch("https://agent.test/messengers/telegram/webhook", {
-		method: "POST",
-		headers: { "x-telegram-bot-api-secret-token": secret },
-		body: JSON.stringify(body),
-	});
-}
-
-beforeEach(() => {
-	model.prompts.length = 0;
-	model.tools.length = 0;
-	model.toolCalls.length = 0;
-});
-afterEach(() => {
-	vi.unstubAllGlobals();
-	vi.restoreAllMocks();
-});
+resetFakes();
 
 it("answers the owner once, even when Telegram delivers the update twice", async () => {
 	const sent = fakeTelegram();
@@ -155,6 +45,7 @@ it("searches the web with the owner's Exa key and answers from the results", asy
 	expect(model.prompts).toHaveLength(2);
 	expect(model.prompts[1]).toContain("Found on the web");
 	expect(model.tools[0]).toEqual([
+		"codemode",
 		"delete",
 		"edit",
 		"exec",
@@ -162,7 +53,11 @@ it("searches the web with the owner's Exa key and answers from the results", asy
 		"grep",
 		"ls",
 		"read",
-		"set_context",
+		"second_brain__brief",
+		"second_brain__get",
+		"second_brain__list_containers",
+		"second_brain__recall",
+		"second_brain__remember",
 		"web_fetch",
 		"web_search",
 		"write",

@@ -31,9 +31,18 @@ export default defineConfig({
 			// Remote in development too, so the model never drives a Chrome on the developer's network.
 			BROWSER: bindings.browser({ dev: { remote: true } }),
 			LOADER: bindings.workerLoader(),
+			// Left out when memory is off, and the Worker checks only whether it is there.
+			SECOND_BRAIN:
+				settings.MEMORY_ENABLED &&
+				bindings.worker({
+					worker: settings.SECOND_BRAIN_WORKER,
+					exportName: "ThinkAgentEntrypoint",
+					dev: { remote: true },
+				}),
 			AI_GATEWAY_ID: bindings.text(settings.AI_GATEWAY_ID),
 			ASSISTANT_EFFORT: bindings.text(settings.ASSISTANT_EFFORT),
 			ASSISTANT_MODEL: bindings.text(settings.ASSISTANT_MODEL),
+			OWNER_TIME_ZONE: bindings.text(settings.OWNER_TIME_ZONE),
 			TELEGRAM_BOT_TOKEN: bindings.secret(),
 			TELEGRAM_OWNER_ID: bindings.secret(),
 			TELEGRAM_WEBHOOK_SECRET: bindings.secret(),

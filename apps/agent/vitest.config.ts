@@ -1,25 +1,62 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite-plus";
 
+// cloudflare.config.ts also reads .env, and these tests need the default binding.
+process.env.MEMORY_ENABLED = "true";
+process.env.SECOND_BRAIN_WORKER = "second-brain";
+
+const secondBrain = {
+	name: "second-brain",
+	modules: true,
+	scriptPath: fileURLToPath(new URL("test/second-brain.fake.mjs", import.meta.url)),
+	compatibilityDate: "2026-12-16",
+};
+
+function worker(config: boolean | string, workers: Array<typeof secondBrain> = []) {
+	return cloudflareTest({
+		config,
+		remoteBindings: false,
+		miniflare: {
+			workers,
+			// Deployed Workers reach this class through ctx.exports; the test runner needs a binding.
+			durableObjects: {
+				MESSENGER_STATE: { className: "ThinkMessengerStateAgent", useSQLite: true },
+			},
+			bindings: {
+				AI_GATEWAY_ID: "think-agent",
+				// UTC+14, so its date often differs from the date in UTC.
+				OWNER_TIME_ZONE: "Pacific/Kiritimati",
+				TELEGRAM_BOT_TOKEN: "1:test",
+				TELEGRAM_OWNER_ID: "42",
+				TELEGRAM_WEBHOOK_SECRET: "test-secret",
+			},
+		},
+	});
+}
+
+// The first test starts the Worker, and its own waits alone can take 6.5 s.
+const testTimeout = 15_000;
+
 export default defineConfig({
-	plugins: [
-		cloudflareTest({
-			config: true,
-			remoteBindings: false,
-			miniflare: {
-				// Deployed Workers reach this class through ctx.exports; the test runner needs a binding.
-				durableObjects: {
-					MESSENGER_STATE: { className: "ThinkMessengerStateAgent", useSQLite: true },
-				},
-				bindings: {
-					AI_GATEWAY_ID: "think-agent",
-					TELEGRAM_BOT_TOKEN: "1:test",
-					TELEGRAM_OWNER_ID: "42",
-					TELEGRAM_WEBHOOK_SECRET: "test-secret",
+	test: {
+		projects: [
+			{
+				plugins: [worker(true, [secondBrain])],
+				test: {
+					name: "memory",
+					include: [
+						"test/telegram.test.ts",
+						"test/second-brain.test.ts",
+						"test/prompt-refresh.test.ts",
+					],
+					testTimeout,
 				},
 			},
-		}),
-	],
-	// The first test starts the Worker, and its own waits alone can take 6.5 s.
-	test: { testTimeout: 15_000 },
+			{
+				plugins: [worker("test/memory-off.config.ts")],
+				test: { name: "memory-off", include: ["test/memory-off.test.ts"], testTimeout },
+			},
+		],
+	},
 });

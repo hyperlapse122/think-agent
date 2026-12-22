@@ -1,0 +1,128 @@
+import { exports } from "cloudflare:workers";
+import { MockLanguageModelV4, simulateReadableStream } from "ai/test";
+import { afterEach, beforeEach, expect, vi } from "vite-plus/test";
+
+export const model = {
+	prompts: [] as Array<string>,
+	tools: [] as Array<Array<string>>,
+	// The model calls these, one per step, before it answers.
+	toolCalls: [] as Array<{ toolName: string; input: unknown }>,
+};
+
+type Chunk =
+	Awaited<ReturnType<MockLanguageModelV4["doStream"]>>["stream"] extends ReadableStream<infer T>
+		? T
+		: never;
+
+export function createModel() {
+	return new MockLanguageModelV4({
+		doStream: async ({ prompt, tools = [] }) => {
+			model.prompts.push(JSON.stringify(prompt));
+			model.tools.push(tools.map((tool) => tool.name).sort());
+			const call = model.toolCalls.shift();
+			const content: Array<Chunk> = call
+				? [
+						{
+							type: "tool-call",
+							toolCallId: crypto.randomUUID(),
+							toolName: call.toolName,
+							input: JSON.stringify(call.input),
+						},
+					]
+				: [
+						{ type: "text-start", id: "1" },
+						{ type: "text-delta", id: "1", delta: "pong" },
+						{ type: "text-end", id: "1" },
+					];
+			return {
+				stream: simulateReadableStream<Chunk>({
+					chunks: [
+						{ type: "stream-start", warnings: [] },
+						...content,
+						{
+							type: "finish",
+							finishReason: call
+								? { unified: "tool-calls", raw: "tool_use" }
+								: { unified: "stop", raw: "end_turn" },
+							usage: {
+								inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+								outputTokens: { total: 1, text: 1, reasoning: 0 },
+							},
+						},
+					],
+				}),
+			};
+		},
+	});
+}
+
+export function update(id: number, text: string, from = 42, chatType = "private") {
+	const user = { id: from, is_bot: false, first_name: "User" };
+	return {
+		update_id: id,
+		message: {
+			message_id: id,
+			date: 1_800_000_000,
+			from: user,
+			chat: { id: from, type: chatType, first_name: "User" },
+			text,
+		},
+	};
+}
+
+const ok = (result: unknown) => Response.json({ ok: true, result });
+
+export function fakeTelegram(web?: (url: URL) => Response) {
+	const sent: Array<string> = [];
+	const handle = async (input: RequestInfo | URL, init?: RequestInit) => {
+		const request = new Request(input, init);
+		const url = new URL(request.url);
+		if (web && url.hostname !== "api.telegram.org") {
+			return web(url);
+		}
+		switch (url.pathname.split("/").at(-1)) {
+			case "getMe":
+				return ok({ id: 1, is_bot: true, first_name: "Bot", username: "think_agent" });
+			case "sendChatAction":
+				return ok(true);
+			default:
+				sent.push(await request.text());
+				return ok({
+					message_id: 1000 + sent.length,
+					date: 1_800_000_000,
+					chat: { id: 42, type: "private" },
+					text: "pong",
+				});
+		}
+	};
+	vi.stubGlobal("fetch", handle);
+	return sent;
+}
+
+export function deliver(body: unknown, secret = "test-secret") {
+	return exports.default.fetch("https://agent.test/messengers/telegram/webhook", {
+		method: "POST",
+		headers: { "x-telegram-bot-api-secret-token": secret },
+		body: JSON.stringify(body),
+	});
+}
+
+/** Sends the owner's message and waits for the answer. */
+export async function ask(id: number, text: string, sent: Array<string>) {
+	const before = sent.length;
+	expect((await deliver(update(id, text))).status).toBe(200);
+	await vi.waitFor(() => expect(sent.slice(before).join()).toContain("pong"), { timeout: 10_000 });
+}
+
+export function resetFakes() {
+	beforeEach(() => {
+		model.prompts.length = 0;
+		model.tools.length = 0;
+		model.toolCalls.length = 0;
+	});
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
+		vi.useRealTimers();
+	});
+}

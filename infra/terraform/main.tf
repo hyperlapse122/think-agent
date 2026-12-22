@@ -25,6 +25,7 @@ locals {
     json          = "json"
     secret        = "secret_text"
     worker-loader = "worker_loader"
+    worker        = "service"
   }
   # Each provider's API key, by the slug AI Gateway knows the provider by.
   provider_keys = {
@@ -36,13 +37,15 @@ locals {
   unsupported_env = [for name, entry in local.config.env : "${name} (${entry.type})" if !contains(keys(local.binding_types), entry.type)]
   missing_secrets = [for name, entry in local.config.env : name if entry.type == "secret" && !contains(keys(local.secrets), name)]
   bindings = [for name, entry in local.config.env : {
-    name = name
-    type = lookup(local.binding_types, entry.type, "inherit")
-    text = entry.type == "secret" ? lookup(local.secrets, name, null) : entry.type == "text" ? try(entry.value, null) : null
-    json = entry.type == "json" ? jsonencode(entry.value) : null
+    name       = name
+    type       = lookup(local.binding_types, entry.type, "inherit")
+    text       = entry.type == "secret" ? lookup(local.secrets, name, null) : entry.type == "text" ? try(entry.value, null) : null
+    json       = entry.type == "json" ? jsonencode(entry.value) : null
+    service    = entry.type == "worker" ? entry.worker : null
+    entrypoint = entry.type == "worker" ? try(entry.exportName, null) : null
   }]
 
-  # A partial manifest lists no modules: they are the .js, .mjs and .map files of the bundle.
+  # A partial manifest doesn't list the .js, .mjs and .map files of the bundle, which are modules too.
   module_types = merge(
     {
       for file in fileset(local.bundle_dir, "**") : file => endswith(file, ".map") ? "sourcemap" : "esm"
@@ -53,6 +56,7 @@ locals {
   content_types = {
     esm       = "application/javascript+module"
     sourcemap = "application/source-map"
+    wasm      = "application/wasm"
   }
 
   gateway_id  = local.config.env.AI_GATEWAY_ID.value
