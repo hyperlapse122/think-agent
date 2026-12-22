@@ -1,3 +1,4 @@
+import { routeOwnerMessage } from "@h82/channels";
 import { z } from "zod";
 
 export const TELEGRAM_WEBHOOK_PATH = "/messengers/telegram/webhook";
@@ -25,7 +26,16 @@ export async function hasWebhookSecret(request: Request, secret: string): Promis
 
 export function ownerMessage(update: unknown, ownerId: string) {
 	const { message } = updateSchema.parse(update);
-	return message?.chat.type === "private" && String(message.from?.id) === ownerId
-		? message
-		: undefined;
+	if (!message) {
+		return;
+	}
+	return routeOwnerMessage(
+		{
+			sender: message.from?.id.toString(),
+			direct: message.chat.type === "private",
+			text: message.text,
+			caption: message.caption,
+		},
+		ownerId,
+	);
 }
