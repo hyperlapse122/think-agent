@@ -1,0 +1,18 @@
+import { cloudflareTest } from "@cloudflare/vitest-plugin";
+import { defineConfig } from "vite-plus";
+
+export default defineConfig({
+	plugins: [
+		cloudflareTest({
+			config: true,
+			remoteBindings: false,
+			miniflare: {
+				// Deployed Workers reach this class through ctx.exports; the test runner needs a binding.
+				durableObjects: {
+					MESSENGER_STATE: { className: "ThinkMessengerStateAgent", useSQLite: true },
+				},
+				bindings: { TELEGRAM_BOT_TOKEN: "1:test", TELEGRAM_OWNER_ID: "42" },
+			},
+		}),
+	],
+});
