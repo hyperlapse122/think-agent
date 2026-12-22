@@ -13,6 +13,7 @@ import { generateText } from "ai";
 import type { ToolSet } from "ai";
 import { createCodemodeTool, directTools, namespaceSection } from "./codemode.ts";
 import type { Namespace } from "./codemode.ts";
+import { createExecTool } from "./exec.ts";
 import { createModel } from "./model.ts";
 import { secondBrainNamespace } from "./second-brain.ts";
 import { createBrowserWebFetch } from "./web-fetch.ts";
@@ -109,8 +110,10 @@ export class Assistant extends Think<Env> {
 	// @ts-expect-error -- Think awaits getTools(), but types it as synchronous.
 	override async getTools(): Promise<ToolSet> {
 		const web = this.webTools();
+		// Replaces the `exec` that Think offers for the workspace.
+		const own = { ...web, exec: createExecTool(this.workspace) };
 		if (!this.env.SECOND_BRAIN) {
-			return web;
+			return own;
 		}
 		try {
 			this.namespaces = [
@@ -120,10 +123,10 @@ export class Assistant extends Think<Env> {
 			// Think also builds the tools to follow a conversation, where a throw drops the message
 			// without a word. beforeTurn() fails a turn that has no codemode tool.
 			console.error("Second Brain's catalog failed", error);
-			return web;
+			return own;
 		}
 		return {
-			...web,
+			...own,
 			...directTools(this.namespaces),
 			codemode: createCodemodeTool({
 				tools: { ...web, ...createAITools({ workspace: this.workspace }) },
