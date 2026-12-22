@@ -9,6 +9,10 @@ for (const path of globSync("{apps,packages}/*/package.json")) {
 	manifests.set(manifest.name, { app, manifest });
 }
 
+if (!manifests.size) {
+	throw new Error("No workspace manifests found. Run from the repository root.");
+}
+
 const checked = new Set();
 function visit(name, parents) {
 	if (checked.has(name)) return;
