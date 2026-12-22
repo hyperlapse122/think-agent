@@ -42,7 +42,11 @@ export function ownerMessage(update: unknown, ownerId: string) {
 		return;
 	}
 	const text = message.text?.trim();
-	return { ...route, command: text && /^\/skills(?:\s|$)/u.test(text) ? text : undefined };
+	return {
+		...route,
+		status: Boolean(text && /^\/status(?:\s|$)/u.test(text)),
+		command: text && /^\/skills(?:\s|$)/u.test(text) ? text : undefined,
+	};
 }
 
 export async function sendReminder(env: Env, text: string) {
