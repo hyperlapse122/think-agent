@@ -73,6 +73,7 @@ it("evicts old events and bounds token values", async () => {
 
 it("keeps the accepted webhook response when the audit RPC fails", async () => {
 	const sent = fakeTelegram();
+	const requests = vi.spyOn(globalThis, "fetch");
 	const audit = vi.spyOn(Assistant.prototype, "recordWebhook").mockImplementation(() => {
 		throw new Error("audit failure");
 	});
@@ -80,4 +81,11 @@ it("keeps the accepted webhook response when the audit RPC fails", async () => {
 	await vi.waitFor(() => expect(audit).toHaveBeenCalledWith(true));
 	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
 	expect(model.prompts).toHaveLength(1);
+	expect(
+		requests.mock.calls.filter(([input]) =>
+			new URL(typeof input === "object" && "url" in input ? input.url : input).pathname.endsWith(
+				"/sendMessage",
+			),
+		),
+	).toHaveLength(1);
 });
