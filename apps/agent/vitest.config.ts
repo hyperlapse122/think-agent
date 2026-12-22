@@ -13,7 +13,11 @@ const secondBrain = {
 	compatibilityDate: "2026-12-16",
 };
 
-function worker(config: boolean | string, workers: Array<typeof secondBrain> = []) {
+function worker(
+	config: boolean | string,
+	workers: Array<typeof secondBrain> = [],
+	ownerMedia = "false",
+) {
 	return cloudflareTest({
 		config,
 		remoteBindings: false,
@@ -28,6 +32,7 @@ function worker(config: boolean | string, workers: Array<typeof secondBrain> = [
 				// UTC+14, so its date often differs from the date in UTC.
 				OWNER_TIME_ZONE: "Pacific/Kiritimati",
 				TELEGRAM_BOT_TOKEN: "1:test",
+				TELEGRAM_OWNER_MEDIA: ownerMedia,
 				TELEGRAM_OWNER_ID: "42",
 				TELEGRAM_WEBHOOK_SECRET: "test-secret",
 			},
@@ -54,6 +59,10 @@ export default defineConfig({
 					],
 					testTimeout,
 				},
+			},
+			{
+				plugins: [worker(true, [secondBrain], "true")],
+				test: { name: "owner-media", include: ["test/owner-media.test.ts"], testTimeout },
 			},
 			{
 				plugins: [worker("test/memory-off.config.ts")],

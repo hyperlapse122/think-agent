@@ -18,6 +18,8 @@ import { createModel } from "./model.ts";
 import { reminderTools } from "./reminders.ts";
 import type { Reminder, ReminderSchedule } from "./reminders.ts";
 import { sendReminder } from "./telegram.ts";
+import { MEDIA_DAILY_LIMIT, mediaNotice, prepareMedia } from "./owner-media.ts";
+import type { MediaUpdate } from "./owner-media.ts";
 import { secondBrainNamespace } from "./second-brain.ts";
 import { createBrowserWebFetch } from "./web-fetch.ts";
 
@@ -109,6 +111,23 @@ export class Assistant extends Think<Env> {
 			await this.context.refreshSystemPrompt();
 			this.ctx.storage.kv.put(PROMPT_SHAPE_KEY, shape);
 		}
+	}
+
+	async handleOwnerMedia(update: MediaUpdate, request: Request): Promise<Response> {
+		// SQLite operations run together before the first await, including concurrent deliveries.
+		const day = Math.floor(Date.now() / 86_400_000);
+		const recent = this.ctx.storage.kv.get<{ day: number; ids: Array<number> }>("owner-media");
+		const ids = recent?.day === day ? recent.ids : [];
+		if (ids.includes(update.update_id)) {
+			return new Response(null);
+		}
+		if (ids.length >= MEDIA_DAILY_LIMIT) {
+			return mediaNotice("Today's Telegram media limit has been reached.", this.env);
+		}
+		this.ctx.storage.kv.put("owner-media", { day, ids: [...ids, update.update_id] });
+
+		const prepared = await prepareMedia(this.env, update, request);
+		return prepared.request ? this.fetch(prepared.request) : prepared.response;
 	}
 
 	allowUrls(urls: Array<string>) {

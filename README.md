@@ -112,3 +112,15 @@ to Telegram.
 
 Recreate existing Hermes or OpenClaw jobs in the bot and confirm their next
 run times before disabling the old jobs.
+
+### Telegram voice and text attachments
+
+Set `TELEGRAM_OWNER_MEDIA=true` in the agent's local `.env`, the deploy environment, or the GitHub Actions repository variables. It defaults to `false`. The Telegram bot token, webhook secret, and owner ID must already be configured. Only the owner's private chat can use the feature.
+
+- Send a voice note up to 60 seconds and 2 MiB. Workers AI transcribes it with [Whisper](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/) and the assistant answers in the existing text conversation.
+- Send a `text/plain` UTF-8 document up to 8 KiB. Its caption and text enter the existing conversation. Links inside the file or a transcript do not grant web-fetch access. Other media types continue through Think's existing Telegram handling.
+- Send `/speak <text>` to get an MP3 voice message for up to 1,000 characters via [Aura](https://developers.cloudflare.com/workers-ai/models/aura-1/). This command speaks the supplied text and does not add a conversation turn.
+
+The owner gets 20 media attempts per UTC day across these actions. Duplicate update IDs on the same day do not use another attempt. Voice synthesis responses are capped at 2 MiB. The existing Workers AI binding needs access and quota for both models. Audio goes to Workers AI for transcription, and the transcript or attachment text is stored in the conversation like other chat text.
+
+After enabling on a live bot, send a short Telegram voice note, send `/speak Hello`, and upload a small UTF-8 text file with a caption. Check that the bot replies in the same chat, plays the generated voice message, and can answer a follow-up about the file. The Worker tests use fakes for Telegram and Workers AI.

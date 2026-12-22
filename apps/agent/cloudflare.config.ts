@@ -48,6 +48,7 @@ export default defineConfig({
 				String(settings.ASSISTANT_MAX_OUTPUT_TOKENS ?? ""),
 			),
 			OWNER_TIME_ZONE: bindings.text(settings.OWNER_TIME_ZONE),
+			TELEGRAM_OWNER_MEDIA: bindings.text(settings.TELEGRAM_OWNER_MEDIA),
 			TELEGRAM_BOT_TOKEN: bindings.secret(),
 			TELEGRAM_OWNER_ID: bindings.secret(),
 			TELEGRAM_WEBHOOK_SECRET: bindings.secret(),

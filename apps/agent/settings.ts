@@ -25,6 +25,7 @@ const schema = z.object({
 		.default("true")
 		.transform((value) => value === "true"),
 	SECOND_BRAIN_WORKER: z.string().default("second-brain"),
+	TELEGRAM_OWNER_MEDIA: z.enum(["true", "false"]).default("false"),
 	OWNER_TIME_ZONE: z
 		.string()
 		.default("UTC")
