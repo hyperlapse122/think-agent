@@ -79,27 +79,33 @@ export class PlanRuntime {
     return plan;
   }
 
+  private finalize(plan: Plan) {
+    if (plan.tasks.some((task) => task.status === "running")) return false;
+    const unfinished = plan.tasks.some((task) => task.status === "pending");
+    if (unfinished && plan.calls < planLimits.calls) return false;
+    plan.status = unfinished || plan.tasks.some((task) => task.status === "failed")
+      ? "failed"
+      : "completed";
+    return true;
+  }
+
   async tick(id: string) {
     if (this.busy) return;
     const plan = this.store.get(id);
-    if (plan?.status !== "active") return;
+    if (!plan || (plan.status !== "active" && plan.status !== "paused")) return;
     // A persisted running task without a live tick was interrupted. Its prior
     // reservation stays charged even if the provider never received the request.
     for (const task of plan.tasks) {
       if (task.status === "running") task.status = "pending";
     }
-    const batch = plan.tasks
-      .filter((task) => task.status === "pending")
-      .slice(0, Math.min(planLimits.parallel, planLimits.calls - plan.calls));
-    if (!batch.length) {
-      plan.status = plan.tasks.every(
-        (task) => task.status === "completed" || task.status === "superseded",
-      )
-        ? "completed"
-        : "failed";
+    if (this.finalize(plan)) {
       this.store.save(plan);
       return;
     }
+    if (plan.status === "paused") return;
+    const batch = plan.tasks
+      .filter((task) => task.status === "pending")
+      .slice(0, Math.min(planLimits.parallel, planLimits.calls - plan.calls));
     this.busy = true;
     try {
       for (const task of batch) task.status = "running";
@@ -130,6 +136,7 @@ export class PlanRuntime {
           );
           if (index < 0) return;
           latest.tasks[index] = checkpoint;
+          this.finalize(latest);
           this.store.save(latest);
         }),
       );
