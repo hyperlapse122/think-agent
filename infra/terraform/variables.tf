@@ -1,0 +1,34 @@
+variable "account_id" {
+  type      = string
+  sensitive = true
+}
+
+variable "anthropic_api_key" {
+  type      = string
+  sensitive = true
+
+  validation {
+    condition     = var.anthropic_api_key != ""
+    error_message = "anthropic_api_key is empty."
+  }
+}
+
+variable "telegram_bot_token" {
+  type      = string
+  sensitive = true
+
+  validation {
+    condition     = var.telegram_bot_token != ""
+    error_message = "telegram_bot_token is empty."
+  }
+}
+
+variable "telegram_owner_id" {
+  type      = string
+  sensitive = true
+
+  validation {
+    condition     = var.telegram_owner_id != ""
+    error_message = "telegram_owner_id is empty."
+  }
+}
