@@ -3,6 +3,7 @@ import { MockLanguageModelV4, simulateReadableStream } from "ai/test";
 import { afterEach, beforeEach, expect, vi } from "vite-plus/test";
 
 export const model = {
+	answer: "pong",
 	prompts: [] as Array<string>,
 	background: [] as Array<{ prompt: string; tools: number; maxOutputTokens?: number }>,
 	tools: [] as Array<Array<string>>,
@@ -48,7 +49,7 @@ export function createModel() {
 					]
 				: [
 						{ type: "text-start", id: "1" },
-						{ type: "text-delta", id: "1", delta: "pong" },
+						{ type: "text-delta", id: "1", delta: model.answer },
 						{ type: "text-end", id: "1" },
 					];
 			return {
@@ -89,7 +90,7 @@ export function update(id: number, text: string, from = 42, chatType = "private"
 
 const ok = (result: unknown) => Response.json({ ok: true, result });
 
-export function fakeTelegram(web?: (url: URL) => Response) {
+export function fakeTelegram(web?: (url: URL) => Response, replyAck?: Promise<void>) {
 	const sent: Array<string> = [];
 	const handle = async (input: RequestInfo | URL, init?: RequestInit) => {
 		const request = new Request(input, init);
@@ -104,6 +105,9 @@ export function fakeTelegram(web?: (url: URL) => Response) {
 				return ok(true);
 			default:
 				sent.push(await request.text());
+				if (replyAck && sent.at(-1)?.includes("pong")) {
+					await replyAck;
+				}
 				return ok({
 					message_id: 1000 + sent.length,
 					date: 1_800_000_000,
@@ -134,6 +138,7 @@ export async function ask(id: number, text: string, sent: Array<string>) {
 export function resetFakes() {
 	beforeEach(() => {
 		model.prompts.length = 0;
+		model.answer = "pong";
 		model.background.length = 0;
 		model.tools.length = 0;
 		model.toolCalls.length = 0;
