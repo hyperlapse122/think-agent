@@ -83,7 +83,14 @@ export class Assistant extends Think<Env> {
 			.onCompaction(
 				createCompactFunction({
 					summarize: async (prompt) =>
-						(await generateText({ model: this.getModel(), prompt, maxOutputTokens: 16_000 })).text,
+						(
+							await generateText({
+								model: this.getModel(),
+								prompt,
+								maxOutputTokens: 16_000,
+								maxRetries: this.env.ASSISTANT_FALLBACK_MODEL ? 0 : undefined,
+							})
+						).text,
 				}),
 			)
 			.compactAfter(COMPACT_AFTER_TOKENS);
@@ -178,6 +185,7 @@ export class Assistant extends Think<Env> {
 		}
 		return {
 			maxOutputTokens: 16_000,
+			maxRetries: this.env.ASSISTANT_FALLBACK_MODEL ? 0 : undefined,
 			providerOptions: {
 				anthropic: { effort: this.env.ASSISTANT_EFFORT, cacheControl: { type: "ephemeral" } },
 			},

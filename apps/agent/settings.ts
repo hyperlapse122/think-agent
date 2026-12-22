@@ -13,6 +13,12 @@ const schema = z.object({
 	WORKER_NAME: z.string().default("think-agent"),
 	AI_GATEWAY_ID: z.string().default("think-agent"),
 	ASSISTANT_MODEL: z.string().default("claude-sonnet-5-6"),
+	ASSISTANT_FALLBACK_MODEL: z
+		.string()
+		.regex(/^@(?:cf|hf)\/[^/]+\/[^/]+$/)
+		.optional(),
+	ASSISTANT_FALLBACK_TOOLS: z.enum(["true", "false"]).default("false"),
+	ASSISTANT_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().optional(),
 	ASSISTANT_EFFORT: z.enum(["low", "medium", "high", "xhigh", "max"]).default("medium"),
 	MEMORY_ENABLED: z
 		.enum(["true", "false"])
