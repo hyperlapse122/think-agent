@@ -203,6 +203,9 @@ importers:
       '@cloudflare/think':
         specifier: 0.26.0
         version: 0.26.0(@ai-sdk/provider@4.0.43)(@chat-adapter/telegram@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(@cloudflare/computer@0.10.0(@cloudflare/workers-types@5.20261216.1)(@platformatic/vfs@0.4.1)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@opentelemetry/api@1.10.0)(agents@0.37.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@cloudflare/codemode@0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/client@2.4.0)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(rolldown@1.5.1)(zod@4.6.7))(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@earendil-works/pi-codemode':
+        specifier: 1.11.0
+        version: 1.11.0
       '@platformatic/vfs':
         specifier: ^0.4.1
         version: 0.4.1
@@ -554,6 +557,10 @@ packages:
   '@cspotcode/source-map-support@0.8.1':
     resolution: {integrity: sha512-IchNf6dN4tHoMFIn/7OE8LWZ19Y6q/67Bmf6vnGREv8RSbBVb9LPJxEcnwrcwX6ixSvaiGoomAUvu4YSxXrVgw==}
     engines: {node: '>=12'}
+
+  '@earendil-works/pi-codemode@1.11.0':
+    resolution: {integrity: sha512-Kt34Hc8aobrXYfbzjKFXrZB4BznAsubtfE3/aSFb0jkhALpQ40cNqWtEIpYRhDf4x7ImmRYiyJNpevbmMBglCA==}
+    engines: {node: '>=22.19.0'}
 
   '@emnapi/runtime@1.11.3':
     resolution: {integrity: sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA==}
@@ -2444,6 +2451,9 @@ packages:
     resolution: {integrity: sha512-Qb1gy5OrP5+zDf2Bvnzdl3jsTf1qXVMazbvCoKhtKqVs4/YK4ozX4gKQJJVyNe+cajNPn0KoC0MC3FUmaHWEmQ==}
     engines: {node: ^10.13.0 || ^12.13.0 || ^14.15.0 || >=15.0.0}
 
+  quickjs-wasi@3.6.2:
+    resolution: {integrity: sha512-FCqGtGOrMgzUiIrMNMA2YnsOxCNwo31dzqXvclXUC6xeT35NJLKXQJsvbeCTjvoFAwZgEAPg8U6+KAPDGXn8Mg==}
+
   react-is@17.0.2:
     resolution: {integrity: sha512-w2GsyukL62IJnlaff/nRegPQR94C/XXamvMWmSHRJ4y7Ts/4ocGRmTHvOs8PSE6pB3dWOrD/nueuU5sduBsQ4w==}
 
@@ -3083,6 +3093,10 @@ snapshots:
   '@cspotcode/source-map-support@0.8.1':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.9
+
+  '@earendil-works/pi-codemode@1.11.0':
+    dependencies:
+      quickjs-wasi: 3.6.2
 
   '@emnapi/runtime@1.11.3':
     dependencies:
@@ -4568,6 +4582,8 @@ snapshots:
       ansi-regex: 5.0.1
       ansi-styles: 5.2.0
       react-is: 17.0.2
+
+  quickjs-wasi@3.6.2: {}
 
   react-is@17.0.2: {}
 
