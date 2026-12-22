@@ -24,6 +24,11 @@ const schema = z.object({
 		.enum(["true", "false"])
 		.default("true")
 		.transform((value) => value === "true"),
+	SECOND_BRAIN_CONTEXT_WORKSPACE: z
+		.string()
+		.max(64)
+		.regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+		.optional(),
 	SECOND_BRAIN_WORKER: z.string().default("second-brain"),
 	TELEGRAM_OWNER_MEDIA: z.enum(["true", "false"]).default("false"),
 	OWNER_TIME_ZONE: z

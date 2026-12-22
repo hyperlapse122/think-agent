@@ -2,6 +2,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 
 const workspace = { type: "string", description: "Workspace slug or id." };
+const kind = { type: "string" };
 const id = { type: "string" };
 const tool = (name, description, properties, required = []) => ({
 	name,
@@ -22,9 +23,10 @@ const catalog = {
 		tool(
 			"remember",
 			"Save a durable memory.",
-			{ content: { type: "string" }, due: { type: "string" }, workspace },
+			{ content: { type: "string" }, due: { type: "string" }, workspace, kind },
 			["content"],
 		),
+		tool("list_recent", "List notes.", { workspace, kind }),
 		tool("brief", "What needs attention now.", {}),
 		tool("list_containers", "List projects, areas, and resources.", { workspace }),
 		tool(
@@ -44,6 +46,7 @@ const catalog = {
 
 const notes = [];
 let unavailable = false;
+let requests = [];
 
 function describe(note) {
 	return `[${note.id}] (${note.workspace}, ${note.status}) ${note.content}${note.due ? ` due ${note.due}` : ""}`;
@@ -63,16 +66,47 @@ export class ThinkAgentEntrypoint extends WorkerEntrypoint {
 			unavailable = input.unavailable;
 			return { text: "" };
 		}
+		if (name === "test_requests") {
+			const text = JSON.stringify(requests);
+			requests = [];
+			return { text };
+		}
+		requests.push({ name, input });
 		if (name === "remember") {
-			const { content, due, workspace = "personal" } = input;
-			notes.push({ id: `n_${notes.length + 1}`, content, due, workspace, status: "open" });
+			const { content, due, workspace = "personal", kind = "note", status = "open" } = input;
+			notes.push({ id: `n_${notes.length + 1}`, content, due, workspace, kind, status });
+			if (content === "ambiguous write") {
+				throw Object.assign(new Error("Response lost after saving"), { retryable: true });
+			}
 			return { text: `Saved ${describe(notes.at(-1))}` };
 		}
 		if (name === "recall") {
-			const found = notes.filter((note) =>
-				note.content.toLowerCase().includes(input.query.toLowerCase()),
+			const found = notes.filter(
+				(note) =>
+					(!input.workspace || note.workspace === input.workspace) &&
+					note.content.toLowerCase().includes(input.query.toLowerCase()),
 			);
-			return { text: found.map(describe).join("\n") || "Nothing found." };
+			return {
+				text:
+					found
+						.slice(0, input.limit ?? found.length)
+						.map(describe)
+						.join("\n") || "Nothing found.",
+			};
+		}
+		if (name === "list_recent") {
+			return {
+				text: notes
+					.filter(
+						(note) =>
+							note.workspace === input.workspace &&
+							note.kind === input.kind &&
+							note.status === input.status,
+					)
+					.slice(0, input.limit)
+					.map(describe)
+					.join("\n"),
+			};
 		}
 		const note = notes.find((candidate) => candidate.id === input.id);
 		if (!note) {
