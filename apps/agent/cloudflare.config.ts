@@ -30,6 +30,7 @@ export default defineConfig({
 			AI: bindings.ai({ dev: { remote: true } }),
 			// Remote in development too, so the model never drives a Chrome on the developer's network.
 			BROWSER: bindings.browser({ dev: { remote: true } }),
+			LOADER: bindings.workerLoader(),
 			AI_GATEWAY_ID: bindings.text(settings.AI_GATEWAY_ID),
 			ASSISTANT_EFFORT: bindings.text(settings.ASSISTANT_EFFORT),
 			ASSISTANT_MODEL: bindings.text(settings.ASSISTANT_MODEL),
