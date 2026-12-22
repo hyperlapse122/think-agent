@@ -1,4 +1,5 @@
 import "../src/index.ts";
+import { PlanRuntime, planLimits } from "@h82/plans";
 import type { Plan } from "@h82/plans";
 import { getAgentByName } from "agents";
 import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
@@ -91,7 +92,6 @@ it("runs a paused plan after resume and recovers a reserved call after restart",
 	const restarted = await getAgentByName(exports.Assistant, "main");
 	await runInDurableObject(restarted, async (instance, state) => {
 		await instance.advancePlan(schedule.payload, schedule);
-		await instance.advancePlan(schedule.payload, schedule);
 		expect(await instance.getScheduleById(schedule.id)).toBeUndefined();
 		const status = state.storage.kv.get<Plan>(`background-plan:${schedule.payload}`);
 		expect(status).toMatchObject({ status: "completed", calls: 4 });
@@ -101,4 +101,97 @@ it("runs a paused plan after resume and recovers a reserved call after restart",
 	expect(
 		model.background.every(({ tools, maxOutputTokens }) => tools === 0 && maxOutputTokens === 1000),
 	).toBe(true);
+});
+
+it("clears the final plan and its interval on the first real alarm", async () => {
+	const sent = fakeTelegram();
+	const start = { toolName: "start_plan", input: { goal: "Draft", tasks: ["Outline"] } };
+	model.toolCalls.push(start);
+	await ask(430, "Start drafting", sent);
+	const assistant = await getAgentByName(exports.Assistant, "main");
+	await vi.waitFor(() => expect(model.background).toHaveLength(1), { timeout: 35_000 });
+	await runInDurableObject(assistant, async (instance, state) => {
+		expect(state.storage.kv.get("active-background-plan")).toBeUndefined();
+		expect((await instance.listSchedules()).some((job) => job.callback === "advancePlan")).toBe(
+			false,
+		);
+	});
+	model.toolCalls.push(start);
+	await ask(431, "Start another draft", sent);
+	expect(model.prompts.at(-1)).toContain('"status":"active","calls":0');
+}, 45_000);
+
+function planFixture() {
+	const plans = new Map<string, Plan>();
+	const store = {
+		get: (id: string) => structuredClone(plans.get(id)),
+		save: (plan: Plan) => {
+			plans.set(plan.id, structuredClone(plan));
+		},
+		active: () =>
+			[...plans.values()].find((plan) => plan.status === "active" || plan.status === "paused"),
+		flush: async () => {},
+	};
+	const started = Promise.withResolvers<void>();
+	const result = Promise.withResolvers<string>();
+	const run = vi.fn(() => {
+		started.resolve();
+		return result.promise;
+	});
+	const runtime = new PlanRuntime(store, run);
+	runtime.start("one", "Draft", ["Outline", "Summary"]);
+	return { runtime, started, result, run, store };
+}
+
+it.each(["pause", "cancel", "replan"] as const)(
+	"respects %s during overlapping ticks",
+	async (action) => {
+		const { runtime, started, result, run } = planFixture();
+		const tick = runtime.tick("one");
+		await started.promise;
+		await runtime.tick("one");
+		expect(run).toHaveBeenCalledTimes(2);
+		if (action === "replan") {
+			runtime.replan("one", ["Replacement"]);
+		} else {
+			runtime.control("one", action);
+		}
+		result.resolve("old result");
+		await tick;
+		const plan = runtime.status("one");
+		if (action === "pause") {
+			expect(plan?.status).toBe("completed");
+			expect(plan?.tasks.map((task) => task.status)).toEqual(["completed", "completed"]);
+		} else {
+			expect(JSON.stringify(plan)).not.toContain("old result");
+			if (action === "cancel") {
+				expect(plan?.status).toBe("cancelled");
+			} else {
+				expect(plan?.status).toBe("active");
+				expect(plan?.tasks.map((task) => task.status)).toEqual([
+					"superseded",
+					"superseded",
+					"pending",
+				]);
+			}
+		}
+	},
+);
+
+it("fails interrupted work at the call limit after restart without another call", async () => {
+	const { store, run } = planFixture();
+	const plan = store.get("one");
+	if (!plan) {
+		throw new Error("Missing plan");
+	}
+	plan.calls = planLimits.calls;
+	for (const task of plan.tasks) {
+		task.status = "running";
+	}
+	store.save(plan);
+	const restarted = new PlanRuntime(store, run);
+	await restarted.tick("one");
+	expect(run).not.toHaveBeenCalled();
+	expect(restarted.status("one")?.status).toBe("failed");
+	expect(restarted.start("two", "Next", ["Draft"])).toMatchObject({ status: "active" });
 });
