@@ -15,6 +15,9 @@ import { createCodemodeTool, directTools, namespaceSection } from "./codemode.ts
 import type { Namespace } from "./codemode.ts";
 import { createExecTool } from "./exec.ts";
 import { createModel } from "./model.ts";
+import { reminderTools } from "./reminders.ts";
+import type { Reminder, ReminderSchedule } from "./reminders.ts";
+import { sendReminder } from "./telegram.ts";
 import { secondBrainNamespace } from "./second-brain.ts";
 import { createBrowserWebFetch } from "./web-fetch.ts";
 
@@ -111,7 +114,23 @@ export class Assistant extends Think<Env> {
 	override async getTools(): Promise<ToolSet> {
 		const web = this.webTools();
 		// Replaces the `exec` that Think offers for the workspace.
-		const own = { ...web, exec: createExecTool(this.workspace) };
+		const own = {
+			...web,
+			...reminderTools(
+				{
+					add: (when, reminder) =>
+						this.schedule(when, "deliverReminder", reminder, {
+							idempotent: true,
+							retry: { maxAttempts: 3, baseDelayMs: 1000, maxDelayMs: 5000 },
+						}),
+					list: () => this.listSchedules(),
+					get: (id) => this.getScheduleById(id),
+					cancel: (id) => this.cancelSchedule(id),
+				},
+				this.env.OWNER_TIME_ZONE,
+			),
+			exec: createExecTool(this.workspace),
+		};
 		if (!this.env.SECOND_BRAIN) {
 			return own;
 		}
@@ -134,6 +153,53 @@ export class Assistant extends Think<Env> {
 				kv: this.ctx.storage.kv,
 			}),
 		};
+	}
+
+	async deliverReminder(reminder: Reminder, schedule: ReminderSchedule) {
+		const key = `reminder-delivery:${schedule.id}`;
+		type Delivery = { time: number; text: string; claimed: boolean };
+		const kv = this.ctx.storage.kv;
+		const existing = kv.get<Delivery>(key);
+		// Scheduler retains the original due time during retries. Skip stale jobs
+		// after extended downtime and let it advance cron to the next future tick.
+		if (
+			(existing &&
+				(existing.time > schedule.time || (existing.time === schedule.time && existing.claimed))) ||
+			Date.now() - schedule.time * 1000 > 24 * 60 * 60 * 1000
+		) {
+			return;
+		}
+
+		const text =
+			existing?.time === schedule.time
+				? existing.text
+				: reminder.mode === "message"
+					? reminder.text
+					: (
+							await generateText({
+								model: this.getModel(),
+								system: `Write a short standalone Telegram report for the owner. ${today(this.env.OWNER_TIME_ZONE)}`,
+								prompt: reminder.text,
+								maxOutputTokens: 1000,
+								abortSignal: AbortSignal.timeout(20_000),
+							})
+						).text.trim();
+		const active = await this.getScheduleById(schedule.id);
+		if (!active || active.time !== schedule.time) {
+			return;
+		}
+		const claimed = kv.get<Delivery>(key);
+		if (claimed?.claimed && claimed.time >= schedule.time) {
+			return;
+		}
+		kv.put(key, { time: schedule.time, text, claimed: true });
+		await this.ctx.storage.sync();
+
+		const outcome = await sendReminder(this.env, text);
+		if (outcome === "retry") {
+			kv.put(key, { time: schedule.time, text, claimed: false });
+			throw new Error("Telegram rejected scheduled delivery temporarily");
+		}
 	}
 
 	private webTools() {

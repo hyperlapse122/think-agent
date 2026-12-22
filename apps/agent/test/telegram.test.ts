@@ -1,7 +1,9 @@
 import "../src/index.ts";
+import { getAgentByName } from "agents";
+import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
-import { deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
+import { ask, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
 
 vi.mock("../src/model.ts", async () => ({
 	createModel: (await import("./harness.ts")).createModel,
@@ -45,14 +47,17 @@ it("searches the web with the owner's Exa key and answers from the results", asy
 	expect(model.prompts).toHaveLength(2);
 	expect(model.prompts[1]).toContain("Found on the web");
 	expect(model.tools[0]).toEqual([
+		"cancel_reminder",
 		"codemode",
 		"delete",
 		"edit",
 		"exec",
 		"find",
 		"grep",
+		"list_reminders",
 		"ls",
 		"read",
+		"schedule_reminder",
 		"second_brain__brief",
 		"second_brain__get",
 		"second_brain__list_containers",
@@ -319,4 +324,81 @@ it("blocks links from page text and added queries before either fetch path", asy
 	expect(browser).toHaveBeenCalledTimes(1);
 	expect(direct).not.toHaveBeenCalled();
 	expect(model.prompts[3]?.match(/Only exact URLs/g)).toHaveLength(2);
+});
+
+it("delivers a reminder from a real alarm, retrying a Telegram rejection", async () => {
+	const sent = fakeTelegram();
+	const telegram = globalThis.fetch;
+	const attempts: Array<unknown> = [];
+	vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+		const request = new Request(input, init);
+		if (request.url.endsWith("/sendMessage")) {
+			const body: unknown = await request.clone().json();
+			if (JSON.stringify(body).includes("Take a break")) {
+				attempts.push(body);
+				if (attempts.length === 1) {
+					return Response.json({ ok: false, error_code: 429 }, { status: 429 });
+				}
+			}
+		}
+		return telegram(request);
+	});
+	model.toolCalls.push({
+		toolName: "schedule_reminder",
+		input: {
+			when: new Date(Date.now() + 4000).toISOString(),
+			text: "Take a break",
+			mode: "message",
+		},
+	});
+	await ask(401, "Remind me to take a break", sent);
+	await vi.waitFor(() => expect(sent.join()).toContain("Take a break"), { timeout: 10_000 });
+	expect(attempts).toEqual([
+		{ chat_id: "42", text: "Take a break" },
+		{ chat_id: "42", text: "Take a break" },
+	]);
+	expect(model.prompts).toHaveLength(2);
+});
+
+it("lists a recurring reminder and cancels only that reminder", async () => {
+	const sent = fakeTelegram();
+	model.toolCalls.push(
+		{
+			toolName: "schedule_reminder",
+			input: { when: "0 0 * * *", text: "Daily check", mode: "message" },
+		},
+		{ toolName: "list_reminders", input: {} },
+	);
+	await ask(402, "Schedule a daily check and list reminders", sent);
+	expect(model.prompts[2]).toContain("Daily check");
+	const id = model.prompts[2]?.match(/"id":"([^"]+)","nextRun":"[^"]+","cron":"0 0 \* \* \*"/)?.[1];
+	expect(id).toBeTruthy();
+
+	model.toolCalls.push(
+		{ toolName: "cancel_reminder", input: { id } },
+		{ toolName: "list_reminders", input: {} },
+	);
+	await ask(403, "Cancel that reminder and list what remains", sent);
+	expect(model.prompts[5]).toContain('"cancelled":true');
+	expect(model.prompts[5]).toContain(
+		'"toolName":"list_reminders","output":{"type":"json","value":[]}',
+	);
+});
+
+it("suppresses a replay of a recurring occurrence after the Assistant restarts", async () => {
+	const sent = fakeTelegram();
+	const assistant = await getAgentByName(exports.Assistant, "main");
+	const reminder = { mode: "message", text: "Recurring delivery" } as const;
+	const schedule = await runInDurableObject(assistant, async (instance) => {
+		const created = await instance.schedule("0 0 * * *", "deliverReminder", reminder);
+		await instance.deliverReminder(reminder, created);
+		return created;
+	});
+
+	await abortAllDurableObjects();
+	const restarted = await getAgentByName(exports.Assistant, "main");
+	await runInDurableObject(restarted, async (instance) => {
+		await instance.deliverReminder(reminder, schedule);
+	});
+	expect(sent.filter((body) => body.includes(reminder.text))).toHaveLength(1);
 });
