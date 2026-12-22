@@ -74,11 +74,15 @@ function update(id: number, text: string, from = 42, chatType = "private") {
 
 const ok = (result: unknown) => Response.json({ ok: true, result });
 
-function fakeTelegram() {
+function fakeTelegram(web?: (url: URL) => Response) {
 	const sent: Array<string> = [];
 	const handle = async (input: RequestInfo | URL, init?: RequestInit) => {
 		const request = new Request(input, init);
-		switch (new URL(request.url).pathname.split("/").at(-1)) {
+		const url = new URL(request.url);
+		if (web && url.hostname !== "api.telegram.org") {
+			return web(url);
+		}
+		switch (url.pathname.split("/").at(-1)) {
 			case "getMe":
 				return ok({ id: 1, is_bot: true, first_name: "Bot", username: "think_agent" });
 			case "sendChatAction":
@@ -150,7 +154,90 @@ it("searches the web with the owner's Exa key and answers from the results", asy
 	});
 	expect(model.prompts).toHaveLength(2);
 	expect(model.prompts[1]).toContain("Found on the web");
-	expect(model.tools[0]).toEqual(["set_context", "web_search"]);
+	expect(model.tools[0]).toEqual(["set_context", "web_fetch", "web_search"]);
+});
+
+const renderedPage = (result: string, contentType: string) =>
+	Response.json({
+		success: true,
+		result,
+		meta: { status: 200, title: "A page", headers: { "content-type": contentType } },
+	});
+
+async function askToFetch(id: number, url: string, sent: Array<string>) {
+	model.toolCalls.push({ toolName: "web_fetch", input: { url } });
+	expect((await deliver(update(id, "Read that page"))).status).toBe(200);
+	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
+}
+
+it("reads a page as the browser renders it", async () => {
+	const sent = fakeTelegram();
+	vi.spyOn(env.BROWSER, "quickAction").mockImplementation(async () =>
+		renderedPage("Written by JavaScript", "text/html; charset=utf-8"),
+	);
+
+	await askToFetch(16, "https://example.com/app", sent);
+
+	expect(model.prompts[1]).toContain("Written by JavaScript");
+	expect(model.tools[0]).toContain("web_fetch");
+});
+
+it("fetches JSON directly instead of reading the browser's rendering", async () => {
+	const sent = fakeTelegram(() => Response.json({ from: "the server" }));
+	vi.spyOn(env.BROWSER, "quickAction").mockImplementation(async () =>
+		renderedPage("Rendered by the browser", "application/json"),
+	);
+
+	await askToFetch(17, "https://example.com/data.json", sent);
+
+	expect(model.prompts[1]).toContain("the server");
+	expect(model.prompts[1]).not.toContain("Rendered by the browser");
+});
+
+it("fetches the page directly when Browser Run is over its quota", async () => {
+	const sent = fakeTelegram(
+		() => new Response("Served as is", { headers: { "content-type": "text/plain" } }),
+	);
+	vi.spyOn(env.BROWSER, "quickAction").mockImplementation(async () =>
+		Response.json(
+			{ success: false, errors: [{ code: 2001, message: "Rate limit exceeded" }] },
+			{ status: 429 },
+		),
+	);
+
+	await askToFetch(18, "https://example.com/busy", sent);
+
+	expect(model.prompts[1]).toContain("Served as is");
+});
+
+it("doesn't pass off the browser's own error page as the website", async () => {
+	const sent = fakeTelegram(
+		() => new Response("Served as is", { headers: { "content-type": "text/plain" } }),
+	);
+	vi.spyOn(env.BROWSER, "quickAction").mockImplementation(async () =>
+		Response.json({
+			success: true,
+			result: "This site can't be reached",
+			meta: { status: 200, title: "example.com" },
+		}),
+	);
+
+	await askToFetch(22, "https://example.com/down", sent);
+
+	expect(model.prompts[1]).toContain("Served as is");
+	expect(model.prompts[1]).not.toContain("This site can't be reached");
+});
+
+it("keeps the browser away from private addresses", async () => {
+	const sent = fakeTelegram();
+	const browser = vi
+		.spyOn(env.BROWSER, "quickAction")
+		.mockImplementation(async () => renderedPage("Private page", "text/html"));
+
+	await askToFetch(19, "http://127.0.0.1/", sent);
+
+	expect(browser).not.toHaveBeenCalled();
+	expect(model.prompts[1]).toContain("That URL can't be fetched here");
 });
 
 it("acknowledges strangers and group chats without answering", async () => {

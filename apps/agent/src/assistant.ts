@@ -2,9 +2,11 @@ import { Think } from "@cloudflare/think";
 import type { Session, TurnConfig } from "@cloudflare/think";
 import telegramMessenger from "@cloudflare/think/messengers/telegram";
 import { createCompactFunction } from "agents/sessions";
+import { webFetchTool } from "agents/webfetch/ai-sdk";
 import { webSearchTool } from "agents/websearch/ai-sdk";
 import { generateText } from "ai";
 import { createModel } from "./model.ts";
+import { createBrowserWebFetch } from "./web-fetch.ts";
 
 const COMPACT_AFTER_TOKENS = 60_000;
 
@@ -53,12 +55,15 @@ export class Assistant extends Think<Env> {
 				// Naming the alias makes a missing key fail, instead of billing AI Gateway credits.
 				byokAlias: "default",
 			}),
+			web_fetch: webFetchTool({
+				source: createBrowserWebFetch({ browser: this.env.BROWSER, ai: this.env.AI }),
+			}),
 		};
 	}
 
 	override beforeTurn(): TurnConfig {
 		return {
-			activeTools: ["set_context", "web_search"],
+			activeTools: ["set_context", "web_search", "web_fetch"],
 			maxOutputTokens: 16_000,
 			providerOptions: {
 				anthropic: { effort: this.env.ASSISTANT_EFFORT, cacheControl: { type: "ephemeral" } },

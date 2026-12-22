@@ -9,6 +9,7 @@ A personal agent on Cloudflare Workers, built with [`@cloudflare/think`](https:/
 - Only private messages from `TELEGRAM_OWNER_ID` reach the agent. All other messages are dropped.
 - The default model is Claude Sonnet 5.6, called through AI Gateway. The gateway holds the Anthropic API key.
 - The agent searches the web with [Exa](https://exa.ai) through the same gateway. The gateway holds your Exa API key, so Exa bills the searches to your account.
+- The agent opens pages in [Browser Run](https://developers.cloudflare.com/browser-run/), so it can read pages that need JavaScript. PDFs, JSON, and anything the browser can't render are fetched directly.
 
 ## Set up
 
@@ -60,8 +61,8 @@ Copy `apps/agent/.env.example` to `apps/agent/.env` and fill in the values. Depl
 | Command | Purpose |
 | --- | --- |
 | `pnpm check` | Check formatting, lint, and types |
-| `pnpm test` | Run the tests. They use a fake Telegram, model, and web search |
-| `pnpm dev` | Run locally. Model calls and web searches go to the real gateway and cost money |
+| `pnpm test` | Run the tests. They use a fake Telegram, model, web search, and browser |
+| `pnpm dev` | Run locally. Model calls, web searches, and page rendering go to the real Cloudflare account and cost money |
 
 Telegram cannot reach a local server. While `pnpm dev` runs, send it an update yourself. The reply arrives in Telegram:
 

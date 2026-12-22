@@ -8,6 +8,9 @@ agents.lock
 /.claude-plugin/
 /.codex/
 
+# pnpm skills
+**/skills/.gitignore
+
 # TanStack Intent
 /.intent/
 
