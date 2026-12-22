@@ -1,0 +1,23 @@
+diff --git a/dist/index.js b/dist/index.js
+index 380d6caa6c1bc56c3a2ea246bea6808bfef3badabaf6f6d9a920bf581c77fbea..f68b480b3ba3a0271629e3282000040153fb819218760b95fedecce303eb2832 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -2919,6 +2919,18 @@ var Chat = class {
+           queueDepth: newDepth
+         }
+       );
++      // A restarted worker can inherit a queue with no live lock holder.
++      // Compete only for an expired lock, never replay the previous send.
++      const deadline = Date.now() + DEFAULT_LOCK_TTL_MS + 5000;
++      while (Date.now() < deadline && await this._stateAdapter.queueDepth(lockKey) > 0) {
++        const recovered = await this._stateAdapter.acquireLock(lockKey, DEFAULT_LOCK_TTL_MS);
++        if (recovered) {
++          await this.withHeldLock(adapter, recovered, threadId, lockKey,
++            (heartbeat) => this.drainQueue(heartbeat, adapter, lockKey, scope));
++          break;
++        }
++        await sleep(1000);
++      }
+       return;
+     }
+     this.logger.debug("Lock acquired", {

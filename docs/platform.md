@@ -181,3 +181,18 @@ The synthetic evaluation fixtures in `apps/agent/test/operations.test.ts` cover
 owner and non-owner requests, group requests, bad webhook secrets, command
 bypass, content redaction, and eviction. Run them from `apps/agent` with
 `pnpm test test/operations.test.ts`.
+
+### Telegram lock recovery
+
+If the Assistant restarts while Telegram is acknowledging a reply, the Chat
+SDK can leave the next message queued behind an abandoned thread lock.
+The pnpm patch for chat 4.49.0 checks the queue for up to 35 seconds and
+uses the SDK lock acquisition path. A current holder keeps its lease. The
+winner drains queued input without resending the earlier uncertain reply.
+Recovery requires the waiting process to stay alive through expiry. A second
+interruption can still delay processing until another message arrives.
+
+Before updating chat, run the final Telegram regression without the patch.
+Remove the patch only when the SDK drains the second message once after the
+restart. The test holds the first acknowledgment and verifies both outgoing
+message bodies independently. See [issue 24](https://github.com/hyperlapse122/think-agent/issues/24).
