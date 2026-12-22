@@ -7,3 +7,8 @@ allow_all = true
 [[skills]]
 name = "dotagents"
 source = "getsentry/dotagents"
+
+[[plugins]]
+name = "cloudflare"
+source = "cloudflare/skills"
+path = "."

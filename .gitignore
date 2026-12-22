@@ -3,6 +3,7 @@ agents.lock
 .agents/.gitignore
 
 # AI Agents
+/.agents/plugins/
 /.claude/
 /.claude-plugin/
 /.codex/
