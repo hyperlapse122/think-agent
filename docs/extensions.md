@@ -115,7 +115,9 @@ requests, and model role markers. It checks new SOUL.md writes, skill proposals
 and activations, and note edits made through the agent. It also checks text
 loaded for model use, including stored revisions, cached context, skill
 companion files, and instruction-related tool calls and results carried into
-turns or summaries. A blocked write leaves the previous revision in place.
+turns or summaries. If a new summary matches, the agent keeps the existing
+history. The agent withholds older summaries that match before model use.
+A blocked write leaves the previous revision in place.
 The scan reports a fixed message without quoting the matched text.
 
 - For SOUL.md, the agent uses its default character when the stored text is
@@ -131,7 +133,7 @@ The scan reports a fixed message without quoting the matched text.
 
 The scan matches text patterns and can miss unfamiliar wording or flag a
 benign quotation. Rephrase a false positive and submit it through the normal
-review process. Earlier chat messages and summaries can retain text from
-before the scan. Use `/reset` to start with fresh conversation history when
-suspect content was already discussed. The scan has no effect on owner
-approval, tool permissions, or the verification of MCP skill files.
+review process. Earlier chat messages can retain text from before the scan.
+Use `/reset` to start with fresh conversation history when suspect content
+was already discussed. The scan has no effect on owner approval, tool
+permissions, or the verification of MCP skill files.

@@ -279,14 +279,13 @@ export abstract class Chat extends Think<Env> {
 					run && this.turnModels?.id === run
 						? this.turnModels.selection
 						: await (await this.hub()).resolveModels();
-				return (
-					await generateText({
-						model: createModel(this.env, this.meter, selection),
-						prompt,
-						maxOutputTokens: 16_000,
-						...modelOptions(selection),
-					})
-				).text;
+				const { text } = await generateText({
+					model: createModel(this.env, this.meter, selection),
+					prompt,
+					maxOutputTokens: 16_000,
+					...modelOptions(selection),
+				});
+				return blockedInstruction(text) ? "" : text;
 			},
 		});
 		return session
@@ -369,7 +368,24 @@ export abstract class Chat extends Think<Env> {
 		};
 	}
 
-	override beforeStep({ messages }: Parameters<Think<Env>["beforeStep"]>[0]) {
+	override async beforeStep({ messages }: Parameters<Think<Env>["beforeStep"]>[0]) {
+		const suspect = messages.some(
+			(message) =>
+				message.role === "assistant" &&
+				Array.isArray(message.content) &&
+				message.content.some((part) => part.type === "text" && blockedInstruction(part.text)),
+		);
+		// Model messages lose the overlay ID during conversion. Match assistant text to the stored overlay.
+		const summaries = suspect
+			? new Set([
+					...(await this.session.getCompactions()).map(({ summary }) => summary),
+					...this.messages
+						.filter(isCompactionMessage)
+						.flatMap((message) =>
+							message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])),
+						),
+				])
+			: undefined;
 		let changed = false;
 		const scanned = messages.map((message) => {
 			if (message.role === "user" && Array.isArray(message.content)) {
@@ -399,6 +415,14 @@ export abstract class Chat extends Think<Env> {
 				return {
 					...message,
 					content: message.content.map((part) => {
+						if (
+							part.type === "text" &&
+							summaries?.has(part.text) &&
+							blockedInstruction(part.text)
+						) {
+							changed = true;
+							return { ...part, text: INSTRUCTION_BLOCKED };
+						}
 						if (
 							part.type !== "tool-call" ||
 							!scansTool(part.toolName) ||
