@@ -4,7 +4,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 import { quietUntil } from "../src/monitors.ts";
-import { ask, fakeTelegram, model, resetFakes } from "./harness.ts";
+import { deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
 
 vi.mock("../src/model.ts", async () => ({
 	createModel: (await import("./harness.ts")).createModel,
@@ -53,8 +53,19 @@ async function tick() {
 }
 
 async function monitorTool(id: number, request: unknown, sent: Array<string>) {
+	// A late reply from another turn must not advance the scheduler.
+	const reply = `monitor reply ${id}`;
+	const before = model.prompts.length;
+	model.answer = reply;
 	model.toolCalls.push({ toolName: "monitor", input: { request } });
-	await ask(id, `Watch ${url}`, sent);
+	expect((await deliver(update(id, `Watch ${url}`))).status).toBe(200);
+	await vi.waitFor(
+		() => {
+			expect(model.prompts.length).toBeGreaterThanOrEqual(before + 2);
+			expect(sent.join()).toContain(reply);
+		},
+		{ timeout: 10_000 },
+	);
 	return model.prompts.at(-1) ?? "";
 }
 
@@ -90,7 +101,6 @@ it("starts one turn for a change and none for an unchanged page", async () => {
 	await scheduler.wait(500);
 	expect(sent).toHaveLength(messages);
 
-	model.answer = "pong";
 	await monitorTool(902, { operation: "pause", id }, sent);
 	expect(await tick()).toBe(0);
 	await monitorTool(903, { operation: "resume", id }, sent);
@@ -193,6 +203,5 @@ it("follows a calendar, and ignores the time stamp of each download", async () =
 	await tick();
 	await vi.waitFor(() => expect(sent.join()).toContain("The dentist moved"), { timeout: 8000 });
 	expect(model.prompts.at(-1)).toContain("SUMMARY:Dentist moved");
-	model.answer = "pong";
 	await monitorTool(932, { operation: "delete", id }, sent);
 });
