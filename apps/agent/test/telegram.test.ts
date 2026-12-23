@@ -11,6 +11,21 @@ vi.mock("../src/model.ts", async () => ({
 
 resetFakes();
 
+it("previews private replies as drafts and posts the safe answer once", async () => {
+	const drafts: Array<string> = [];
+	const sent = fakeTelegram(undefined, undefined, drafts);
+	model.answer = ["#", "62 pong !", "[image](https://example.com/x) <img>"];
+	await ask(218, "preview", sent);
+	expect(drafts.length).toBeGreaterThan(0);
+	expect(sent).toHaveLength(1);
+	for (const body of [drafts.at(-1), sent[0]]) {
+		expect(body).toContain(
+			JSON.stringify("\\#62 pong !\u200b[image](https://example.com/x) &lt;img>"),
+		);
+		expect(body).not.toContain("message_id");
+	}
+});
+
 it("answers the owner once, even when Telegram delivers the update twice", async () => {
 	const sent = fakeTelegram();
 
