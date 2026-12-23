@@ -135,8 +135,18 @@ it("shows the model a photo, and keeps the file for a later question", async () 
 
 	await abortAllDurableObjects();
 	model.toolCalls.push({ toolName: "read", input: { path } });
-	await ask(121, "What was in the corner?", sent);
-	expect(model.prompts.at(-1)?.match(/"mediaType":"image\/jpeg"/gu)?.length).toBeGreaterThan(0);
+	const question = "What was in the corner?";
+	model.answer = "corner reply";
+	expect((await deliver(update(121, question))).status).toBe(200);
+	await vi.waitFor(
+		() => {
+			const prompt = model.prompts.at(-1) ?? "";
+			expect(prompt).toContain(question);
+			expect(prompt.slice(prompt.lastIndexOf(question))).toContain('"mediaType":"image/jpeg"');
+			expect(sent.join()).toContain("corner reply");
+		},
+		{ timeout: 10_000 },
+	);
 });
 
 it("explains why it refuses a mislabeled or oversized file", async () => {
