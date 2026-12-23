@@ -121,32 +121,41 @@ function withFile(id: number, fields: object) {
 it("shows the model a photo, and keeps the file for a later question", async () => {
 	const { sent, download } = fakeMedia(JPEG);
 	const path = "/workspace/inbox/120.jpg";
-	model.toolCalls.push({ toolName: "read", input: { path } });
+	const question = "What was in the corner?";
+	const gate = Promise.withResolvers<void>();
+	model.hold = () => (model.prompts.length === 2 ? gate.promise : undefined);
+	model.respond = (prompt) => {
+		const followUp = prompt.includes(question);
+		const turn = prompt.slice(prompt.lastIndexOf(followUp ? question : "What is this?"));
+		if (!turn.includes('"toolName":"read"')) {
+			return { toolName: "read", input: { path } };
+		}
+		return followUp ? "corner reply" : "pong";
+	};
 	const photo = [
 		{ file_id: "small", file_size: 5 },
 		{ file_id: "large", file_size: 7 },
 	];
 	await deliver(withFile(120, { photo, caption: "What is this?" }));
-	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
-	expect(model.prompts[0]).toContain("What is this?");
-	expect(model.prompts[0]).toContain(path);
-	expect(model.prompts[1]).toContain('"mediaType":"image/jpeg"');
-	expect(download).toHaveBeenCalledTimes(1);
+	// Interrupt after the first read. Recovery must answer the original turn first.
+	try {
+		await vi.waitFor(() => expect(model.prompts).toHaveLength(2), { timeout: 5000 });
+		expect(model.prompts[0]).toContain("What is this?");
+		expect(model.prompts[0]).toContain(path);
+		expect(model.prompts[1]).toContain('"mediaType":"image/jpeg"');
+		await abortAllDurableObjects();
+	} finally {
+		gate.resolve();
+	}
 
-	await abortAllDurableObjects();
-	model.toolCalls.push({ toolName: "read", input: { path } });
-	const question = "What was in the corner?";
-	model.answer = "corner reply";
-	expect((await deliver(update(121, question))).status).toBe(200);
-	await vi.waitFor(
-		() => {
-			const prompt = model.prompts.at(-1) ?? "";
-			expect(prompt).toContain(question);
-			expect(prompt.slice(prompt.lastIndexOf(question))).toContain('"mediaType":"image/jpeg"');
-			expect(sent.join()).toContain("corner reply");
-		},
-		{ timeout: 10_000 },
-	);
+	await ask(121, question, sent, "corner reply");
+	expect(sent.join()).toContain("pong");
+	const prompt = model.prompts.at(-1) ?? "";
+	expect(prompt).toContain(question);
+	const followUp = prompt.slice(prompt.lastIndexOf(question));
+	expect(followUp).toContain('"mediaType":"image/jpeg"');
+	expect(followUp).toContain(btoa(String.fromCharCode(...JPEG)));
+	expect(download).toHaveBeenCalledTimes(1);
 });
 
 it("explains why it refuses a mislabeled or oversized file", async () => {
