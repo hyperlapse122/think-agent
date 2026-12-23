@@ -17,6 +17,7 @@ function worker(
 	config: boolean | string,
 	workers: Array<typeof secondBrain> = [],
 	ownerMedia = "false",
+	capabilityIssues = false,
 ) {
 	return cloudflareTest({
 		config,
@@ -30,6 +31,7 @@ function worker(
 				DELEGATE: { className: "Delegate", useSQLite: true },
 			},
 			bindings: {
+				...(capabilityIssues && { GITHUB_ISSUES_TOKEN: "test-issues-token" }),
 				AI_GATEWAY_ID: "think-agent",
 				SECOND_BRAIN_CONTEXT_WORKSPACE: "personal",
 				// UTC+14, so its date often differs from the date in UTC.
@@ -56,7 +58,9 @@ const testTimeout = 15_000;
 export default defineConfig({
 	test: {
 		projects: [
-			{ test: { name: "models", include: ["test/model.test.ts"] } },
+			{
+				test: { name: "models", include: ["test/model.test.ts", "test/capability-issues.test.ts"] },
+			},
 			{
 				plugins: [worker(true, [secondBrain])],
 				test: {
@@ -90,6 +94,10 @@ export default defineConfig({
 					],
 					testTimeout,
 				},
+			},
+			{
+				plugins: [worker(true, [secondBrain], "false", true)],
+				test: { name: "capability-chat", include: ["test/capability-chat.test.ts"], testTimeout },
 			},
 			{
 				plugins: [worker(true, [secondBrain], "true")],

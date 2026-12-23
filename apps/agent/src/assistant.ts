@@ -11,6 +11,8 @@ import type { ToolSet } from "ai";
 import { Approvals } from "./approvals.ts";
 import { BrowserSessions } from "./browser.ts";
 import type { BrowserRequest } from "./browser.ts";
+import { classifyCapabilityGap } from "./capability-gap.ts";
+import { fileCapabilityIssue } from "./capability-issues.ts";
 import { Chat, MAIN } from "./chat.ts";
 import type { Blocks, EndedTurn, Hub, SharedCall, SharedTools } from "./chat.ts";
 import { Checkpoints } from "./checkpoints.ts";
@@ -34,6 +36,7 @@ import type { RefreshState } from "./mcp-oauth.ts";
 import { SignInResults, SIGN_IN_FAILURE, SIGN_IN_SUCCESS } from "./mcp-result.ts";
 import { McpServers, signInMessage } from "./mcp.ts";
 import type { McpCall } from "./mcp.ts";
+import { createModel } from "./model.ts";
 import { Monitors, quietUntil } from "./monitors.ts";
 import { MEDIA_DAILY_LIMIT, mediaNotice, prepareMedia } from "./owner-media.ts";
 import type { MediaUpdate } from "./owner-media.ts";
@@ -48,6 +51,8 @@ import { messageParts, sendDocument, withSafeMarkdown } from "./telegram.ts";
 import type { Reply } from "./telegram.ts";
 import { linksIn, readPage, UrlGrants, webTools } from "./web.ts";
 
+const MAX_CAPABILITY_MESSAGES = 100;
+const CAPABILITY_MESSAGE_MS = 10 * 60 * 1000;
 const MISSED_AFTER_MS = 24 * 60 * 60 * 1000;
 const DELEGATE_BUDGET_MS = 15 * 60 * 1000;
 const KEEP_DELEGATES_MS = 7 * 24 * 60 * 60 * 1000;
@@ -60,6 +65,11 @@ const ORIGINS = ["schedule", "event", "monitor", "delegate", "client"] as const;
 const DECISION_PREFIX = "decision-continue:";
 function originOf(requestId: string): RunOrigin {
 	return ORIGINS.find((origin) => requestId.startsWith(`${origin}:`)) ?? "chat";
+}
+
+// Both the main chat and the named chats use this Telegram operation ID.
+function capabilityMessageId(run: string) {
+	return /^messenger:telegram:message:telegram:(\d+):(\1:\d+)$/u.exec(run)?.[2];
 }
 
 /** Holds the main conversation, and everything that all conversations share. */
@@ -91,6 +101,11 @@ export class Assistant extends Chat implements Hub {
 		return true;
 	}
 
+	private capabilityQueue = Promise.resolve();
+	private readonly capabilityMessages = new Map<
+		string,
+		{ expires: number; input?: string; url?: string }
+	>();
 	private readonly grants = new UrlGrants(this.ctx.storage.sql);
 	private readonly events = new EventLog(this.ctx.storage.sql);
 	private readonly recurring = new RecurringReminders(
@@ -710,6 +725,11 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	async endTurn({ conversation, requestId, status, error, text, waiting }: EndedTurn) {
+		const message = capabilityMessageId(requestId);
+		const source = message && this.capabilityMessages.get(message);
+		if (source) {
+			delete source.input;
+		}
 		this.runs.finish(requestId, status, error?.replaceAll(this.env.TELEGRAM_BOT_TOKEN, "[token]"));
 		await this.askForApprovals(conversation, waiting);
 		const run = this.runs.get(requestId);
@@ -791,10 +811,58 @@ export class Assistant extends Chat implements Hub {
 		}
 	}
 
-	accept(message: string, urls: Array<string>) {
+	accept(message: string, urls: Array<string>, capabilityInput?: string) {
 		// Think picks the conversation later, when the owner may have opened another one.
 		this.conversations.route(message);
 		this.grants.allow(urls);
+		if (this.env.GITHUB_ISSUES_TOKEN && capabilityInput && !this.capabilityMessages.has(message)) {
+			const now = Date.now();
+			for (const [entry, { expires }] of this.capabilityMessages) {
+				if (expires <= now || this.capabilityMessages.size >= MAX_CAPABILITY_MESSAGES) {
+					this.capabilityMessages.delete(entry);
+				}
+			}
+			this.capabilityMessages.set(message, {
+				input: capabilityInput,
+				expires: now + CAPABILITY_MESSAGE_MS,
+			});
+		}
+	}
+
+	async reportCapability(conversation: string, run: string) {
+		const message = capabilityMessageId(run);
+		const token = this.env.GITHUB_ISSUES_TOKEN;
+		if (!token || !message || this.runs.get(run)?.status !== "running") {
+			return "Capability reporting is unavailable for this turn.";
+		}
+		const report = this.capabilityQueue.then(async () => {
+			const entry = this.capabilityMessages.get(message);
+			if (!entry || entry.expires <= Date.now()) {
+				return "There is no direct owner message eligible for a capability report.";
+			}
+			if (entry.input) {
+				const input = entry.input;
+				delete entry.input;
+				const gap = await classifyCapabilityGap(createModel(this.env, this.runs.meter(run)), input);
+				if (gap) {
+					entry.url = await fileCapabilityIssue(token, gap);
+				}
+			}
+			if (!entry.url) {
+				return "No capability issue was filed for this message.";
+			}
+			await this.say(conversation, {
+				key: `capability-issue:${message}`,
+				kind: "alert",
+				text: `I tracked the missing capability here. ${entry.url}`,
+			});
+			return `Capability issue: ${entry.url}`;
+		});
+		this.capabilityQueue = report.then(
+			() => {},
+			() => {},
+		);
+		return report.catch(() => "I could not record the capability issue.");
 	}
 
 	override async beforeTurn(context: TurnContext) {
@@ -831,6 +899,7 @@ export class Assistant extends Chat implements Hub {
 				{ conversation: MAIN, run: () => this.payer(this.currentRun()) },
 				await this.readNamespaces(),
 			),
+			...this.capabilityTools(),
 			search_conversation: this.transcript.tool(),
 		};
 	}

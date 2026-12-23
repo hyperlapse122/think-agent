@@ -40,6 +40,7 @@ export TF_VAR_telegram_bot_token=$TELEGRAM_BOT_TOKEN
 export TF_VAR_owner_event_secret=${OWNER_EVENT_SECRET:-}
 export TF_VAR_owner_client_secret=${OWNER_CLIENT_SECRET:-}
 export TF_VAR_mcp_oauth_clients=${MCP_OAUTH_CLIENTS:-}
+export TF_VAR_github_issues_token=${GITHUB_ISSUES_TOKEN:-}
 export TF_VAR_telegram_owner_id=$TELEGRAM_OWNER_ID
 
 # shellcheck source-path=SCRIPTDIR source=scripts/cloudflare-api.sh

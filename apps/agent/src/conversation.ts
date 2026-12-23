@@ -49,6 +49,7 @@ export class Conversation extends Chat {
 					}),
 				]),
 			),
+			...this.capabilityTools(),
 			search_conversation: this.transcript.tool(),
 		};
 	}

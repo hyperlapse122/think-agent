@@ -9,6 +9,7 @@ import type { Meter } from "../src/runs.ts";
 export const model = {
 	answer: "pong" as string | Array<string>,
 	prompts: [] as Array<string>,
+	backgroundAnswer: "background result",
 	background: [] as Array<{ prompt: string; tools: number; maxOutputTokens?: number }>,
 	tools: [] as Array<Array<string>>,
 	// The model calls these, one per step, before it answers.
@@ -50,7 +51,7 @@ function fakeModel() {
 				maxOutputTokens,
 			});
 			return {
-				content: [{ type: "text", text: "background result" }],
+				content: [{ type: "text", text: model.backgroundAnswer }],
 				finishReason: { unified: "stop", raw: "end_turn" },
 				usage: {
 					inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
@@ -232,6 +233,7 @@ export function resetFakes() {
 		model.prompts.length = 0;
 		model.answer = "pong";
 		model.background.length = 0;
+		model.backgroundAnswer = "background result";
 		model.tools.length = 0;
 		model.toolCalls.length = 0;
 		model.hold = undefined;

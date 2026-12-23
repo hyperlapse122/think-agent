@@ -74,6 +74,7 @@ export function ownerMessage(update: unknown, ownerId: string) {
 	return {
 		...route,
 		input: text,
+		capabilityInput: !("forward_origin" in message || "forward_date" in message) ? text : undefined,
 		// As Think's Telegram adapter names it.
 		message: `${message.chat.id}:${message.message_id}`,
 	};

@@ -20,9 +20,10 @@ locals {
     OWNER_EVENT_SECRET      = var.owner_event_secret
     OWNER_CLIENT_SECRET     = var.owner_client_secret
     MCP_OAUTH_CLIENTS       = var.mcp_oauth_clients
+    GITHUB_ISSUES_TOKEN     = var.github_issues_token
   }
   # A secret that is empty gets no binding, so what needs it stays off.
-  unset_secrets = nonsensitive([for name in ["OWNER_EVENT_SECRET", "OWNER_CLIENT_SECRET", "MCP_OAUTH_CLIENTS"] : name if local.secrets[name] == ""])
+  unset_secrets = nonsensitive([for name in ["OWNER_EVENT_SECRET", "OWNER_CLIENT_SECRET", "MCP_OAUTH_CLIENTS", "GITHUB_ISSUES_TOKEN"] : name if local.secrets[name] == ""])
   binding_types = {
     ai            = "ai"
     browser       = "browser"
