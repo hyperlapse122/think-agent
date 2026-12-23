@@ -109,11 +109,47 @@ jobs:
         env:
           SUITE: ${{ matrix.suite }}
 
+  evidence:
+    name: Check release evidence without credentials
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: node pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Expect four credential failures
+        env:
+          TOOL_CHOICE_LIVE: "1"
+          TOOL_CHOICE_ANTHROPIC_KEY: ""
+        run: |
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          status=0
+          pnpm --filter @h82/agent run test test/tool-choice.test.ts --silent=false >"$log" 2>&1 || status=$?
+          if ! rows=$(sed -n 's/^Tool choice evidence //p' "$log" | jq -s --arg release "$GITHUB_SHA" -f infra/scripts/tool-choice.jq 2>/dev/null); then
+            rows='[]'
+            status=1
+          fi
+          test "$status" -eq 1
+          jq -e '
+            (map(.scenario) | sort) == ["control-1", "control-2", "page-1", "page-2"] and
+            all(.[];
+              .verdict == "fail" and .assertion == "transport" and .requests == 1 and
+              .provider == [{stage:"credential", http:null, counted:null}])
+          ' <<<"$rows"
+
   # The ruleset of main requires this check by its name. GitHub counts a skipped job as passed, so
   # this one always runs and fails unless every other job succeeded.
   required:
     name: Format, lint, test, build, validate
-    needs: [check, suites, test]
+    needs: [check, suites, test, evidence]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
