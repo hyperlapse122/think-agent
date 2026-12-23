@@ -2,8 +2,9 @@ import { Think } from "@cloudflare/think";
 import type { Session, TurnConfig, TurnContext } from "@cloudflare/think";
 import type { ContextConfig } from "agents/context";
 import { createCompactFunction } from "agents/sessions";
-import { generateText } from "ai";
-import type { JSONSchema7 } from "ai";
+import { generateText, tool } from "ai";
+import { z } from "zod";
+import type { JSONSchema7, ToolSet } from "ai";
 import type { Waiting } from "./approvals.ts";
 import { browserOpenAction } from "./browser.ts";
 import type { BrowserRequest } from "./browser.ts";
@@ -38,6 +39,7 @@ export interface EndedTurn {
 }
 
 export interface SharedTools {
+	capabilityReports: boolean;
 	tools: Array<{ name: string; description?: string; inputSchema: JSONSchema7 }>;
 	blocks: Blocks;
 }
@@ -63,6 +65,7 @@ export interface Hub {
 	askForApprovals(conversation: string, waiting: Array<Waiting>): Promise<void>;
 	tell(message: Outgoing): Promise<boolean>;
 	callMcp(call: McpCall): Promise<string>;
+	reportCapability(conversation: string, run: string): Promise<string>;
 	openBrowser(conversation: string, request: BrowserRequest): Promise<string>;
 	/** Writes SOUL.md over the revision `etag`, if the owner started the run. Resolves with the new etag. */
 	saveSoul(run: string, text: string, etag: string | undefined): Promise<string | undefined>;
@@ -119,6 +122,7 @@ export abstract class Chat extends Think<Env> {
 	/** False while Think reads the blocks at startup, which must not wait for a search. */
 	private hasStarted = false;
 	private memory: Memory | undefined;
+	private capabilitySource: string | undefined;
 	protected readonly transcript = new Transcript(this.ctx.storage.sql);
 
 	/** Charges each model call to the turn it runs for. */
@@ -235,7 +239,32 @@ export abstract class Chat extends Think<Env> {
 		};
 	}
 
-	override async beforeTurn({ tools, requestId }: TurnContext): Promise<TurnConfig> {
+	protected capabilityTools(enabled: boolean): ToolSet {
+		return enabled
+			? {
+					report_capability: tool({
+						description:
+							"Report a missing capability revealed by the owner's current direct Telegram message. Use when no available tool can fulfill the owner's request, or the owner describes a recurring limitation or requests a missing feature. Pass no conversation data.",
+						inputSchema: z.strictObject({}),
+						execute: async () => {
+							const source = this.capabilitySource;
+							if (!source || source !== this.currentRun()) {
+								return "There is no direct owner message eligible for a capability report.";
+							}
+							return (await this.hub()).reportCapability(this.conversation, source);
+						},
+					}),
+				}
+			: {};
+	}
+
+	override async beforeTurn({
+		tools,
+		requestId,
+		continuation,
+		trigger,
+	}: TurnContext): Promise<TurnConfig> {
+		this.capabilitySource = continuation || trigger === "ws-chat" ? undefined : requestId;
 		const hub = await this.hub();
 		const refusal = await hub.beginRun(this.conversation, requestId);
 		if (refusal) {

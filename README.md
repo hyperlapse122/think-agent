@@ -150,6 +150,22 @@ The owner gets 20 media attempts per UTC day across these actions. Successful up
 
 After enabling on a live bot, send a short Telegram voice note, send `/speak Hello`, and send a photo with a question. Check that the bot plays the generated voice message, and can answer a follow-up about the photo. The Worker tests use fakes for Telegram and ElevenLabs.
 
+## Capability reports
+
+The agent uses the [connected GitHub MCP server](docs/extensions.md#connect-github-with-a-github-app)
+to report missing capabilities in [hyperlapse122/think-agent](https://github.com/hyperlapse122/think-agent/issues).
+Reports are **public**. Automatic reporting requires Issues write access and an enabled
+GitHub connection where both `list_issues` and `issue_write` already run in auto mode.
+Check the modes with `/mcp tools github` (use your connection name).
+Granting auto mode to `issue_write` also permits other issue writes through that tool
+without confirmation. Leave it in ask mode if you want to approve writes individually.
+The reporter never changes permissions.
+
+The agent can report a missing capability in a direct Telegram text message from the owner. Reports use
+fixed phrases for the action, subject and reason. Requests outside that vocabulary
+stay private. The agent checks open and closed issues and returns a link to a match
+or a new issue. It can have up to five reports open at once.
+
 ## Owner event webhook
 
 Set a dedicated, randomly generated `OWNER_EVENT_SECRET` in `infra/.env` for

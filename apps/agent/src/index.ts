@@ -106,7 +106,7 @@ export default {
 					{ headers: { "cache-control": "no-store" } },
 				);
 			}
-			await assistant.accept(route.message, route.urls);
+			await assistant.accept(route.message, route.urls, route.capabilityInput);
 			const media = env.TELEGRAM_OWNER_MEDIA === "true" && mediaUpdate(update);
 			return media
 				? await assistant.handleOwnerMedia(media, request)

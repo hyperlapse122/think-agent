@@ -132,6 +132,23 @@ export class McpServers {
 		return this.entries()[server]?.url.startsWith("https://api.githubcopilot.com/") ?? false;
 	}
 
+	capabilityServer() {
+		return Object.entries(this.entries()).find(
+			([name, entry]) =>
+				!entry.disabled &&
+				this.isGitHub(name) &&
+				entry.tools.list_issues?.mode === "auto" &&
+				entry.tools.issue_write?.mode === "auto",
+		)?.[0];
+	}
+
+	callGitHub(server: string, tool: "list_issues" | "issue_write", input: McpCall["input"]) {
+		if (!this.isGitHub(server)) {
+			throw new Error("GitHub MCP is unavailable.");
+		}
+		return this.call({ server, tool, input }, ["auto"]);
+	}
+
 	private entries() {
 		return this.kv.get<Record<string, Entry>>(MCP_KEY) ?? {};
 	}

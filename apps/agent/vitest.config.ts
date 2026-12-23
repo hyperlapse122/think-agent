@@ -56,13 +56,16 @@ const testTimeout = 15_000;
 export default defineConfig({
 	test: {
 		projects: [
-			{ test: { name: "models", include: ["test/model.test.ts"] } },
+			{
+				test: { name: "models", include: ["test/model.test.ts", "test/capability-issues.test.ts"] },
+			},
 			{
 				plugins: [worker(true, [secondBrain])],
 				test: {
 					name: "memory",
 					include: [
 						"test/telegram.test.ts",
+						"test/capability-chat.test.ts",
 						"test/telegram-restarts.test.ts",
 						"test/channels.test.ts",
 						"test/second-brain.test.ts",
