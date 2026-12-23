@@ -24,12 +24,26 @@ const tokenCount = z.object({ input_tokens: z.number().int().nonnegative() });
 export function releaseProvider(apiKey: string | undefined) {
 	let calls = 0;
 	return async (wire: Request) => {
-		if (!apiKey) {
-			return new Response("Release Anthropic credential missing", { status: 503 });
+		let stage = "credential";
+		let http: number | undefined;
+		let counted: number | undefined;
+		function report(status: number, body: ReadableStream | null = null, headers = new Headers()) {
+			headers.set("x-choice-stage", stage);
+			if (http !== undefined) {
+				headers.set("x-choice-http", String(http));
+			}
+			if (counted !== undefined) {
+				headers.set("x-choice-counted", String(counted));
+			}
+			return new Response(body, { status, headers });
 		}
+		if (!apiKey) {
+			return report(503);
+		}
+		stage = "request";
 		const body = await wire.text();
 		if (wire.method !== "POST" || ++calls > maxCalls || body.length > 40_000) {
-			return new Response("Tool choice transport refused the request", { status: 400 });
+			return report(400);
 		}
 		try {
 			const payload = choiceRequest.parse(JSON.parse(body));
@@ -53,25 +67,32 @@ export function releaseProvider(apiKey: string | undefined) {
 				});
 			const { model, messages, tools, tool_choice, system, thinking } = payload;
 			const input = { model, messages, tools, tool_choice, system, thinking };
+			stage = "count";
 			const count = await send("/count_tokens", input);
+			http = count.status;
 			if (!count.ok) {
 				await count.body?.cancel();
-				return new Response(`Anthropic token count HTTP ${count.status}`, { status: 502 });
+				return report(502);
 			}
-			if (tokenCount.parse(await count.json()).input_tokens > maxInput) {
-				return new Response("Tool choice input exceeds the token budget", { status: 413 });
+			counted = tokenCount.parse(await count.json()).input_tokens;
+			if (counted > maxInput) {
+				stage = "budget";
+				return report(413);
 			}
+			stage = "generation";
+			http = undefined;
 			const result = await send("", {
 				...payload,
 				service_tier: "standard_only",
 			});
+			http = result.status;
 			if (!result.ok) {
 				await result.body?.cancel();
-				return new Response(`Anthropic generation HTTP ${result.status}`, { status: 502 });
+				return report(502);
 			}
-			return result;
+			return report(result.status, result.body, new Headers(result.headers));
 		} catch {
-			return new Response("Provider transport or budget check failed", { status: 502 });
+			return report(502);
 		}
 	};
 }

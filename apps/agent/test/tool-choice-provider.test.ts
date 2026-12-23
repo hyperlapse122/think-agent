@@ -79,3 +79,24 @@ it("refuses a missing credential or oversized generation before contacting the p
 	).toBe(502);
 	expect(outbound).not.toHaveBeenCalled();
 });
+
+it.each([
+	{ stage: "count", count: 401, generation: 200, http: "401", counted: null },
+	{ stage: "budget", count: 200, generation: 200, http: "200", counted: String(maxInput + 1) },
+	{ stage: "generation", count: 200, generation: 429, http: "429", counted: String(maxInput) },
+])(
+	"reports only safe diagnostics for a $stage failure",
+	async ({ stage, count, generation, http, counted }) => {
+		vi.stubGlobal("fetch", async (url: string) =>
+			url.endsWith("/count_tokens")
+				? Response.json({ input_tokens: Number(counted), error: "private" }, { status: count })
+				: new Response("private", { status: generation }),
+		);
+		const response = await releaseProvider("fixture-only")(request());
+		expect(response.ok).toBe(false);
+		expect(response.headers.get("x-choice-stage")).toBe(stage);
+		expect(response.headers.get("x-choice-http")).toBe(http);
+		expect(response.headers.get("x-choice-counted")).toBe(counted);
+		expect(await response.text()).toBe("");
+	},
+);

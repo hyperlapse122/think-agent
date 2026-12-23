@@ -51,6 +51,9 @@ jobs:
       - name: Test deploy smoke check
         working-directory: .
         run: bash infra/test/smoke.sh
+      - name: Test release evidence filter
+        working-directory: .
+        run: bash infra/test/tool-choice.sh
       - name: Build
         if: ${{ !cancelled() }}
         run: pnpm exec cf build

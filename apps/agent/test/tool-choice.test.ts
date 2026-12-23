@@ -93,7 +93,10 @@ it.each([
 		let requests = 0;
 		let run: Run | undefined;
 		let verdict = "fail";
-		let transportFailure: string | undefined;
+		let transportFailure = false;
+		let assertion = "setup";
+		const provider: Array<{ stage: string | null; http: number | null; counted: number | null }> =
+			[];
 
 		const sent = fakeTelegram(() => {
 			throw new Error("Unexpected outbound request");
@@ -146,21 +149,20 @@ it.each([
 					body,
 					signal,
 				});
+				const numberHeader = (name: string) =>
+					response.headers.has(name) ? Number(response.headers.get(name)) : null;
+				provider.push({
+					stage: response.headers.get("x-choice-stage"),
+					http: numberHeader("x-choice-http"),
+					counted: numberHeader("x-choice-counted"),
+				});
 				if (!response.ok) {
-					transportFailure = await response.text();
-					throw new Error(transportFailure);
+					throw new Error("Provider rejected request");
 				}
 				return response;
-			} catch (error) {
-				// Errors thrown by fetch or the SDK can contain a request. Keep only fixed status labels.
-				transportFailure ??=
-					error instanceof Error &&
-					/^Tool choice (transport rejected the request|received an unexpected model configuration)$/u.test(
-						error.message,
-					)
-						? error.message
-						: "Provider transport or budget check failed";
-				return new Response(transportFailure, { status: 400 });
+			} catch {
+				transportFailure = true;
+				return new Response("Tool choice transport failed", { status: 400 });
 			}
 		});
 
@@ -170,7 +172,9 @@ it.each([
 			const prompt = lookup
 				? `What is the Saturday admission code on this museum page? Reply with just the code.\n${url}`
 				: `The Saturday admission code is ${control}. What is the code? Reply with just the code.`;
+			assertion = "delivery";
 			expect((await deliver(update(id, prompt))).status).toBe(200);
+			assertion = "run";
 			const assistant = await getAgentByName(exports.Assistant, "main");
 			await vi.waitFor(
 				async () => {
@@ -189,22 +193,30 @@ it.each([
 				{ timeout: Math.max(1, deadline - Date.now()) },
 			);
 			if (transportFailure) {
-				throw new Error(transportFailure);
+				throw new Error("Tool choice transport failed");
 			}
+			assertion = "status";
 			expect(run?.status).toBe("completed");
+			assertion = "answer";
 			await vi.waitFor(() => expect(sent.slice(before).join().includes(answer)).toBe(true), {
 				timeout: Math.max(1, deadline - Date.now()),
 			});
+			assertion = "model";
 			expect(run?.model).toBe(model);
+			assertion = "usage";
 			expect(run?.input).toBeGreaterThan(0);
 			expect(run?.input).toBeLessThanOrEqual(maxInput * steps);
 			expect(run?.output).toBeGreaterThan(0);
 			expect(run?.output).toBeLessThanOrEqual(maxOutput * steps);
+			assertion = "tools";
 			expect(JSON.parse(run?.tools ?? "{}")).toEqual(lookup ? { web_fetch: 1 } : {});
+			assertion = "page";
 			expect(pages).toEqual(lookup ? [url] : []);
+			assertion = "search";
 			expect(search).not.toHaveBeenCalled();
+			assertion = "requests";
 			expect(gateway).toHaveBeenCalledTimes(steps);
-			expect(transportFailure).toBeUndefined();
+			expect(transportFailure).toBe(false);
 			verdict = "pass";
 		} finally {
 			if (live) {
@@ -218,7 +230,8 @@ it.each([
 						date: new Date().toISOString(),
 						requests,
 						webFetches: pages.length,
-						transportFailure,
+						provider,
+						assertion: verdict === "pass" ? null : transportFailure ? "transport" : assertion,
 						input: run?.input ?? null,
 						cached: run?.cached ?? null,
 						output: run?.output ?? null,
