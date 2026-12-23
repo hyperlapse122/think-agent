@@ -28,9 +28,11 @@ import type { OwnerEvent } from "./events.ts";
 import { createExecTool } from "./exec.ts";
 import { Menus } from "./menus.ts";
 import { migrate } from "./migrate.ts";
-import { MCP_CALLBACK_PATH, McpOAuthProvider } from "./mcp-oauth.ts";
+import { OAuthError } from "@modelcontextprotocol/client";
+import { MCP_CALLBACK_PATH, McpOAuthProvider, refreshKey } from "./mcp-oauth.ts";
+import type { RefreshState } from "./mcp-oauth.ts";
 import { SignInResults, SIGN_IN_FAILURE, SIGN_IN_SUCCESS } from "./mcp-result.ts";
-import { McpServers } from "./mcp.ts";
+import { McpServers, signInMessage } from "./mcp.ts";
 import type { McpCall } from "./mcp.ts";
 import { Monitors, quietUntil } from "./monitors.ts";
 import { MEDIA_DAILY_LIMIT, mediaNotice, prepareMedia } from "./owner-media.ts";
@@ -175,14 +177,131 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	override createMcpOAuthProvider(callbackUrl: string) {
-		return new McpOAuthProvider(
+		const provider = new McpOAuthProvider(
 			this.ctx.storage,
 			this.name,
 			callbackUrl,
 			this.env.MCP_OAUTH_CLIENTS,
-			(server, issuer) => this.servers.missingClient.set(server, issuer),
+			(server, reason) => this.servers.connectionFailures.set(server, reason),
 			(state) => this.signIns.exchanged(state),
 		);
+		provider.scopesForServer = (server) => this.servers.scopeForServer(server);
+		provider.scheduleRefresh = (server, state) => this.planRefresh(server, state);
+		return provider;
+	}
+
+	private async planRefresh(server: string, state: RefreshState) {
+		this.ctx.storage.kv.put(refreshKey(server), state);
+		await this.schedule(
+			new Date(Math.max(Date.now() + 1000, state.due)),
+			"refreshMcp",
+			{ server, due: state.due },
+			{ idempotent: true },
+		);
+	}
+
+	private async restoreRefreshes() {
+		for (const { id, client_id, callback_url } of this.mcp.listServers()) {
+			if (!client_id || !callback_url) {
+				continue;
+			}
+			const state = this.ctx.storage.kv.get<RefreshState>(refreshKey(id));
+			const provider = this.createMcpOAuthProvider(callback_url);
+			provider.serverId = id;
+			provider.clientId = client_id;
+			const tokens = await provider.tokens();
+			const timing = tokens && "timing" in tokens ? tokens.timing : undefined;
+			if (
+				timing &&
+				typeof timing === "object" &&
+				"issued" in timing &&
+				typeof timing.issued === "number" &&
+				timing.issued !== state?.issued &&
+				"due" in timing &&
+				typeof timing.due === "number"
+			) {
+				await this.planRefresh(id, {
+					...timing,
+					issued: timing.issued,
+					due: timing.due,
+					failures: 0,
+				});
+				continue;
+			}
+			if (state) {
+				if (!state.refused) {
+					await this.planRefresh(id, state);
+				}
+				continue;
+			}
+			if (tokens?.refresh_token) {
+				await this.planRefresh(id, {
+					due: Date.now() + Math.floor(60_000 * Math.random()),
+					failures: 0,
+				});
+			}
+		}
+	}
+
+	async refreshMcp({ server, due }: { server: string; due: number }) {
+		const kv = this.ctx.storage.kv;
+		const key = refreshKey(server);
+		const state = kv.get<RefreshState>(key);
+		const row = this.mcp.listServers().find(({ id }) => id === server);
+		if (!row || !state || state.due !== due || state.refused) {
+			return;
+		}
+		const provider = this.mcp.mcpConnections[server]?.options.transport.authProvider;
+		try {
+			// oxlint-disable-next-line @nkzw/no-instanceof
+			if (!(provider instanceof McpOAuthProvider)) {
+				throw new Error("Connection not ready");
+			}
+			if (!state.needsLink) {
+				try {
+					await provider.refresh(row.server_url);
+					return;
+				} catch (error) {
+					if (!(error instanceof OAuthError && error.code === "invalid_grant")) {
+						throw error;
+					}
+					await provider.runWithAuthorization(async () => {
+						if (kv.get<RefreshState>(key)?.due !== due) {
+							return;
+						}
+						state.needsLink = true;
+						kv.put(key, state);
+						await provider.invalidateCredentials("tokens");
+					});
+					if (!state.needsLink) {
+						return;
+					}
+				}
+			}
+			const { authUrl } = await this.reconnectMcpServer(server);
+			if (!authUrl) {
+				throw new Error("Sign-in not ready");
+			}
+			this.servers.rememberSignIn(server, authUrl);
+			await this.tell({
+				key: "mcp-refresh:" + server + ":" + due,
+				kind: "alert",
+				text: signInMessage(`Sign in to ${server}, and I will send the result here.`, authUrl),
+			});
+			if (kv.get<RefreshState>(key)?.due === due) {
+				kv.put(key, { ...state, refused: true });
+			}
+		} catch {
+			if (kv.get<RefreshState>(key)?.due !== due) {
+				return;
+			}
+			const delay = Math.min(3_600_000, 30_000 * 2 ** state.failures);
+			await this.planRefresh(server, {
+				...state,
+				due: Date.now() + delay,
+				failures: state.failures + 1,
+			});
+		}
 	}
 
 	/** Sends the owner a message that doesn't answer one of theirs. */
@@ -336,6 +455,7 @@ export class Assistant extends Chat implements Hub {
 		});
 		await this.deliveries.resume();
 		await this.signIns.resume();
+		await this.restoreRefreshes();
 		// A child calls back into this object, which answers nobody until onStart() ends.
 		this.ctx.waitUntil(
 			this.delegations

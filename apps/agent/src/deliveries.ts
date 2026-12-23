@@ -110,7 +110,11 @@ export class Deliveries {
 				VALUES (?, ?, ?, ?, ?, ?, ?,?) ON CONFLICT (key) DO NOTHING RETURNING id`,
 				key,
 				kind,
-				JSON.stringify(kind === "turn" || kind === "reminder" ? messageParts(text) : split(text)),
+				JSON.stringify(
+					(kind === "turn" || kind === "reminder") && text.trim()
+						? messageParts(text)
+						: split(text),
+				),
 				buttons ? JSON.stringify(buttons) : null,
 				notBefore ?? null,
 				now,

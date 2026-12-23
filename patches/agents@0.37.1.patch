@@ -1,0 +1,38 @@
+diff --git a/dist/client-Bn3DrUe4.js b/dist/client-Bn3DrUe4.js
+index b707b84cc3a5fab428bfe18d239d7b1eca12576c242bda6f7514da093061f521..34857cc0dcbf5748718be13078a80f5e5a97135adfeb8d5f65fd564013ed300a 100644
+--- a/dist/client-Bn3DrUe4.js
++++ b/dist/client-Bn3DrUe4.js
+@@ -261,7 +261,7 @@ var AuthorizationTurns = class {
+ 			await this.run(async () => {
+ 				const tokenNow = await accessToken(provider);
+ 				if (tokenNow && tokenNow !== tokenSent) return;
+-				await onUnauthorized(context);
++				await onUnauthorized({ ...context, tokenSent });
+ 			});
+ 		};
+ 	}
+@@ -806,6 +806,7 @@ var MCPClientConnection = class {
+ 			});
+ 			return;
+ 		} else if (res.state === MCPConnectionState.FAILED && res.error) {
++			this.options.transport.authProvider?.onConnectionFailure?.(res.error);
+ 			const errorMessage = toErrorMessage(res.error);
+ 			this._onObservabilityEvent.fire({
+ 				type: "mcp:client:connect",
+@@ -1213,7 +1214,7 @@ var MCPClientConnection = class {
+ 		if (!this.options.transport.authProvider) return options;
+ 		return {
+ 			...options,
+-			fetch: this._authorizationTurns.wrapFetch(options.fetch)
++			fetch: this._authorizationTurns.wrapFetch(options.authProvider.wrapMcpFetch?.(options.fetch) ?? options.fetch)
+ 		};
+ 	}
+ 	withAuthorizationTurns(transport) {
+@@ -2741,6 +2742,7 @@ var ServerController = class {
+ 		this.closedProviders.delete(id);
+ 		if (closed && closed !== incoming) this.authorization.retire(closed);
+ 		if (incoming) this.authorization.revive(incoming);
++		if (incoming?.setRefreshFetch) incoming.setRefreshFetch(fetchWithinUrlPolicy(options.transport.fetch));
+ 		const capabilitySeed = this.ctx.store.options(id)?.capabilities;
+ 		const conn = new MCPClientConnection(new URL(url), {
+ 			name: this.ctx.name,

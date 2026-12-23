@@ -1,6 +1,6 @@
 import "../src/index.ts";
 import { getAgentByName } from "agents";
-import { abortAllDurableObjects } from "cloudflare:test";
+import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { createHash } from "node:crypto";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
@@ -47,6 +47,7 @@ async function serve(url: URL, request: Request) {
 		case "auth /.well-known/oauth-authorization-server":
 			return Response.json({
 				issuer,
+				scopes_supported: name === "scoped" ? ["offline_access", "read", "write"] : undefined,
 				authorization_endpoint: `${issuer}/authorize`,
 				token_endpoint: `${issuer}/token`,
 				registration_endpoint: name === "manual" ? undefined : `${issuer}/register`,
@@ -71,7 +72,8 @@ async function serve(url: URL, request: Request) {
 			return Response.json({
 				access_token: token,
 				token_type: "Bearer",
-				expires_in: 3600,
+				expires_in: name === "idle" ? undefined : 3600,
+				refresh_token_expires_in: name === "idle" ? undefined : 7200,
 				refresh_token: `refresh-${issued.count}`,
 			});
 		}
@@ -237,4 +239,120 @@ it("uses one rotating GitHub credential for concurrent expired calls", async () 
 		expect(request.params.has("client_secret")).toBe(false);
 		expect(request.params.get("scope")).toBeNull();
 	}
+});
+
+it("keeps a narrow grant refreshed while idle and ignores obsolete schedules", async () => {
+	fakeTelegram(serve);
+	const reply = await command("/mcp add scoped https://scoped.test/mcp read");
+	const link = linkIn(reply);
+	expect(link.searchParams.get("scope")).toBe("read offline_access");
+	expect(reply).toContain("Requested scopes: read offline_access");
+	await signIn(link);
+	await abortAllDurableObjects();
+	expect(await command("/mcp")).toContain("Last token update");
+	const assistant = await getAgentByName(exports.Assistant, "main");
+	const before = issued.tokenRequests.length;
+	const job = await runInDurableObject(assistant, async (instance, ctx) => {
+		const data = ctx.storage.kv.get<{ due: number; issued: number; refreshExpires: number }>(
+			"mcp-refresh:scoped",
+		);
+		expect(data!.refreshExpires - data!.issued).toBe(7_200_000);
+		const payload = { server: "scoped", due: data!.due };
+		await instance.refreshMcp(payload);
+		return payload;
+	});
+	expect(issued.tokenRequests.at(-1)?.params.get("grant_type")).toBe("refresh_token");
+	expect(issued.tokenRequests.at(-1)?.params.get("scope")).toBeNull();
+	await command("/mcp remove scoped");
+	await assistant.refreshMcp(job);
+	expect(issued.tokenRequests).toHaveLength(before + 1);
+});
+
+it("retries a temporary refresh failure and sends one link after a refusal", async () => {
+	let temporary = false;
+	const sent = fakeTelegram(async (url, request) =>
+		temporary && url.hostname === "auth-retry.test" && url.pathname === "/token"
+			? new Response("PRIVATE", { status: 503 })
+			: serve(url, request),
+	);
+	await signIn(linkIn(await command("/mcp add retry https://retry.test/mcp")));
+	const agent = await getAgentByName(exports.Assistant, "main");
+	const refresh = () =>
+		runInDurableObject(agent, async (instance, ctx) => {
+			const key = "mcp-refresh:retry";
+			const state = ctx.storage.kv.get<{ due: number }>(key)!;
+			await instance.refreshMcp({ server: "retry", due: state.due });
+			return ctx.storage.kv.get<{ failures: number; refused?: boolean }>(key);
+		});
+	temporary = true;
+	expect((await refresh())?.failures).toBe(1);
+	temporary = false;
+	expect((await refresh())?.failures).toBe(0);
+	const start = sent.length;
+	issued.refreshRefused = true;
+	expect((await refresh())?.refused).toBe(true);
+	await refresh();
+	await vi.waitFor(() =>
+		expect(
+			sent.slice(start).filter((text) => text.includes("https://auth-retry.test/authorize")),
+		).toHaveLength(1),
+	);
+	expect(sent.join()).not.toContain("PRIVATE");
+	issued.refreshRefused = false;
+	await signIn(linkIn(sent.slice(start).join(" ")));
+	expect(await command("/mcp tools retry")).toContain("whoami");
+});
+
+it("adds only the scope challenged by a tool", async () => {
+	let stepUp = false;
+	const sent = fakeTelegram(async (url, request) => {
+		if (
+			stepUp &&
+			url.hostname === "narrow.test" &&
+			request.method === "POST" &&
+			(await request.clone().text()).includes("tools/call")
+		) {
+			return new Response(null, {
+				status: 403,
+				headers: { "www-authenticate": 'Bearer error="insufficient_scope", scope="comment"' },
+			});
+		}
+		return serve(url, request);
+	});
+	await signIn(linkIn(await command("/mcp add narrow https://narrow.test/mcp read")));
+	await command("/mcp trust narrow whoami");
+	stepUp = true;
+	expect(
+		await toolResult("mcp", { request: { ...whoami.request, server: "narrow" } }, sent),
+	).toContain("owner has the link");
+	await vi.waitFor(() => expect(sent.join()).toContain("Requested scopes: read comment"));
+	expect(sent.join()).not.toContain("write:packages");
+	stepUp = false;
+	const message = sent.find((text) => text.includes("Requested scopes: read comment"))!;
+	await signIn(new URL(/https:\/\/auth-narrow.test\/authorize[^"]+/u.exec(message)![0]));
+	await abortAllDurableObjects();
+	expect(await command("/mcp tools narrow")).toContain("whoami");
+	issued.accessTokens.clear();
+	expect(
+		await toolResult("mcp", { request: { ...whoami.request, server: "narrow" } }, sent),
+	).toContain("the owner");
+});
+
+it("schedules an unknown lifetime within a day and shares a refresh with a 401", async () => {
+	fakeTelegram(serve);
+	await signIn(linkIn(await command("/mcp add idle https://idle.test/mcp")));
+	await command("/mcp trust idle whoami");
+	const assistant = await getAgentByName(exports.Assistant, "main");
+	await runInDurableObject(assistant, async (instance, ctx) => {
+		const state = ctx.storage.kv.get<{ due: number; issued: number }>("mcp-refresh:idle")!;
+		expect(state.due - state.issued).toBeLessThanOrEqual(86_400_000);
+		const before = issued.tokenRequests.length;
+		issued.accessTokens.clear();
+		const [, reply] = await Promise.all([
+			instance.refreshMcp({ server: "idle", due: state.due }),
+			instance.callMcp({ server: "idle", tool: "whoami", input: {} }),
+		]);
+		expect(reply).toBe("the owner");
+		expect(issued.tokenRequests).toHaveLength(before + 1);
+	});
 });

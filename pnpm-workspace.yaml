@@ -22,3 +22,7 @@ permissions:
     skills: true
   ai:
     skills: true
+
+patchedDependencies:
+  '@modelcontextprotocol/client@2.4.0': patches/@modelcontextprotocol__client@2.4.0.patch
+  agents@0.37.1: patches/agents@0.37.1.patch

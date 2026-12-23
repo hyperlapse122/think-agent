@@ -155,3 +155,20 @@ it("pins a menu permission to the tools the owner saw", async () => {
 	expect(await assistant.menuPress(data, origin)).toContain("changed");
 	expect(await assistant.menuPress(data, origin)).toBeUndefined();
 });
+
+it("explains failed connections without quoting the server", async () => {
+	fakeTelegram(
+		async (url) => new Response("PRIVATE", { status: url.pathname === "/missing" ? 404 : 503 }),
+	);
+	for (const [name, reason] of [
+		["missing", "Check the URL"],
+		["outage", "temporarily unavailable"],
+	]) {
+		for (const cmd of [`/mcp add ${name} https://tools.test/${name}`, `/mcp reconnect ${name}`]) {
+			const reply = await command(cmd);
+			expect(reply).not.toContain("PRIVATE");
+			expect(reply).toContain(reason);
+		}
+		await command(`/mcp remove ${name}`);
+	}
+});

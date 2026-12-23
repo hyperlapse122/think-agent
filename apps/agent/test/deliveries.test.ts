@@ -158,6 +158,7 @@ it("falls back only after Telegram rejects a rich message", async () => {
 
 it("keeps fenced code together and blocks remote media in model output", async () => {
 	const { messageParts, richText } = await import("../src/telegram.ts");
+	expect(messageParts(" \n")).toEqual([]);
 	const code = "```ts\n" + "let x = 1;\n".repeat(160) + "```";
 	expect(messageParts("a".repeat(3200) + "\n\n" + code)).toEqual(["a".repeat(3200) + "\n\n", code]);
 	const markdown =
@@ -195,4 +196,40 @@ it("recovers an interrupted sign-in without claiming an unconfirmed failure", as
 	await stateOf("mcp-result:interrupted");
 	await vi.waitFor(() => expect(sent.join()).toContain("restarted during sign-in to example"));
 	expect(sent.join()).not.toContain("sign-in failed");
+});
+
+it("keeps table headers, command lists, sign-in links and plain channel text readable", async () => {
+	const { messageParts, richText, plainText } = await import("../src/telegram.ts");
+	const header = "| key | value |\n| --- | --- |\n";
+	const parts = messageParts(header + "| a | b |\n".repeat(700));
+	expect(parts.length).toBeGreaterThan(1);
+	expect(parts.every((part) => part.startsWith(header))).toBe(true);
+	expect(richText("find_order [ask]\ncancel_order [off]", "command")).toMatchObject({
+		blocks: [
+			{
+				type: "list",
+				items: [
+					{ blocks: [{ text: [{ type: "code", text: "find_order" }, " [ask]"] }] },
+					{ blocks: [{ text: [{ type: "code", text: "cancel_order" }, " [off]"] }] },
+				],
+			},
+		],
+	});
+	expect(
+		richText(
+			"Sign in to shop, and I will send the result here.\nRequested scopes: read\nhttps://example.test",
+			"command",
+		),
+	).toMatchObject({ blocks: [{ type: "paragraph" }, { text: { type: "url" } }] });
+	expect(plainText("**Ready** `ok`", "turn")).toBe("Ready ok");
+});
+
+it("sends a fallback for a queued turn with no text", async () => {
+	const sent = fakeTelegram();
+	await tell({ key: "empty-turn", kind: "turn", text: " \n" });
+	await vi.waitFor(async () =>
+		expect(await stateOf("empty-turn")).toMatchObject({ state: "sent" }),
+	);
+	expect(sent).toHaveLength(1);
+	expect(sent[0]).toContain("The run finished without a text result.");
 });
