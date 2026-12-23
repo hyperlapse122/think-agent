@@ -52,6 +52,7 @@ export default defineConfig({
 			RUN_TOKEN_BUDGET: bindings.text(String(settings.RUN_TOKEN_BUDGET)),
 			DAILY_TOKEN_BUDGET: bindings.text(String(settings.DAILY_TOKEN_BUDGET)),
 			MODEL_PRICES: bindings.json(settings.MODEL_PRICES),
+			WEB_SEARCH_FALLBACK: bindings.text(settings.WEB_SEARCH_FALLBACK ?? ""),
 			CONVERSATION_RETENTION_DAYS: bindings.text(
 				String(settings.CONVERSATION_RETENTION_DAYS ?? ""),
 			),
@@ -63,6 +64,7 @@ export default defineConfig({
 			TELEGRAM_WEBHOOK_SECRET: bindings.secret(),
 			OWNER_EVENT_SECRET: bindings.secret(),
 			OWNER_BACKUP_SECRET: bindings.secret(),
+			OWNER_CLIENT_SECRET: bindings.secret(),
 		},
 	},
 });

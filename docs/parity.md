@@ -11,26 +11,27 @@ Parity means one working path for each capability on Cloudflare. It does not mea
 | Action approval | Tested | `approvals`, `mcp` | |
 | Backup and restore | Tested | `backup` | |
 | Model fallback, usage and cost limits | Tested | `model`, `status` | |
-| Diagnostics and behavior tests | Partial | `status`, `staging-check` | Trace export ([#47](https://github.com/hyperlapse122/think-agent/issues/47)) |
+| Diagnostics and behavior tests | Tested | `status`, `staging-check` | |
 | Delegated agents and sustained work | Tested | `delegate` | |
-| Monitoring and event-driven work | Partial | `monitors`, `events` | Mail and calendar ([#46](https://github.com/hyperlapse122/think-agent/issues/46)) |
+| Monitoring, calendars and event-driven work | Tested | `monitors`, `events` | |
 | Transcript search | Tested | `transcript` | |
 | Separate conversations | Tested | `conversations`, `transcript` | |
-| Memory, skills and learning | Partial | `scoped-memory`, `skills` | Learning rests on instructions to the model, without a live evaluation ([#40](https://github.com/hyperlapse122/think-agent/issues/40)) |
-| MCP servers | Tested | `mcp` | Skill bundles ([#43](https://github.com/hyperlapse122/think-agent/issues/43)) |
-| Voice, images and PDFs | Partial | `owner-media` | Longer audio ([#49](https://github.com/hyperlapse122/think-agent/issues/49)) |
+| Memory, skills and learning | Tested | `second-brain`, `scoped-memory`, `skills` | How well a live model follows the instructions to learn |
+| MCP servers and skill files | Tested | `mcp`, `skills` | |
+| Voice, images and PDFs | Tested | `owner-media` | |
 | Checkpoints | Tested | `checkpoints` | |
-| Terminal and builds | Missing | | [#44](https://github.com/hyperlapse122/think-agent/issues/44) |
 | Web research | Tested | `telegram` | |
-| Interactive browser | Missing | | [#45](https://github.com/hyperlapse122/think-agent/issues/45) |
-| Second channel and pairing | Missing | | [#48](https://github.com/hyperlapse122/think-agent/issues/48) |
-| Second client or API | Missing | | [#50](https://github.com/hyperlapse122/think-agent/issues/50) |
-| Desktop, camera and location | Missing, later | | [#51](https://github.com/hyperlapse122/think-agent/issues/51) |
+| Interactive browser | Tested | `browser` | Blocked domains, which only the live service enforces |
+| Second client | Tested | `client` | |
 
 ## Out of scope
 
 | Capability | Reason |
 | --- | --- |
+| Shell and builds | They need a container beside the Worker, and the agent runs without one. It runs JavaScript on its files with `exec` |
+| Second messaging channel | One owner needs one chat. The terminal client covers the case without Telegram |
+| Desktop, camera and location | They need a machine outside Cloudflare. An MCP server on the device can add them |
+| Trace export | `/status` shows why a run failed, and nobody reads the traces |
 | Local models | They need a host outside Cloudflare |
 | Credential pools | One owner uses one account for each provider |
 | Several users or profiles in one agent | The product serves one owner |

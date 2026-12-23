@@ -9,6 +9,8 @@ type Row = {
 	execution: string;
 	conversation: string;
 	action: string;
+	/** 1 if the owner started the turn that paused. */
+	attended: number;
 	state: State;
 	created: number;
 	expires: number;
@@ -16,6 +18,8 @@ type Row = {
 
 export interface Waiting {
 	executionId: string;
+	/** The turn that paused. */
+	run: string;
 	action: string;
 	summary: string;
 	/** As JSON, for the owner to read. */
@@ -38,6 +42,7 @@ export class Approvals {
 			execution TEXT NOT NULL UNIQUE,
 			conversation TEXT NOT NULL,
 			action TEXT NOT NULL,
+			attended INTEGER NOT NULL,
 			state TEXT NOT NULL DEFAULT 'pending',
 			created INTEGER NOT NULL,
 			expires INTEGER NOT NULL
@@ -45,18 +50,19 @@ export class Approvals {
 	}
 
 	/** Asks the owner about each paused action, once. */
-	async ask(conversation: string, waiting: Array<Waiting>) {
+	async ask(conversation: string, waiting: Array<Waiting>, isAttended: (run: string) => boolean) {
 		const now = Date.now();
 		this.sql.exec("DELETE FROM approvals WHERE created < ?", now - KEEP_MS);
-		for (const { executionId, action, summary, input } of waiting) {
+		for (const { executionId, run, action, summary, input } of waiting) {
 			this.sql.exec(
-				`INSERT INTO approvals (id, execution, conversation, action, created, expires)
-				VALUES (?, ?, ?, ?, ?, ?)
+				`INSERT INTO approvals (id, execution, conversation, action, attended, created, expires)
+				VALUES (?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT (execution) DO NOTHING`,
 				crypto.randomUUID().slice(0, 8),
 				executionId,
 				conversation,
 				action,
+				Number(isAttended(run)),
 				now,
 				now + EXPIRES_MS,
 			);
@@ -93,11 +99,17 @@ export class Approvals {
 			return { text: `Already ${row.state}.` };
 		}
 		if (row.expires <= Date.now()) {
-			this.set(id, "expired");
+			// It stays open for expire(), which also closes it in Think.
 			return { text: "Expired. Ask for it again." };
 		}
 		this.set(id, approve ? "approved" : "rejected");
 		return { text: approve ? "Approved." : "Rejected.", row };
+	}
+
+	of(execution: string) {
+		return this.sql
+			.exec<Row>("SELECT * FROM approvals WHERE execution = ?", execution)
+			.toArray()[0];
 	}
 
 	/** Closes the open requests of a conversation that is being reset. */

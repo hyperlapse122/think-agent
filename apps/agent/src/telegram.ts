@@ -50,7 +50,7 @@ export function ownerPress(update: unknown, ownerId: string) {
 }
 
 const COMMAND =
-	/^\/(?:stop|status|chats|chat|reset|export|skills|mcp|deliveries|approvals)(?:\s|$)/u;
+	/^\/(?:stop|status|chats|chat|reset|export|skills|mcp|deliveries|approvals|browser)(?:\s|$)/u;
 
 export function ownerMessage(update: unknown, ownerId: string) {
 	const { message } = updateSchema.parse(update);

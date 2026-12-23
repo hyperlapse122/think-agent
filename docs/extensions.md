@@ -27,6 +27,9 @@ or propose a complete replacement with a reason. Ask it to propose an
 improvement after testing a workflow. Store durable user facts, preferences,
 and project knowledge in Second Brain. Skills are short procedural text.
 
+- `/skills add URL` proposes the skill in a `SKILL.md` file in the [Agent Skills](https://agentskills.io) format.
+  Use the raw file's https address. Only this file is imported, up to 20,000 characters, and none of
+  the scripts or other files it names. The same command later proposes the newer version.
 - `/skills pending` shows pending proposal IDs.
 - `/skills review ID` displays the full proposal and its reason.
 - `/skills approve ID` activates the proposal if its base revision still matches.

@@ -50,6 +50,7 @@ const schema = z.object({
 				return z.NEVER;
 			}
 		}),
+	WEB_SEARCH_FALLBACK: z.enum(["ceramic", "linkup"]).optional(),
 	CONVERSATION_RETENTION_DAYS: z.coerce.number().int().positive().optional(),
 	OWNER_QUIET_HOURS: z
 		.string()

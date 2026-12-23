@@ -9,6 +9,7 @@ Send these commands in the bot's private chat. They call no model.
 | `/chats`, `/chat`, `/reset`, `/export` | See [Conversations](#conversations) |
 | `/deliveries` | Lists failed and uncertain messages. Add `resend ID` or `dismiss ID` |
 | `/approvals` | Lists open approvals. Add `approve ID` or `reject ID` |
+| `/browser` | See [Browser sessions](#browser-sessions) |
 | `/skills`, `/mcp` | See [Extensions](extensions.md) |
 
 ## Conversations
@@ -29,6 +30,29 @@ A scheduled report, a monitor or a delegated task answers in the conversation th
 Set `CONVERSATION_RETENTION_DAYS` to delete named conversations that nobody used for so many days. The agent tells you which ones it deleted. It keeps `main`, the open conversation, and one with unfinished work.
 
 A restart can interrupt an answer in a named conversation after its first words arrived. Telegram then shows an apology, and the full answer is only in the conversation. Ask for it again, or use `/export`.
+
+## Browser sessions
+
+The agent opens a browser only after you approve a session. The request names the purpose and the domains. An approval covers every click and form on those domains for 30 minutes, in the conversation that asked. Only answers to your own messages can use it, never a monitor, an event or a scheduled run. Browser Run blocks all other hosts.
+
+`/browser` gives you links to the open pages. Use one to type a password or a code yourself, so that it stays out of the chat. The agent can still read an open page with its fields and cookies, so approve only domains where you accept that. Open a link within 5 minutes, and don't share it, because it controls the page. `/browser close`, `/stop` and `/reset` end the session, and an idle browser closes after 10 minutes.
+
+## Terminal client
+
+`scripts/chat.mjs` shows the `main` conversation as it happens, also what you send in Telegram, and lets you write and stop. It needs Node.js 26 and no installation.
+
+1. Set `OWNER_CLIENT_SECRET` to a long random string and deploy.
+2. Run the client:
+
+   ```sh
+   OWNER_CLIENT_ORIGIN=https://your-worker.example OWNER_CLIENT_SECRET=... node scripts/chat.mjs
+   ```
+
+`/stop` stops the running answer, and `/quit` leaves. Answers to the client stay out of Telegram. Approvals go only to Telegram, and so does the answer after one. The secret lets its holder read, continue, stop and clear `main`, but not approve an action. To shut out a client, change the secret and deploy. That also closes the open connections.
+
+## Calendars and mail
+
+For a calendar, give the agent its secret iCalendar address and say what to watch for, or ask for a daily report about it. For mail, let your mail service or a script forward what matters to the [event webhook](../README.md#owner-event-webhook), or connect an MCP server for it. The agent has no mailbox of its own.
 
 ## When something fails
 

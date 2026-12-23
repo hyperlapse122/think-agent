@@ -363,8 +363,8 @@ it("deletes old conversations, but not the open one or one with work", async () 
 	await runInDurableObject(await main(), async (instance, { storage }) => {
 		storage.sql.exec("UPDATE conversations SET used = 1 WHERE name <> 'main'");
 		storage.sql.exec(
-			`INSERT INTO approvals (id, execution, conversation, action, created, expires)
-			VALUES ('w', 'w', 'waiting', 'memory_admin', ?, ?)`,
+			`INSERT INTO approvals (id, execution, conversation, action, attended, created, expires)
+			VALUES ('w', 'w', 'waiting', 'memory_admin', 1, ?, ?)`,
 			Date.now(),
 			Date.now() + 60_000,
 		);

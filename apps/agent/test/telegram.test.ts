@@ -24,6 +24,27 @@ it("answers the owner once, even when Telegram delivers the update twice", async
 	expect(model.prompts[0]).toContain("ping");
 });
 
+it("searches with the second provider when the first one fails", async () => {
+	const sent = fakeTelegram();
+	const providers: Array<string | undefined> = [];
+	const environment: { WEB_SEARCH_FALLBACK: string } = env;
+	environment.WEB_SEARCH_FALLBACK = "linkup";
+	vi.spyOn(env.AI, "websearch").mockImplementation(async ({ query, provider }) => {
+		providers.push(provider);
+		return provider === "exa"
+			? new Response(null, { status: 503 })
+			: Response.json({
+					items: [{ url: "https://example.com/b", title: "B", description: "Found elsewhere" }],
+					metadata: { query, requestId: "request-3", latencyMs: 1 },
+				});
+	});
+	model.toolCalls.push({ toolName: "web_search", input: { query: "think" } });
+	await ask(118, "Search again", sent);
+	environment.WEB_SEARCH_FALLBACK = "";
+	expect(providers).toEqual(["exa", "linkup"]);
+	expect(model.prompts.at(-1)).toContain("Found elsewhere");
+});
+
 it("searches the web with the owner's Exa key and answers from the results", async () => {
 	const sent = fakeTelegram();
 	const search = vi.spyOn(env.AI, "websearch").mockImplementation(async ({ query }) =>
@@ -47,6 +68,8 @@ it("searches the web with the owner's Exa key and answers from the results", asy
 	expect(model.prompts).toHaveLength(2);
 	expect(model.prompts[1]).toContain("Found on the web");
 	expect(model.tools[0]).toEqual([
+		"browser",
+		"browser_open",
 		"cancel_reminder",
 		"checkpoint",
 		"codemode",

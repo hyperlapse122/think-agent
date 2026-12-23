@@ -3,13 +3,15 @@ import { CodemodeBackend } from "@cloudflare/computer/backends/codemode";
 import { createGitClient } from "@cloudflare/computer/git";
 import { createGitModule } from "@cloudflare/computer/modules/git";
 import { createAITools } from "@cloudflare/computer/tools/ai-sdk";
-import type { ThinkScheduledTasks } from "@cloudflare/think";
+import type { ThinkScheduledTasks, TurnContext } from "@cloudflare/think";
 import telegramMessenger from "@cloudflare/think/messengers/telegram";
 import type { TaskStep } from "agents/tasks";
 import { asSchema } from "ai";
 import type { ToolSet } from "ai";
 import { Approvals } from "./approvals.ts";
 import { exportBackup, RECOVERY_PREFIX, restoreBackup } from "./backup.ts";
+import { BrowserSessions } from "./browser.ts";
+import type { BrowserRequest } from "./browser.ts";
 import { Chat, MAIN } from "./chat.ts";
 import type { Blocks, EndedTurn, Hub, SharedCall, SharedTools } from "./chat.ts";
 import { Checkpoints } from "./checkpoints.ts";
@@ -37,15 +39,18 @@ import type { ModelUsage, RunOrigin } from "./runs.ts";
 import { readSecondBrain, secondBrainNamespace } from "./second-brain.ts";
 import { Skills } from "./skills.ts";
 import { sendDocument } from "./telegram.ts";
-import { fetchPageTool, UrlGrants, webTools } from "./web.ts";
+import { linksIn, readPage, UrlGrants, webTools } from "./web.ts";
 
 const MISSED_AFTER_MS = 24 * 60 * 60 * 1000;
 const DELEGATE_BUDGET_MS = 15 * 60 * 1000;
 const KEEP_DELEGATES_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_REPLY_CHARS = 4000;
 const NO_UPDATE = "NO_UPDATE";
 
 // A background turn's ID names what started it, and Think keeps the ID across restarts.
-const ORIGINS = ["schedule", "event", "monitor", "delegate"] as const;
+const ORIGINS = ["schedule", "event", "monitor", "delegate", "client"] as const;
+// Think names the turn after a decision by the action's execution.
+const DECISION_PREFIX = "decision-continue:";
 function originOf(requestId: string): RunOrigin {
 	return ORIGINS.find((origin) => requestId.startsWith(`${origin}:`)) ?? "chat";
 }
@@ -53,6 +58,11 @@ function originOf(requestId: string): RunOrigin {
 /** Holds the main conversation, and everything that all conversations share. */
 export class Assistant extends Chat implements Hub {
 	readonly conversation = MAIN;
+
+	/** Lets a client chat, but not call methods. Think would also let it approve its own actions. */
+	override shouldConnectionBeReadonly() {
+		return true;
+	}
 
 	private readonly grants = new UrlGrants(this.ctx.storage.sql);
 	private readonly events = new EventLog(this.ctx.storage.sql);
@@ -73,6 +83,7 @@ export class Assistant extends Chat implements Hub {
 			{ idempotencyKey: `delivery:${id}:${run}`, retain: false },
 		),
 	);
+	private readonly browsers = new BrowserSessions(this.ctx.storage.kv, this.env);
 	private readonly servers = new McpServers(this.ctx.storage.kv, this);
 	private readonly approvals = new Approvals(this.ctx.storage.sql, (conversation, message) =>
 		this.say(conversation, message),
@@ -96,7 +107,7 @@ export class Assistant extends Chat implements Hub {
 	private readonly monitors = new Monitors(this.ctx.storage.sql, {
 		grants: this.grants,
 		read: async (url) => {
-			const page = await fetchPageTool(this.env).execute({ url }, {});
+			const page = await readPage(this.env, url);
 			if (page.status >= 400) {
 				throw new Error(`The page answered ${page.status}`);
 			}
@@ -116,6 +127,7 @@ export class Assistant extends Chat implements Hub {
 		dropWork: async (name) => {
 			await this.delegations.drop(name);
 			this.approvals.drop(name);
+			await this.browsers.drop(name);
 		},
 		erase: (name) => this.dynamicAgents.delete(Conversation, name),
 		sendFile: (name, text) => sendDocument(this.env, `${name}.md`, text),
@@ -128,6 +140,11 @@ export class Assistant extends Chat implements Hub {
 	// Each message starts its own turn, and Think's durable queue keeps their order. The Chat SDK's
 	// own queue loses a waiting message when the object restarts.
 	override messengerConcurrency = "concurrent" as const;
+
+	constructor(ctx: DurableObjectState, env: Env) {
+		super(ctx, env);
+		this.lifecycle.use(this.browsers.browser);
+	}
 
 	/** A restored copy must not act on its own, so its schedules wait for `/deliveries enable`. */
 	override async alarm() {
@@ -275,6 +292,10 @@ export class Assistant extends Chat implements Hub {
 		return this.servers.callApproved(call);
 	}
 
+	async openBrowser(conversation: string, request: BrowserRequest) {
+		return this.browsers.open(conversation, request);
+	}
+
 	override async onStart() {
 		// Think starts turns and schedules in its own onStart, and those use these tables.
 		for (const part of [
@@ -325,6 +346,9 @@ export class Assistant extends Chat implements Hub {
 						(await this.dynamicAgents.get(Conversation, name)).cancelAllChats(),
 					),
 				);
+				await this.browsers.close().catch((error: unknown) => {
+					console.error("The browser did not close", error);
+				});
 				const delegated = await this.delegations.cancel();
 				return delegated ? `Stopped, with ${delegated} delegated tasks.` : "Stopped.";
 			}
@@ -342,8 +366,18 @@ export class Assistant extends Chat implements Hub {
 			case "/reset":
 			case "/export":
 				return this.conversations.ownerCommand(text);
-			case "/skills":
-				return this.skills.ownerCommand(text);
+			case "/browser":
+				return this.browsers.ownerCommand(text);
+			case "/skills": {
+				const reply =
+					action === "add" ? await this.skills.add(id ?? "") : this.skills.ownerCommand(text);
+				if (reply.length <= MAX_REPLY_CHARS) {
+					return reply;
+				}
+				return (await sendDocument(this.env, "skill.md", reply))
+					? "It is too long for a message, so I sent it as a file."
+					: "Telegram didn't take the file. Try again.";
+			}
 			case "/mcp":
 				return this.servers.ownerCommand(text, origin);
 			case "/approvals":
@@ -377,7 +411,7 @@ export class Assistant extends Chat implements Hub {
 			await this.schedule(
 				1,
 				"applyDecision",
-				{ execution, conversation, approve },
+				{ execution, conversation, decision: approve ? "approved" : "rejected" },
 				{ idempotent: true },
 			);
 		}
@@ -387,32 +421,47 @@ export class Assistant extends Chat implements Hub {
 	async applyDecision({
 		execution,
 		conversation,
-		approve,
+		decision,
 	}: {
 		execution: string;
 		conversation: string;
-		approve: boolean;
+		decision: "approved" | "rejected" | "expired";
 	}) {
 		const chat = await this.open(conversation);
-		if (approve) {
+		if (decision === "approved") {
 			await chat.approveExecution(execution);
-		} else {
+		} else if (decision === "rejected") {
 			await chat.rejectExecution(execution, "The owner rejected this action.");
+		} else {
+			await chat.rejectExecution(execution, "Nobody approved this in 24 hours.", {
+				autoContinue: false,
+			});
 		}
+	}
+
+	/** Tells whether the owner started a turn. One that goes on after a decision is like the paused one. */
+	private isAttended(run: string) {
+		const paused = run.startsWith(DECISION_PREFIX)
+			? this.approvals.of(run.slice(DECISION_PREFIX.length))
+			: undefined;
+		if (paused) {
+			const isOpened = paused.action === "browser_open" && paused.state === "approved";
+			return paused.attended === 1 || isOpened;
+		}
+		return run.startsWith("messenger:") || originOf(run) === "client";
 	}
 
 	async askForApprovals(conversation: string, waiting: EndedTurn["waiting"]) {
 		for (const expired of this.approvals.expire()) {
-			try {
-				const chat = await this.open(expired.conversation);
-				await chat.rejectExecution(expired.execution, "Nobody approved this in 24 hours.", {
-					autoContinue: false,
-				});
-			} catch (error) {
-				console.error(`An expired approval in ${expired.conversation} stays open`, error);
-			}
+			// Not from here: a turn of the terminal client ends inside its readonly connection.
+			await this.schedule(
+				1,
+				"applyDecision",
+				{ ...expired, decision: "expired" },
+				{ idempotent: true },
+			);
 		}
-		await this.approvals.ask(conversation, waiting);
+		await this.approvals.ask(conversation, waiting, (run) => this.isAttended(run));
 	}
 
 	private ownerStatus() {
@@ -504,7 +553,8 @@ export class Assistant extends Chat implements Hub {
 			});
 			return;
 		}
-		if (requestId.startsWith("messenger:") || status === "aborted") {
+		// Whoever sent the message sees the reply where it was sent.
+		if (/^(?:messenger|client):/u.test(requestId) || status === "aborted") {
 			return;
 		}
 		if (status === "error") {
@@ -571,6 +621,14 @@ export class Assistant extends Chat implements Hub {
 		this.grants.allow(urls);
 	}
 
+	override async beforeTurn(context: TurnContext) {
+		const last = context.messages.at(-1);
+		if (context.requestId?.startsWith("client:") && last?.role === "user") {
+			this.grants.allow(linksIn(JSON.stringify(last.content)));
+		}
+		return super.beforeTurn(context);
+	}
+
 	getReminderTools(conversation: string = MAIN) {
 		return reminderTools(
 			{
@@ -625,6 +683,7 @@ export class Assistant extends Chat implements Hub {
 		// Replaces the `exec` that Think offers for the workspace.
 		const own = {
 			...web,
+			browser: this.browsers.tool(caller.conversation, () => this.isAttended(caller.run())),
 			...this.getReminderTools(caller.conversation),
 			checkpoint: new Checkpoints(this.workspace).tool(),
 			delegate: this.delegations.tool(caller),

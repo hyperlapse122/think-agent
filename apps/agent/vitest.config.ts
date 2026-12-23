@@ -41,6 +41,7 @@ function worker(
 				TELEGRAM_WEBHOOK_SECRET: "test-secret",
 				OWNER_EVENT_SECRET: "event-secret",
 				OWNER_BACKUP_SECRET: "backup-secret",
+				OWNER_CLIENT_SECRET: "client-secret",
 			},
 		},
 	});
@@ -64,6 +65,8 @@ export default defineConfig({
 						"test/second-brain.test.ts",
 						"test/prompt-refresh.test.ts",
 						"test/skills.test.ts",
+						"test/client.test.ts",
+						"test/browser.test.ts",
 						"test/status.test.ts",
 						"test/approvals.test.ts",
 						"test/conversations.test.ts",

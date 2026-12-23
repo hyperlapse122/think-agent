@@ -63,7 +63,7 @@ it("blocks unauthenticated, non-owner, group and overlong voice before download"
 	expect((await deliver(voice(102), "wrong")).status).toBe(401);
 	await deliver(voice(103, 10, 43));
 	await deliver(voice(104, 10, 42, "group"));
-	expect(await (await deliver(voice(105, 61))).text()).toContain("60 seconds");
+	expect(await (await deliver(voice(105, 601))).text()).toContain("10 minutes");
 	expect(download).not.toHaveBeenCalled();
 	expect(ai).not.toHaveBeenCalled();
 });
@@ -143,11 +143,22 @@ it("synthesizes explicit speech and preserves the chat on failure", async () => 
 	expect(model.prompts).toHaveLength(1);
 });
 
+it("transcribes a long recording, also when it is an audio file", async () => {
+	const { sent } = fakeMedia();
+	const words = "word ".repeat(1500);
+	vi.spyOn(env.AI, "run").mockResolvedValue({ text: `${words}the end` });
+	const { message, ...body } = voice(190, 590);
+	const { voice: audio, ...rest } = message;
+	await deliver({ ...body, message: { ...rest, audio } });
+	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
+	expect(model.prompts[0]).toContain("the end");
+});
+
 it("caps owner media attempts before any further provider calls", async () => {
 	const { download } = fakeMedia();
 	const ai = vi.spyOn(env.AI, "run");
 	for (let id = 200; id < 220; id++) {
-		await deliver(voice(id, 61));
+		await deliver(voice(id, 601));
 	}
 	expect(await (await deliver(voice(220))).text()).toContain("media limit");
 	expect(download).not.toHaveBeenCalled();

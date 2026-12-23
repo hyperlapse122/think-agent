@@ -3,6 +3,7 @@ import { jsonSchema, tool } from "ai";
 import type { ToolSet, UIMessage } from "ai";
 import { Assistant } from "./assistant.ts";
 import { exportBackup, restoreArchive } from "./backup.ts";
+import { BrowserSessions } from "./browser.ts";
 import { Chat, finalText } from "./chat.ts";
 import type { Blocks, SharedTools } from "./chat.ts";
 import { UrlGrants, webTools } from "./web.ts";
@@ -29,7 +30,13 @@ export class Conversation extends Chat {
 	override async getTools(): Promise<ToolSet> {
 		this.shared = await (await this.hub()).sharedTools();
 		// A function can't cross to this object, and these mark what they return as untrusted.
-		const web: ToolSet = webTools(this.env, new UrlGrants(this.ctx.storage.sql));
+		const local: ToolSet = {
+			...webTools(this.env, new UrlGrants(this.ctx.storage.sql)),
+			browser: new BrowserSessions(this.ctx.storage.kv, this.env).tool(
+				this.conversation,
+				() => false,
+			),
+		};
 		return {
 			...Object.fromEntries(
 				this.shared.tools.map(({ name, description, inputSchema }) => [
@@ -37,7 +44,7 @@ export class Conversation extends Chat {
 					tool({
 						description,
 						inputSchema: jsonSchema(inputSchema),
-						toModelOutput: web[name]?.toModelOutput,
+						toModelOutput: local[name]?.toModelOutput,
 						execute: (input, { toolCallId, abortSignal }) =>
 							this.callShared(name, input, toolCallId, abortSignal),
 					}),

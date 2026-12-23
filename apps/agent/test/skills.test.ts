@@ -108,3 +108,40 @@ it("rejects duplicate approvals and frees pending capacity after owner decisions
 		expect(await propose("overflow")).toHaveProperty("pending");
 	});
 });
+
+const skill = (body: string) =>
+	`---\nname: release-notes\ndescription: Write release notes\nlicense: MIT\n---\n\n${body}\n`;
+
+it("imports a SKILL.md file for review, upgrades it and goes back", async () => {
+	let file = "";
+	const sent = fakeTelegram(() => new Response(file));
+	let messageId = 600;
+	const command = async (text: string) =>
+		zResponse.parse(await (await deliver(update(messageId++, text))).json()).text;
+	const url = "https://skills.example.com/release-notes/SKILL.md";
+	const pending = async () => (await command("/skills pending")).split(" ").at(-1);
+
+	file = "No frontmatter";
+	expect(await command(`/skills add ${url}`)).toContain("That isn't a skill");
+	expect(await command("/skills add http://skills.example.com/SKILL.md")).toContain("https");
+	file = skill("List the fixes first.");
+	expect(await command(`/skills add ${url}`)).toContain("List the fixes first.");
+	await ask(messageId++, "Before the approval", sent);
+	expect(model.prompts.at(-1)).not.toContain("release-notes: Write");
+	const first = await pending();
+	expect(await command(`/skills approve ${first}`)).toContain("Activated release-notes");
+
+	file = skill("List the features first. ".repeat(300));
+	const before = sent.length;
+	expect(await command(`/skills add ${url}`)).toContain("sent it as a file");
+	expect(sent.slice(before).join()).toContain("List the features first.");
+	const second = await pending();
+	expect(await command(`/skills approve ${second}`)).toContain("Activated release-notes");
+	expect(await command(`/skills undo ${second}`)).toContain("Restored release-notes");
+	model.toolCalls.push({
+		toolName: "skills",
+		input: { request: { operation: "read", name: "release-notes" } },
+	});
+	await ask(messageId++, "Write the notes", sent);
+	expect(model.prompts.at(-1)).toContain('"procedure":"List the fixes first."');
+});

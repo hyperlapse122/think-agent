@@ -25,9 +25,11 @@ it("fans out, combines the results in one message and gives children no way to a
 	await vi.waitFor(() => expect(model.prompts.at(-1)).toContain("Combine these results"), {
 		timeout: 10_000,
 	});
-	await vi.waitFor(() => expect(sent).toHaveLength(2), { timeout: 5000 });
+	// A slow answer starts as "..." and is edited, which is still one message.
+	const messages = () => sent.filter((body) => !body.includes('"message_id"'));
+	await vi.waitFor(() => expect(messages()).toHaveLength(2), { timeout: 5000 });
 	await scheduler.wait(500);
-	expect(sent).toHaveLength(2);
+	expect(messages()).toHaveLength(2);
 	expect(childPrompts()).toHaveLength(2);
 	const tools =
 		model.tools[

@@ -58,3 +58,11 @@ variable "owner_backup_secret" {
   default     = ""
   nullable    = false
 }
+
+variable "owner_client_secret" {
+  description = "Optional secret for the owner's own chat client."
+  type        = string
+  sensitive   = true
+  default     = ""
+  nullable    = false
+}

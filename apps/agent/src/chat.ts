@@ -4,6 +4,8 @@ import { createCompactFunction } from "agents/sessions";
 import { generateText } from "ai";
 import type { JSONSchema7 } from "ai";
 import type { Waiting } from "./approvals.ts";
+import { browserOpenAction } from "./browser.ts";
+import type { BrowserRequest } from "./browser.ts";
 import type { Outgoing } from "./deliveries.ts";
 import { mcpAskAction } from "./mcp.ts";
 import type { McpCall } from "./mcp.ts";
@@ -57,6 +59,7 @@ export interface Hub {
 	askForApprovals(conversation: string, waiting: Array<Waiting>): Promise<void>;
 	tell(message: Outgoing): Promise<boolean>;
 	callMcp(call: McpCall): Promise<string>;
+	openBrowser(conversation: string, request: BrowserRequest): Promise<string>;
 }
 
 /** A block whose changes are appended to the conversation, so the cached prefix stays. */
@@ -193,6 +196,9 @@ export abstract class Chat extends Think<Env> {
 	override getActions(): ReturnType<Think<Env>["getActions"]> {
 		const brain = this.env.SECOND_BRAIN;
 		return {
+			browser_open: browserOpenAction(async (request) =>
+				(await this.hub()).openBrowser(this.conversation, request),
+			),
 			mcp_ask: mcpAskAction(async (call) => (await this.hub()).callMcp(call)),
 			...(brain && { memory_admin: memoryAdminAction(brain) }),
 		};
@@ -264,6 +270,7 @@ export abstract class Chat extends Think<Env> {
 	private async waiting(): Promise<Array<Waiting>> {
 		return (await this.pendingApprovals()).map(({ executionId, descriptor }) => ({
 			executionId,
+			run: descriptor.requestId,
 			action: descriptor.action,
 			summary: descriptor.summary,
 			input: JSON.stringify(descriptor.input, null, 2),

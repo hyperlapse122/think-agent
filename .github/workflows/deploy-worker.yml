@@ -31,6 +31,7 @@ jobs:
       TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
       OWNER_EVENT_SECRET: ${{ secrets.OWNER_EVENT_SECRET }}
       OWNER_BACKUP_SECRET: ${{ secrets.OWNER_BACKUP_SECRET }}
+      OWNER_CLIENT_SECRET: ${{ secrets.OWNER_CLIENT_SECRET }}
       ASSISTANT_MODEL: ${{ vars.ASSISTANT_MODEL }}
       ASSISTANT_EFFORT: ${{ vars.ASSISTANT_EFFORT }}
       ASSISTANT_FALLBACK_MODEL: ${{ vars.ASSISTANT_FALLBACK_MODEL }}
@@ -42,6 +43,7 @@ jobs:
       OWNER_TIME_ZONE: ${{ vars.OWNER_TIME_ZONE }}
       OWNER_QUIET_HOURS: ${{ vars.OWNER_QUIET_HOURS }}
       CONVERSATION_RETENTION_DAYS: ${{ vars.CONVERSATION_RETENTION_DAYS }}
+      WEB_SEARCH_FALLBACK: ${{ vars.WEB_SEARCH_FALLBACK }}
       TELEGRAM_OWNER_MEDIA: ${{ vars.TELEGRAM_OWNER_MEDIA }}
       # Staging has memory only with a Second Brain of its own.
       MEMORY_ENABLED: ${{ inputs.staging && (vars.STAGING_SECOND_BRAIN_WORKER && 'true' || 'false') || vars.MEMORY_ENABLED }}

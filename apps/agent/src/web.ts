@@ -2,6 +2,12 @@ import { webFetchTool } from "agents/webfetch/ai-sdk";
 import { webSearchTool } from "agents/websearch/ai-sdk";
 import { createBrowserWebFetch } from "./web-fetch.ts";
 
+const READ_TIMEOUT_MS = 30_000;
+
+export function linksIn(text: string) {
+	return text.match(/\bhttps?:\/\/[^\s<>"\\]+/giu) ?? [];
+}
+
 /** The exact URLs that `web_fetch` may open: from the owner, or from a search result. */
 export class UrlGrants {
 	constructor(private sql: SqlStorage) {}
@@ -22,16 +28,19 @@ export class UrlGrants {
 
 	/** The granted URLs that a text names. */
 	within(text: string) {
-		return (text.match(/\bhttps?:\/\/[^\s<>"]+/giu) ?? []).filter((url) => this.has(url));
+		return linksIn(text).filter((url) => this.has(url));
 	}
 }
 
-export function fetchPageTool(env: Env) {
-	return webFetchTool({ source: createBrowserWebFetch({ browser: env.BROWSER, ai: env.AI }) });
+const pageSource = (env: Env) => createBrowserWebFetch({ browser: env.BROWSER, ai: env.AI });
+
+/** Reads a whole page. The `web_fetch` tool gives the model one window of it at a time. */
+export function readPage(env: Env, url: string) {
+	return pageSource(env).fetch({ url }, { signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
 }
 
 export function webTools(env: Env, grants: UrlGrants) {
-	const fetchPage = fetchPageTool(env);
+	const fetchPage = webFetchTool({ source: pageSource(env) });
 	const search = webSearchTool({
 		binding: env.AI,
 		gateway: env.AI_GATEWAY_ID,
@@ -39,11 +48,27 @@ export function webTools(env: Env, grants: UrlGrants) {
 		// Naming the alias makes a missing key fail, instead of billing AI Gateway credits.
 		byokAlias: "default",
 	});
+	const provider = env.WEB_SEARCH_FALLBACK;
+	const second =
+		provider === "ceramic" || provider === "linkup"
+			? webSearchTool({ binding: env.AI, gateway: env.AI_GATEWAY_ID, provider })
+			: undefined;
+	const find = async (...args: Parameters<typeof search.execute>) => {
+		try {
+			return await search.execute(...args);
+		} catch (error) {
+			if (!second) {
+				throw error;
+			}
+			console.warn("The first search provider failed");
+			return second.execute(...args);
+		}
+	};
 	return {
 		web_search: {
 			...search,
 			execute: async (...args: Parameters<typeof search.execute>) => {
-				const result = await search.execute(...args);
+				const result = await find(...args);
 				grants.allow(result.items.map((item) => item.url));
 				return result;
 			},

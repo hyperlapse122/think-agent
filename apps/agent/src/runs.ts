@@ -10,6 +10,7 @@ const ERROR_CHARS = 200;
 
 export type RunOrigin =
 	| "chat"
+	| "client"
 	| "schedule"
 	| "event"
 	| "monitor"

@@ -6,7 +6,7 @@ A personal agent on Cloudflare Workers, built with [`@cloudflare/think`](https:/
 
 ## How it works
 
-- Telegram sends each message to `POST /messengers/telegram/webhook` on the Worker. `GET /healthz` returns the release. `/mcp/callback` finishes a sign-in to an MCP server. `/events/webhook` and `/owner/backup` work once they have a secret. Other routes return 404.
+- Telegram sends each message to `POST /messengers/telegram/webhook` on the Worker. `GET /healthz` returns the release. `/mcp/callback` finishes a sign-in to an MCP server. `/events/webhook`, `/owner/backup` and `/owner/chat` work once they have a secret. Other routes return 404.
 - The Worker checks the webhook secret, then passes the message to the `Assistant` Durable Object.
 - Only private messages and button presses from `TELEGRAM_OWNER_ID` reach the agent. All other messages are dropped.
 - The default model is Claude Sonnet 5.6, called through AI Gateway. The gateway holds the Anthropic API key.
@@ -22,8 +22,10 @@ Ask in plain words. `/status` shows what the agent did and what it cost, and `/s
 
 - **Reminders and reports.** "Remind me tomorrow at 9 to check the invoice" sends that text. "Every weekday at 08:00, summarize the news on X" runs with all tools. Times repeat in `OWNER_TIME_ZONE`, also through summer time. A run that is more than 24 hours late is skipped.
 - **Delegated research.** The agent hands up to four tasks to agents that work in parallel, search the web and read your notes. The combined result arrives as a new message.
-- **Monitors.** "Tell me when this page lists a new release" checks the page every few minutes. The model runs only when the page changed. Findings wait until `OWNER_QUIET_HOURS` end.
-- **Approval.** Deleting notes, or calling an MCP tool that you didn't trust, waits for your **Approve** or **Reject** for up to 24 hours.
+- **Monitors.** "Tell me when this page lists a new release" checks the page every few minutes. The secret iCalendar address of a calendar works too. The model runs only when the page changed. Findings wait until `OWNER_QUIET_HOURS` end.
+- **Browser.** For pages that need clicks, forms or a sign-in, the agent asks for a session of 30 minutes on named domains. See [Operations](docs/operations.md#browser-sessions).
+- **Terminal client.** Follow, continue and stop the `main` conversation outside Telegram. See [Operations](docs/operations.md#terminal-client).
+- **Approval.** Deleting notes, using a browser, or calling an MCP tool that you didn't trust, waits for your **Approve** or **Reject** for up to 24 hours.
 - **Checkpoints.** The agent can save its files before a risky change, compare them and put them back.
 - **Search.** It finds exact words in the whole conversation, also in parts that a summary replaced.
 - **Conversations.** `/chat trip` opens a separate conversation, which shares the files, notes and tools with the others. [Operations](docs/operations.md#conversations) lists the commands.
@@ -73,6 +75,7 @@ These settings are optional. To deploy, set them in `infra/.env` or as GitHub Ac
 | `SECOND_BRAIN_WORKER` | `second-brain` |
 | `SECOND_BRAIN_CONTEXT_WORKSPACE` | Unset |
 | `OWNER_TIME_ZONE` | `UTC` |
+| `WEB_SEARCH_FALLBACK` | Unset |
 | `OWNER_QUIET_HOURS` | Unset |
 | `CONVERSATION_RETENTION_DAYS` | Unset |
 | `RUN_TOKEN_BUDGET` | `1000000` |
@@ -86,6 +89,7 @@ These settings are optional. To deploy, set them in `infra/.env` or as GitHub Ac
 - `MEMORY_ENABLED` is `true` or `false`. With `false`, the Worker has no Second Brain binding, and the agent has no memory tools.
 - `SECOND_BRAIN_WORKER` is the name of the Second Brain Worker.
 - `OWNER_TIME_ZONE` is your IANA time zone name, such as `Europe/London`. The agent reads today's date in this zone.
+- `WEB_SEARCH_FALLBACK` is `ceramic` or `linkup`, a second search provider for when Exa fails. AI Gateway credits pay for its searches, so add credits first.
 - `OWNER_QUIET_HOURS` is a range such as `22:00-07:00` in that zone. Findings of monitors wait until it ends.
 - `CONVERSATION_RETENTION_DAYS` deletes a named conversation that nobody used for so many days. Unset keeps all of them.
 - `RUN_TOKEN_BUDGET` and `DAILY_TOKEN_BUDGET` stop a run and all runs of a day. They count fallbacks and delegated agents, and cached input as a tenth. The agent tells you when it stops.
@@ -140,7 +144,7 @@ curl http://localhost:5173/messengers/telegram/webhook \
 
 Set `TELEGRAM_OWNER_MEDIA=true` in the agent's local `.env`, the deploy environment, or the GitHub Actions repository variables. It defaults to `false`. The Telegram bot token, webhook secret, and owner ID must already be configured. Only the owner's private chat can use the feature.
 
-- Send a voice note up to 60 seconds and 2 MiB. Workers AI transcribes it with [Whisper](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/) and the assistant answers in the existing text conversation.
+- Send a voice note or an audio file up to 10 minutes and 6 MiB. Workers AI transcribes it with [Whisper](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/) and the assistant answers in the existing text conversation.
 - Send a `text/plain` UTF-8 document up to 8 KiB. Its caption and text enter the existing conversation. Links inside the file or a transcript do not grant web-fetch access. Other media types continue through Think's existing Telegram handling.
 - Send a photo, or a PDF, JPEG or PNG document, up to 3.5 MiB. The agent keeps it in `/workspace/inbox` and can open it again later. A file whose content does not match its type is rejected.
 - Send `/speak <text>` to get an MP3 voice message for up to 1,000 characters via [Aura](https://developers.cloudflare.com/workers-ai/models/aura-1/). This command speaks the supplied text and does not add a conversation turn.

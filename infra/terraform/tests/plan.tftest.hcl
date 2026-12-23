@@ -17,7 +17,7 @@ run "without_optional_secrets" {
   expect_failures = [cloudflare_ai_gateway.agent]
 
   assert {
-    condition     = toset(local.unset_secrets) == toset(["OWNER_EVENT_SECRET", "OWNER_BACKUP_SECRET"])
+    condition     = toset(local.unset_secrets) == toset(["OWNER_EVENT_SECRET", "OWNER_BACKUP_SECRET", "OWNER_CLIENT_SECRET"])
     error_message = "An endpoint without a secret must stay off."
   }
   assert {

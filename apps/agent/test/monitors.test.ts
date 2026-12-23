@@ -158,3 +158,38 @@ it.each([
 	const until = quietUntil("22:00-07:00", "America/New_York", Date.parse(now));
 	expect(until && new Date(until).toISOString()).toBe(end?.replace("Z", ".000Z"));
 });
+
+it("follows a calendar, and ignores the time stamp of each download", async () => {
+	await runInDurableObject(await getAgentByName(exports.Assistant, "main"), (_, { storage }) => {
+		storage.sql.exec("DELETE FROM monitors");
+	});
+	let title = "Dentist";
+	let downloads = 0;
+	const event = (name: string) =>
+		`BEGIN:VEVENT\r\nUID:${name}\r\nDTSTAMP:20261223T0000${10 + downloads}Z\r\nDTSTART:20270105T090000Z\r\nSUMMARY:${name}\r\nEND:VEVENT\r\n`;
+	const sent = fakeTelegram(() => {
+		downloads++;
+		const events = [...Array.from({ length: 900 }, (_, index) => `Old ${index}`), title].map(event);
+		return new Response(`BEGIN:VCALENDAR\r\n${events.join("")}END:VCALENDAR\r\n`, {
+			headers: { "content-type": "text/calendar; charset=utf-8" },
+		});
+	});
+	vi.spyOn(env.BROWSER, "quickAction").mockRejectedValue(new Error("Not a page"));
+	const created = await monitorTool(
+		931,
+		{ operation: "create", url, instruction: "Tell me about new events", everyMinutes: 60 },
+		sent,
+	);
+	const id = /"id":"([0-9a-f]{8})"/u.exec(created)?.[1];
+	const calls = model.prompts.length;
+	await tick();
+	expect(downloads).toBeGreaterThan(1);
+	expect(model.prompts).toHaveLength(calls);
+	title = "Dentist moved";
+	model.answer = "The dentist moved";
+	await tick();
+	await vi.waitFor(() => expect(sent.join()).toContain("The dentist moved"), { timeout: 8000 });
+	expect(model.prompts.at(-1)).toContain("SUMMARY:Dentist moved");
+	model.answer = "pong";
+	await monitorTool(932, { operation: "delete", id }, sent);
+});

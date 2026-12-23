@@ -1,7 +1,9 @@
 import { Buffer } from "node:buffer";
 import { z } from "zod";
 
-const VOICE_BYTES = 2 * 1024 * 1024;
+const VOICE_BYTES = 6 * 1024 * 1024;
+const VOICE_SECONDS = 10 * 60;
+const TRANSCRIPT_CHARS = 20_000;
 const DOCUMENT_BYTES = 8192;
 // The largest file that the workspace's read tool shows to the model.
 const VIEWABLE_BYTES = 3_670_016;
@@ -21,12 +23,14 @@ const file = z.object({
 	file_id: z.string().min(1),
 	file_size: z.number().int().positive().optional(),
 });
+const recording = file.extend({ duration: z.number().int().nonnegative() });
 const updateSchema = z.looseObject({
 	update_id: z.number().int().nonnegative(),
 	message: z.looseObject({
 		text: z.string().optional(),
 		caption: z.string().optional(),
-		voice: file.extend({ duration: z.number().int().nonnegative() }).optional(),
+		voice: recording.optional(),
+		audio: recording.optional(),
 		document: file.extend({ mime_type: z.string().optional() }).optional(),
 		// Telegram lists the sizes of one photo, smallest first, all as JPEG.
 		photo: z.array(file).optional(),
@@ -41,6 +45,7 @@ export function mediaUpdate(input: unknown) {
 	const { message } = update.data;
 	if (
 		message.voice ||
+		message.audio ||
 		message.photo?.length ||
 		message.document?.mime_type === "text/plain" ||
 		isViewable(message.document?.mime_type) ||
@@ -65,7 +70,7 @@ export function mediaNotice(text: string, env: Env) {
 	return Response.json({ method: "sendMessage", chat_id: env.TELEGRAM_OWNER_ID, text });
 }
 
-async function boundedBody(response: Response, limit: number) {
+export async function boundedBody(response: Response, limit: number) {
 	if (!response.ok || !response.body || Number(response.headers.get("content-length")) > limit) {
 		await response.body?.cancel();
 		throw new Error("Media response unavailable or over size limit");
@@ -124,7 +129,7 @@ export async function prepareMedia(
 	request: Request,
 	save: (path: string, bytes: Uint8Array) => Promise<void>,
 ) {
-	const { voice, document, photo, caption, text, ...message } = update.message;
+	const { voice, audio, document, photo, caption, text, ...message } = update.message;
 	try {
 		if (text && /^\/speak(?:\s|$)/u.test(text)) {
 			const speech = text.slice("/speak".length).trim();
@@ -148,15 +153,18 @@ export async function prepareMedia(
 		}
 
 		let content: string;
-		if (voice) {
-			if (voice.duration > 60 || voice.duration === 0) {
-				return { response: mediaNotice("Send a voice note up to 60 seconds long.", env) };
+		const sound = voice ?? audio;
+		if (sound) {
+			if (sound.duration > VOICE_SECONDS || sound.duration === 0) {
+				return { response: mediaNotice("Send a recording of up to 10 minutes.", env) };
 			}
-			const audio = Buffer.from(await download(env, voice, VOICE_BYTES)).toString("base64");
-			const transcript = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio });
-			const speech = Array.from(transcript.text.trim()).slice(0, 4000).join("");
+			const bytes = await download(env, sound, VOICE_BYTES);
+			const transcript = await env.AI.run("@cf/openai/whisper-large-v3-turbo", {
+				audio: Buffer.from(bytes).toString("base64"),
+			});
+			const speech = Array.from(transcript.text.trim()).slice(0, TRANSCRIPT_CHARS).join("");
 			if (!speech) {
-				return { response: mediaNotice("I couldn't hear speech in that voice note.", env) };
+				return { response: mediaNotice("I couldn't hear speech in that recording.", env) };
 			}
 			content = [caption, speech].filter(Boolean).join("\n\n");
 		} else if (photo?.length || isViewable(document?.mime_type)) {
@@ -203,7 +211,7 @@ export async function prepareMedia(
 	} catch {
 		return {
 			response: mediaNotice(
-				"I couldn't process that media. Try a shorter voice note or a smaller file.",
+				"I couldn't process that media. Try a shorter recording or a smaller file.",
 				env,
 			),
 		};

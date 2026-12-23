@@ -25,6 +25,8 @@ graph TD
 | Messages that answer nothing the owner sent | `Tasks` | `deliveries.ts`: one row for each message, with its result |
 | Schedules | `schedule()` and `getScheduledTasks()` | `reminders.ts`, `monitors.ts` |
 | Work in parallel | `runAgentTool()` with `detached` | `delegate.ts`: fixed tools, combined result |
+| Browser | `Browser` and `browserTool` with Browser Run guardrails | `browser.ts`: one approved session with its domains and end |
+| Second client | Think's chat protocol over a WebSocket | `client.ts`: the secret |
 | Approval | `action()` with `kind: "durable-pause"` | `approvals.ts`: buttons, expiry, single use |
 | MCP | `addMcpServer()` and OAuth | `mcp.ts`: permission for each tool |
 | Usage and budgets | AI SDK usage | `runs.ts`: one row for each run |
