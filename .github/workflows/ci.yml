@@ -3,7 +3,6 @@ name: CI
 on:
   pull_request:
   workflow_call:
-  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -33,9 +32,8 @@ jobs:
         with:
           install_args: node pnpm terraform
       - run: pnpm install --frozen-lockfile
-      # The version pull request uses up the changesets, so it has none.
       - name: Changeset
-        if: github.event_name == 'pull_request' && github.head_ref != 'changeset-release/main'
+        if: github.event_name == 'pull_request'
         working-directory: .
         run: pnpm exec changeset status --since=origin/main
       - name: Independent package builds

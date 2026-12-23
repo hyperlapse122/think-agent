@@ -19,9 +19,29 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
-  production:
+  release:
     needs: ci
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: node pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Publish the release
+        run: infra/scripts/release.sh "$GITHUB_SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  production:
+    needs: release
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -63,19 +83,3 @@ jobs:
         env:
           WORKER_NAME: ${{ vars.WORKER_NAME || 'think-agent' }}
           AI_GATEWAY_ID: ${{ vars.AI_GATEWAY_ID || 'think-agent' }}
-
-  release:
-    needs: production
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # Only the merge of a version pull request brings a new version.
-      - name: Publish the release
-        run: infra/scripts/release.sh "$GITHUB_SHA"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}

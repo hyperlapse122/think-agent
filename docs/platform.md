@@ -162,8 +162,9 @@ The smoke checks do not exercise live inference, memory or Telegram delivery.
 [Changesets](https://changesets.dev) decides the version of `@h82/agent`, which is the version of the product. It follows [Semantic Versioning](https://semver.org).
 
 1. In a pull request that changes the agent, run `pnpm changeset`, choose the bump and describe the change for the owner. Commit the file that it writes to `.changeset`. For a change that needs no release, run `pnpm changeset --empty`. CI fails without either.
-2. After the merge, `version.yml` opens the pull request "Release a new version", or updates it. It raises the version and writes `apps/agent/CHANGELOG.md`.
-3. Merge it to release. `deploy.yml` deploys it, then creates the tag and the release from the changelog.
+2. Merge it. `deploy.yml` runs the checks, creates the tag and the release, then deploys.
+
+`infra/scripts/release.sh` takes the current version from the last tag and applies the changesets that the tag's commit lacks. Released changesets stay in `.changeset` and don't count again. You can delete them in any later pull request. The version in `apps/agent/package.json` stays `0.0.0`, and the releases are the changelog.
 
 | Bump | Use it for |
 |---|---|
@@ -171,4 +172,4 @@ The smoke checks do not exercise live inference, memory or Telegram delivery.
 | `minor` | A new feature |
 | `patch` | A fix or any other change |
 
-Every merge to `main` deploys, also before its release. `/status` and `/healthz` report the commit.
+Every merge to `main` deploys, also one without a release. If the deployment fails, the release stays: run the failed job again, or fix it in the next release. `/status` and `/healthz` report the commit.

@@ -4,7 +4,6 @@
   "version": "0.0.1",
   "description": "",
   "scripts": {
-    "version": "changeset version && vp fmt apps/agent/CHANGELOG.md apps/agent/package.json",
     "build:packages": "pnpm --filter \"./packages/*\" run build",
     "check:packages": "node scripts/check-workspaces.mjs && pnpm run build:packages && pnpm --filter \"./packages/*\" run test",
     "check": "pnpm run check:packages && pnpm --filter @h82/agent exec cf workers types && vp fmt apps packages scripts vite.config.ts tsconfig.base.json --check && vp lint apps packages scripts vite.config.ts"
