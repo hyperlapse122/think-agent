@@ -127,3 +127,27 @@ it("blocks hour-long cache writes even inside prompt blocks", async () => {
 	expect(response.headers.get("x-choice-stage")).toBe("request");
 	expect(outbound).not.toHaveBeenCalled();
 });
+
+it("forwards decoded SSE without the upstream compression or framing", async () => {
+	const event = 'event: message_stop\ndata: {"type":"message_stop"}\n\n';
+	vi.stubGlobal(
+		"fetch",
+		vi.fn()
+			.mockResolvedValueOnce(Response.json({ input_tokens: 120 }))
+			.mockResolvedValueOnce(
+				new Response(event, {
+					headers: {
+						"content-type": "text/event-stream",
+						"content-encoding": "br",
+						"content-length": "32",
+					},
+				}),
+			),
+	);
+
+	const response = await releaseProvider("fixture-only")(request());
+	expect(response.headers.get("content-type")).toBe("text/event-stream");
+	expect(response.headers.has("content-encoding")).toBe(false);
+	expect(response.headers.has("content-length")).toBe(false);
+	expect(await response.text()).toBe(event);
+});
