@@ -19,6 +19,33 @@ async function command(text: string) {
 	const response = await deliver(update(id(), text));
 	return (await response.json<{ text: string }>()).text;
 }
+
+/** Asks for a reset, and resolves with what its button sends. */
+async function resetButton() {
+	const response = await deliver(update(id(), "/reset"));
+	const { reply_markup } = await response.json<{
+		reply_markup?: { inline_keyboard: Array<Array<{ callback_data: string }>> };
+	}>();
+	const [button] = reply_markup?.inline_keyboard.flat() ?? [];
+	if (!button) {
+		throw new Error("The warning has no button");
+	}
+	return button.callback_data;
+}
+
+async function press(data: string) {
+	const response = await deliver({
+		update_id: id(),
+		callback_query: {
+			id: "press",
+			data,
+			from: { id: 42 },
+			message: { message_id: 1, chat: { id: 42, type: "private" } },
+		},
+	});
+	return (await response.json<{ text: string }>()).text;
+}
+
 /** Sends a message and waits for its own answer. An edit of the one before can still arrive. */
 async function talk(text: string, sent: Array<string>) {
 	const number = id();
@@ -194,6 +221,43 @@ it("warns before a reset, then empties only that conversation and its work", asy
 	await runInDurableObject(await main(), async (instance) => {
 		expect(await instance.workspace.fs.stat("/workspace/kept.txt")).toBeDefined();
 	});
+});
+
+it("resets from a button, once, and only from the newest warning", async () => {
+	const sent = fakeTelegram();
+	// Longer in bytes than the 64 that Telegram allows a button to carry.
+	const name = "기록".repeat(20);
+	await command(`/chat ${name}`);
+	await talk("This holds Paprika", sent);
+	await idle(name);
+	const older = await resetButton();
+	const newest = await resetButton();
+	expect(new TextEncoder().encode(newest).length).toBeLessThanOrEqual(64);
+
+	expect(await press(older)).toContain("Send /reset again");
+	await command("/chat main");
+	expect(await press(newest)).toBe(`${name} is empty now.`);
+	await command(`/chat ${name}`);
+	await talk("This holds Cardamom", sent);
+	expect(model.prompts.at(-1)).not.toContain("Paprika");
+
+	expect(await press(newest)).toContain("Send /reset again");
+	await talk("Still there?", sent);
+	expect(model.prompts.at(-1)).toContain("Cardamom");
+});
+
+it("refuses a reset button after ten minutes", async () => {
+	const sent = fakeTelegram();
+	await command("/chat late");
+	await talk("This holds Sumac", sent);
+	await idle("late");
+	const button = await resetButton();
+	const now = Date.now();
+	vi.spyOn(Date, "now").mockReturnValue(now + 10 * 60 * 1000);
+	expect(await press(button)).toContain("Send /reset again");
+	vi.restoreAllMocks();
+	await talk("Still there?", sent);
+	expect(model.prompts.at(-1)).toContain("Sumac");
 });
 
 it("exports a conversation as a file", async () => {
