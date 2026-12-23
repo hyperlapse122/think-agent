@@ -19,6 +19,9 @@ if [[ -f $infra/.env ]]; then
 fi
 
 required=(CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN ANTHROPIC_API_KEY EXA_API_KEY TELEGRAM_BOT_TOKEN TELEGRAM_OWNER_ID)
+if [[ $command == apply && ${GITHUB_ACTIONS-} == true ]]; then
+	required+=(OWNER_CLIENT_SECRET)
+fi
 # Voice messages need ElevenLabs.
 if [[ ${TELEGRAM_OWNER_MEDIA-} == true ]]; then
 	required+=(ELEVENLABS_API_KEY)

@@ -3,6 +3,7 @@ import { CLIENT_PATH, clientSocket } from "./client.ts";
 import { EVENT_PATH, eventWebhook } from "./events.ts";
 import { CLIENT_METADATA_PATH, clientMetadataDocument, MCP_CALLBACK_PATH } from "./mcp-oauth.ts";
 import { mediaUpdate } from "./owner-media.ts";
+import { SMOKE_PATH, smokeCheck } from "./smoke.ts";
 import {
 	sendMessage,
 	hasWebhookSecret,
@@ -29,6 +30,9 @@ export default {
 				const assistant = await getAgentByName(ctx.exports.Assistant, "main");
 				return assistant.enqueueOwnerEvent(event);
 			});
+		}
+		if (request.method === "POST" && pathname === SMOKE_PATH) {
+			return smokeCheck(request, env);
 		}
 		if (request.method === "GET" && pathname === "/healthz") {
 			return Response.json(

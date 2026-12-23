@@ -48,6 +48,9 @@ jobs:
       - name: Workspaces, format, lint and types
         working-directory: .
         run: pnpm run check
+      - name: Test deploy smoke check
+        working-directory: .
+        run: bash infra/test/smoke.sh
       - name: Build
         if: ${{ !cancelled() }}
         run: pnpm exec cf build

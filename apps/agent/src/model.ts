@@ -6,10 +6,13 @@ import { meterCalls } from "./runs.ts";
 import type { Meter } from "./runs.ts";
 
 /** The Anthropic key is stored on the gateway; the placeholder is stripped. */
+export function primaryModel(gateway: ReturnType<typeof createAI>, modelId: string) {
+	return gateway(createAnthropic({ apiKey: "cloudflare" })(modelId));
+}
+
 export function createModel(env: Env, meter: Meter, selection = deploymentModels(env)) {
-	const anthropic = createAnthropic({ apiKey: "cloudflare" });
 	const gateway = createAI({ binding: env.AI, gateway: env.AI_GATEWAY_ID });
-	return routeModel(gateway(anthropic(selection.primary)), {
+	return routeModel(primaryModel(gateway, selection.primary), {
 		fallback: selection.fallback
 			? {
 					model: gateway.languageModel(selection.fallback.id),
