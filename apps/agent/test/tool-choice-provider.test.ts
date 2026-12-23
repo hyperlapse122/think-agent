@@ -12,6 +12,7 @@ const modelRequest = {
 		},
 	],
 	output_config: { effort: "low" },
+	cache_control: { type: "ephemeral" },
 	stream: true,
 	max_tokens: maxOutput,
 };

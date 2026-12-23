@@ -6,7 +6,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { command, deliver, fakeTelegram, resetFakes, spyOnGateway, update } from "./harness.ts";
 import {
 	choiceModel as model,
-	choiceRequest,
+	parseChoiceRequest,
 	maxInput,
 	maxOutput,
 } from "./tool-choice-provider.ts";
@@ -130,8 +130,8 @@ it.each([
 				) {
 					throw new Error("Tool choice transport rejected the request");
 				}
-				const payload = choiceRequest.safeParse(JSON.parse(body));
-				if (!payload.success || !payload.data.tools.some(({ name }) => name === "web_fetch")) {
+				const payload = parseChoiceRequest(body);
+				if (!payload.tools.some(({ name }) => name === "web_fetch")) {
 					throw new Error("Tool choice received an unexpected model configuration");
 				}
 				if (requests === 2 && !body.includes(code)) {

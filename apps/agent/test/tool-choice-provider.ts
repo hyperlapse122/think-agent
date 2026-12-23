@@ -1,11 +1,11 @@
 import { z } from "zod";
 
 export const choiceModel = "claude-sonnet-5-6";
-export const maxInput = 6000;
-export const maxOutput = 1024;
+export const maxInput = 11_600;
+export const maxOutput = 512;
 const maxCalls = 6;
 const provider = "https://api.anthropic.com/v1/messages";
-export const choiceRequest = z.object({
+const choiceRequest = z.object({
 	model: z.literal(choiceModel),
 	messages: z.array(z.unknown()),
 	system: z.unknown().optional(),
@@ -19,7 +19,19 @@ export const choiceRequest = z.object({
 	inference_geo: z.literal("global").optional(),
 	service_tier: z.literal("standard_only").optional(),
 });
+const cacheControl = z.object({
+	type: z.literal("ephemeral"),
+	ttl: z.literal("5m").optional(),
+});
 const tokenCount = z.object({ input_tokens: z.number().int().nonnegative() });
+
+export function parseChoiceRequest(body: string) {
+	return choiceRequest.parse(
+		JSON.parse(body, (key, value: unknown) =>
+			key === "cache_control" ? cacheControl.parse(value) : value,
+		),
+	);
+}
 
 export function releaseProvider(apiKey: string | undefined) {
 	let calls = 0;
@@ -46,7 +58,7 @@ export function releaseProvider(apiKey: string | undefined) {
 			return report(400);
 		}
 		try {
-			const payload = choiceRequest.parse(JSON.parse(body));
+			const payload = parseChoiceRequest(body);
 			const headers = new Headers({
 				"content-type": "application/json",
 				"anthropic-version": wire.headers.get("anthropic-version") ?? "2023-06-01",

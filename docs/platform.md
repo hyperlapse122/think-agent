@@ -148,15 +148,27 @@ up to 90 seconds while the new release propagates.
 2. POST /messengers/telegram/webhook without a secret must return 401 before
    reading a message. This check sends nothing to Telegram.
 
+The job then checks the registered webhook URL with Telegram. It fails if
+updates are pending and Telegram reported a delivery error in the last five
+minutes. An authenticated POST to `/owner/smoke` checks the expected release,
+reads Second Brain when enabled, generates a short response through AI Gateway
+and runs a search. These checks send no Telegram message and do not verify
+end-to-end chat delivery.
+
+Set `OWNER_CLIENT_SECRET` and `TELEGRAM_BOT_TOKEN` in the environment. Set
+`MEMORY_ENABLED=false` for a release with memory disabled.
 Run `infra/scripts/smoke.sh "$WORKER_ORIGIN" "$EXPECTED_SHA"` to repeat the
 checks. The script requires Bash, curl and jq. A failed smoke step can mean
 Terraform already changed production. Check the release ID before retrying.
 If the new Worker is serving and failing, revert the release through a reviewed
 PR and verify the resulting revert commit. Do not destroy Terraform resources,
 replace the Assistant namespace or rotate bot credentials during rollback.
-The smoke checks do not exercise live inference, memory or Telegram delivery.
 
 ### Releases
+
+Before publishing, the live tool-choice check runs two page lookups and two controls with Claude Sonnet 5.6. Each lookup gets two model calls and each control gets one. The check counts the full prompt before each call and rejects estimates over 11,600 input tokens. It caps each response at 512 tokens and permits only five-minute cache writes.
+
+At [Anthropic’s standard rates](https://platform.claude.com/docs/en/about-claude/pricing), six calls cost an estimated $0.20472 at those limits, even if every input token is a cache write ($2.50 per million input tokens and $10 per million output tokens). Recheck the $0.21 budget when prices or limits change. Token counts are estimates, so this is not a billing guarantee.
 
 [Changesets](https://changesets.dev) decides the version of `@h82/agent`, which is the version of the product. It follows [Semantic Versioning](https://semver.org).
 
