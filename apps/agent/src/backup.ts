@@ -199,7 +199,7 @@ export function exportBackup(
 		for (const { name, columns } of tables) {
 			const selection = columns.map(quote).join(", ");
 			for (const row of sql
-				.exec(`SELECT ${selection} FROM ${quote(name)}${rowFilter(name)} ORDER BY ${selection}`)
+				.exec(`SELECT ${selection} FROM ${quote(name)}${rowFilter(name)}`)
 				.raw()) {
 				writeLine([
 					name,

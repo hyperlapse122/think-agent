@@ -26,7 +26,7 @@ A cost shows as unknown until `MODEL_PRICES` lists the model. Budgets count toke
 
 ## Back up and restore
 
-Set `OWNER_BACKUP_SECRET` to a long random string and deploy. Without it, the endpoint returns 404.
+Set `OWNER_BACKUP_SECRET` to a long random string and deploy. For GitHub Actions, add it as a repository secret. Without it, the endpoint returns 404.
 
 ```sh
 curl -fsS "$ORIGIN/owner/backup" -H "Authorization: Bearer $OWNER_BACKUP_SECRET" -o backup.ndjson

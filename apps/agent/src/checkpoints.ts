@@ -32,7 +32,10 @@ export class Checkpoints {
 		}
 		const changes = await this.git.status({ dir: DIR });
 		const removed = changes.filter(({ worktree }) => worktree === "D").map(({ path }) => path);
-		const changed = changes.filter(({ worktree }) => worktree !== "D").map(({ path }) => path);
+		// Git has recorded a deletion in the index already.
+		const changed = changes
+			.filter(({ index, worktree }) => worktree !== "D" && !(index === "D" && worktree === " "))
+			.map(({ path }) => path);
 		if (removed.length > 0) {
 			await this.git.rm({ dir: DIR, paths: removed });
 		}
@@ -78,11 +81,19 @@ export class Checkpoints {
 		const extra = (await this.git.lsFiles({ dir: DIR, ref: before.name })).filter(
 			(path) => !wanted.has(path),
 		);
+		if (extra.length > 0) {
+			for (const path of extra) {
+				await this.workspace.fs.rm(`${DIR}/${path}`);
+			}
+			// This only updates the index, which otherwise blocks a file and a folder of one name.
+			await this.git.rm({ dir: DIR, paths: extra });
+		}
+		// A file can come back where a folder is now.
+		for (const path of target.filter((file) => extra.some((old) => old.startsWith(`${file}/`)))) {
+			await this.workspace.fs.rm(`${DIR}/${path}`, { recursive: true, force: true });
+		}
 		if (target.length > 0) {
 			await this.git.checkout({ dir: DIR, ref: name, paths: target, force: true });
-		}
-		for (const path of extra) {
-			await this.workspace.fs.rm(`${DIR}/${path}`);
 		}
 		return { restored: name, undoThisWith: before.name };
 	}

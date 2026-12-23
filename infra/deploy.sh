@@ -41,6 +41,10 @@ export TF_VAR_telegram_owner_id=$TELEGRAM_OWNER_ID
 . "$infra/scripts/cloudflare-api.sh"
 account=accounts/$CLOUDFLARE_ACCOUNT_ID
 
+if [[ ${STAGING-} == true ]]; then
+	"$infra/scripts/check-staging-bot.sh"
+fi
+
 # Keeps a derived value out of the GitHub Actions log.
 mask() {
 	if [[ -n ${GITHUB_ACTIONS-} ]]; then

@@ -36,10 +36,11 @@ function work(text: string) {
 	const word = /(?:file|reminder|memory)-[\da-f]{8}/u.exec(text)?.[0] ?? "";
 	model.answer = `The word is ${word}`;
 	if (word.startsWith("file")) {
-		model.toolCalls.push({
-			toolName: "write",
-			input: { path: "/workspace/staging.txt", content: word },
-		});
+		const path = "/workspace/staging.txt";
+		model.toolCalls.push(
+			{ toolName: "write", input: { path, content: word } },
+			{ toolName: "read", input: { path } },
+		);
 	} else if (word.startsWith("reminder")) {
 		model.toolCalls.push({
 			toolName: "schedule_reminder",
@@ -50,7 +51,10 @@ function work(text: string) {
 			},
 		});
 	} else {
-		model.toolCalls.push({ toolName: "second_brain__remember", input: { content: word } });
+		model.toolCalls.push(
+			{ toolName: "second_brain__remember", input: { content: word } },
+			{ toolName: "second_brain__recall", input: { query: word } },
+		);
 	}
 }
 
@@ -75,4 +79,16 @@ it("fails when reminders don't arrive", async () => {
 			}
 		}),
 	).rejects.toThrow("Timed out: a reminder");
+});
+
+it("fails when a memory tool fails", async () => {
+	await expect(
+		run((text) => {
+			work(text);
+			if (text.includes("memory-")) {
+				model.toolCalls.shift();
+				model.toolCalls.unshift({ toolName: "second_brain__remember", input: {} });
+			}
+		}),
+	).rejects.toThrow("Timed out: a note saved and recalled");
 });

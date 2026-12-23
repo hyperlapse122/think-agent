@@ -14,15 +14,17 @@ resetFakes();
 
 const url = "https://example.com/prices";
 
-function page(read: () => string) {
+function page(read: () => string, status = 200) {
 	vi.spyOn(env.BROWSER, "quickAction").mockImplementation(async () =>
 		Response.json({
 			success: true,
 			result: read(),
-			meta: { status: 200, headers: { "content-type": "text/html" } },
+			meta: { status, headers: { "content-type": "text/html" } },
 		}),
 	);
 }
+
+const far = (price: number) => `${"Unchanged line.\n".repeat(600)}Price: ${price}`;
 
 /** Runs the check as the scheduler does. */
 async function tick() {
@@ -102,6 +104,32 @@ it("starts one turn for a change and none for an unchanged page", async () => {
 	}
 	await vi.waitFor(() => expect(sent.join()).toContain("could not read"), { timeout: 5000 });
 	expect(sent.filter((body) => body.includes("could not read"))).toHaveLength(1);
+});
+
+it("shows a change far down the page, and reports each outage", async () => {
+	const sent = fakeTelegram();
+	page(() => far(10));
+	const request = { operation: "create", url, instruction: "Tell me", everyMinutes: 60 };
+	await monitorTool(905, request, sent);
+	page(() => far(8));
+	model.answer = "NO_UPDATE";
+	await tick();
+	await vi.waitFor(() => expect(model.prompts.at(-1)).toContain("Price: 8"), { timeout: 8000 });
+	expect(model.prompts.at(-1)).toContain("Price: 10");
+
+	const reports = () => sent.filter((body) => body.includes("could not read")).length;
+	const before = reports();
+	for (const outage of [1, 2]) {
+		page(() => "Down for maintenance", 503);
+		for (let attempt = 0; attempt < 3; attempt++) {
+			await tick();
+		}
+		await vi.waitFor(() => expect(reports()).toBeGreaterThanOrEqual(before + outage), {
+			timeout: 5000,
+		});
+		page(() => far(8));
+		await tick();
+	}
 });
 
 it("watches only a URL that the owner or a search gave", async () => {

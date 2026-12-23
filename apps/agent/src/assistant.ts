@@ -124,6 +124,9 @@ export class Assistant extends Think<Env> {
 		grants: this.grants,
 		read: async (url) => {
 			const page = await fetchPageTool(this.env).execute({ url }, {});
+			if (page.status >= 400) {
+				throw new Error(`The page answered ${page.status}`);
+			}
 			return page.content;
 		},
 		run: (id, prompt) => this.startTurn(id, prompt),
@@ -330,7 +333,12 @@ export class Assistant extends Think<Env> {
 			this.ctx.storage.kv.put(PROMPT_SHAPE_KEY, shape);
 		}
 		await this.deliveries.resume();
-		await this.delegations.resume((run) => this.hasAgentToolRun(Delegate, run));
+		// A child calls back into this object, which answers nobody until onStart() ends.
+		this.ctx.waitUntil(
+			this.delegations
+				.resume((run) => this.hasAgentToolRun(Delegate, run))
+				.catch((error: unknown) => console.error("Delegated tasks did not resume", error)),
+		);
 		await this.askForApprovals();
 	}
 
@@ -490,6 +498,15 @@ export class Assistant extends Think<Env> {
 			});
 			return;
 		}
+		const text = finalText(message);
+		if (status === "completed" && !text && (await this.pendingApprovals()).length === 0) {
+			await this.tell({
+				key: `empty:${requestId}`,
+				kind: "alert",
+				text: `A ${originOf(requestId)} run ended after its last step without an answer. Ask me to go on, or make the task smaller.`,
+			});
+			return;
+		}
 		if (requestId.startsWith("messenger:") || status === "aborted") {
 			return;
 		}
@@ -501,7 +518,6 @@ export class Assistant extends Think<Env> {
 			});
 			return;
 		}
-		const text = finalText(message);
 		if (text && text !== NO_UPDATE) {
 			const quiet = originOf(requestId) === "monitor" && this.env.OWNER_QUIET_HOURS;
 			await this.tell({

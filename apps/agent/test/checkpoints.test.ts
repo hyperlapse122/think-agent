@@ -49,3 +49,26 @@ it("puts back text, binary, deleted and added files, and can undo that too", asy
 		await expect(checkpoints.undo("checkpoint-9")).rejects.toThrow("No checkpoint");
 	});
 });
+
+it("handles a deletion that Git has recorded, and a file that became a folder", async () => {
+	const assistant = await getAgentByName(exports.Assistant, "checkpoints-2");
+	await runInDurableObject(assistant, async ({ workspace: { fs, git }, workspace }) => {
+		const checkpoints = new Checkpoints(workspace);
+		await fs.mkdir("/workspace", { recursive: true });
+		await fs.writeFile("/workspace/plan", "a file");
+		await fs.writeFile("/workspace/old.txt", "old");
+		const { name } = await checkpoints.create("start");
+
+		await git.rm({ dir: "/workspace", paths: ["old.txt"] });
+		await fs.rm("/workspace/plan");
+		await fs.mkdir("/workspace/plan");
+		await fs.writeFile("/workspace/plan/part.md", "in a folder");
+		const { undoThisWith } = await checkpoints.undo(name);
+		expect(await new Response(await fs.readFile("/workspace/plan")).text()).toBe("a file");
+		expect(await new Response(await fs.readFile("/workspace/old.txt")).text()).toBe("old");
+		await checkpoints.undo(undoThisWith);
+		expect(await new Response(await fs.readFile("/workspace/plan/part.md")).text()).toBe(
+			"in a folder",
+		);
+	});
+});

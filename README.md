@@ -28,7 +28,7 @@ Ask in plain words. `/status` shows what the agent did and what it cost, and `/s
 - **Search.** It finds exact words in the whole conversation, also in parts that a summary replaced.
 - **MCP servers and skills.** See [Extensions](docs/extensions.md).
 
-Each message arrives once or, after a failure at the wrong moment, is listed by `/deliveries` for you to resend. The agent never resends on a guess.
+Each reminder, report and finding arrives once or, after a failure at the wrong moment, is listed by `/deliveries` for you to resend. The agent never resends on a guess.
 
 ## Set up
 

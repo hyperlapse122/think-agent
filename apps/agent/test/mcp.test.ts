@@ -95,10 +95,12 @@ it("runs only the tools that the owner allowed, and asks first where told to", a
 	await vi.waitFor(() => expect(sent.join()).toContain("Approval needed"), { timeout: 8000 });
 	expect(service.calls).toHaveLength(1);
 	const id = /approve:([\da-f]{8})/u.exec(sent.join())?.[1];
+	model.answer = "The order is cancelled";
 	await command(`/approvals approve ${id}`);
-	await vi.waitFor(() => expect(service.calls).toContain('cancel_order {"order":"7"}'), {
+	await vi.waitFor(() => expect(sent.join()).toContain("The order is cancelled"), {
 		timeout: 8000,
 	});
+	expect(service.calls).toEqual(['find_order {"order":"7"}', 'cancel_order {"order":"7"}']);
 });
 
 it("turns a changed tool off, survives a server that is down, and reverts a server", async () => {
@@ -125,6 +127,15 @@ it("turns a changed tool off, survives a server that is down, and reverts a serv
 	expect(await call("mcp", request("find_order"), sent)).toContain("has not allowed this tool");
 	await command("/mcp remove shop");
 	expect(await command("/mcp")).toContain("Use /mcp add");
+});
+
+it("opens no socket on the sign-in callback", async () => {
+	const response = await exports.default.fetch("https://agent.test/mcp/callback", {
+		headers: { upgrade: "websocket" },
+	});
+	response.webSocket?.accept();
+	response.webSocket?.close();
+	expect(response.status).toBe(404);
 });
 
 it("answers a sign-in callback that nobody asked for with nothing", async () => {

@@ -43,7 +43,7 @@ locals {
   bindings = [for name, entry in local.config.env : {
     name       = name
     type       = lookup(local.binding_types, entry.type, "inherit")
-    text       = entry.type == "secret" ? lookup(local.secrets, name, null) : entry.type == "text" ? try(entry.value, null) : null
+    text       = entry.type == "secret" ? lookup(local.secrets, name, null) : entry.type == "text" ? try(tostring(entry.value), null) : null
     json       = entry.type == "json" ? jsonencode(entry.value) : null
     service    = entry.type == "worker" ? entry.worker : null
     entrypoint = entry.type == "worker" ? try(entry.exportName, null) : null

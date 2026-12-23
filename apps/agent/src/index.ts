@@ -30,8 +30,9 @@ export default {
 			);
 		}
 		if (request.method === "GET" && pathname === MCP_CALLBACK_PATH) {
-			// The SDK checks the sign-in state that it put in the link.
-			return (await getAgentByName(ctx.exports.Assistant, "main")).fetch(request);
+			// The SDK checks the sign-in state that it put in the link. Without the caller's headers, this
+			// can't open a WebSocket, which would control the agent.
+			return (await getAgentByName(ctx.exports.Assistant, "main")).fetch(new Request(request.url));
 		}
 		if (request.method !== "POST" || pathname !== TELEGRAM_WEBHOOK_PATH) {
 			return new Response(null, { status: 404 });

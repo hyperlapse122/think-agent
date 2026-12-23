@@ -151,6 +151,8 @@ export class McpServers {
 			approval: true,
 			approvalRisk: "high",
 			approvalSummary: "Call a connected service",
+			// Longer than the call itself, whose result would otherwise be lost while it still ran.
+			timeoutMs: CONNECT_MS + CALL_MS + 5000,
 			execute: (call) => this.call(call, ["ask", "auto"]),
 		});
 	}

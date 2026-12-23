@@ -21,6 +21,21 @@ function tablesOf(archive) {
 	return tables;
 }
 
+const isTool = ({ type }) => type.startsWith("tool-");
+
+/** Whether a stored message ends with the word, after each named tool gave a result. */
+function answers(content, word, used) {
+	const parts = content ? JSON.parse(content).parts : [];
+	const worked = parts
+		.filter((part) => isTool(part) && part.state === "output-available")
+		.map(({ type }) => type);
+	const answer = parts
+		.slice(parts.findLastIndex(isTool) + 1)
+		.map(({ text = "" }) => text)
+		.join("");
+	return answer.includes(word) && used.every((name) => worked.some((type) => type.endsWith(name)));
+}
+
 /**
  * Has the live agent answer with a tool, send a reminder and, with memory, use its notes. The
  * update looks like one from Telegram, and the results come from the backup endpoint. The answers
@@ -82,20 +97,16 @@ export async function checkStaging({
 		throw new Error(`Timed out: ${what}`);
 	}
 
-	/** Sends a request, and waits for a run that used a tool and an answer with the word. */
-	async function askFor(what, text, word) {
+	/** Sends a request, and waits for an answer with the word after the named tools worked. */
+	async function askFor(what, text, word, used) {
 		const id = await send(text);
 		await until(
 			what,
 			(tables) =>
-				tables
-					.get("runs")
-					.some(
-						(run) => run.id.endsWith(`:${id}`) && run.status === "completed" && run.tools !== "{}",
-					) &&
+				tables.get("runs").some((run) => run.id.endsWith(`:${id}`) && run.status === "completed") &&
 				tables
 					.get("cf_agents_session_messages")
-					.some(({ role, content }) => role === "assistant" && content?.includes(word)),
+					.some(({ role, content }) => role === "assistant" && answers(content, word, used)),
 		);
 	}
 
@@ -103,11 +114,13 @@ export async function checkStaging({
 		"an answer that used a tool",
 		`Write the word file-${nonce} to /workspace/staging.txt, read it back, and say it.`,
 		`file-${nonce}`,
+		["write", "read"],
 	);
 
 	// A sent row no longer holds its text.
 	const remindedAt = Date.now();
-	await send(`Remind me in one minute with exactly this text: reminder-${nonce}`);
+	const due = new Date(remindedAt + 60_000).toISOString();
+	await send(`Remind me once at ${due} with exactly this text: reminder-${nonce}`);
 	await until("a reminder", (tables) =>
 		tables
 			.get("deliveries")
@@ -122,6 +135,7 @@ export async function checkStaging({
 			"a note saved and recalled",
 			`Remember this note: the staging word is memory-${nonce}. Then recall it, and tell me the word.`,
 			`memory-${nonce}`,
+			["remember", "recall"],
 		);
 	}
 }

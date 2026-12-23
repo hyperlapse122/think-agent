@@ -155,9 +155,9 @@ The smoke checks do not exercise live inference, memory or Telegram delivery.
 
 Staging is a second Worker with its own Durable Objects, AI Gateway, Terraform state and Telegram bot. It is off until you turn it on:
 
-1. In the `staging` GitHub environment, set the secrets `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID`, `OWNER_BACKUP_SECRET`, `ANTHROPIC_API_KEY`, `EXA_API_KEY`, `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. A missing one falls back to the repository secret of the same name, which production uses.
+1. In the `staging` GitHub environment, set the secrets `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID`, `OWNER_BACKUP_SECRET`, `ANTHROPIC_API_KEY`, `EXA_API_KEY`, `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. A missing one falls back to the repository secret of the same name, which production uses. The deployment stops if the bot already has a webhook on another Worker.
 2. Send `/start` to the staging bot from the owner's account. A bot can't write first.
-3. For memory, deploy a second Second Brain and set the repository variable `STAGING_SECOND_BRAIN_WORKER` to its name. Without it, staging runs with memory off.
+3. For memory, deploy a second Second Brain and set the repository variable `STAGING_SECOND_BRAIN_WORKER` to its name. Set `STAGING_SECOND_BRAIN_CONTEXT_WORKSPACE` too if its workspace has another name. Without the Worker, staging runs with memory off.
 4. Set the repository variable `STAGING_ENABLED` to `true`.
 
 From then on, `deploy.yml` deploys each commit to staging first and runs `apps/agent/scripts/staging-check.mjs`: an answer that used a tool, a reminder, and a note saved and recalled. Production waits for it. The check spends model tokens, and its answers arrive in the staging bot's chat.

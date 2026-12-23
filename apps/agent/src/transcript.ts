@@ -67,12 +67,15 @@ export class Transcript {
 		const wanted = query.toLowerCase();
 		// The stored content is JSON. A message in chunks can hide the text from this first check.
 		const escaped = JSON.stringify(wanted).slice(1, -1);
+		// SQLite's lower() knows ASCII only, so such a query reads every message.
+		const cased = /\P{ASCII}/u.test(wanted) && wanted !== wanted.toUpperCase();
 		const results = [];
 		for (const row of this.sql.exec<Row>(
 			`SELECT ${COLUMNS} FROM cf_agents_session_messages
 			WHERE type = 'message' AND role IN ('user', 'assistant')
-				AND (content_chunks > 0 OR instr(lower(content), ?) > 0)
+				AND (? OR content_chunks > 0 OR instr(lower(content), ?) > 0)
 			ORDER BY created_at DESC, seq DESC`,
+			cased ? 1 : 0,
 			escaped,
 		)) {
 			const text = this.text(row);

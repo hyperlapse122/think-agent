@@ -113,3 +113,29 @@ it("stops the children at the budget of the run that started them", async () => 
 	});
 	expect(childPrompts()).toHaveLength(0);
 });
+
+it(
+	"starts the tasks that a restart cut off before their agents existed",
+	{ timeout: 40_000 },
+	async () => {
+		const sent = fakeTelegram();
+		await runInDurableObject(await main(), (_instance, { storage }) => {
+			for (const task of ["Orphan task E", "Orphan task F"]) {
+				storage.sql.exec(
+					`INSERT INTO delegations (run, work, goal, parent, task, urls, created)
+				VALUES (?, 'orphans', 'Compare hosts', 'orphan-parent', ?, '[]', ?)`,
+					`delegate:${crypto.randomUUID()}`,
+					task,
+					Date.now(),
+				);
+			}
+		});
+		await abortAllDurableObjects();
+		model.answer = "orphans combined";
+		const woken = Date.now();
+		await runInDurableObject(await main(), () => {});
+		expect(Date.now() - woken).toBeLessThan(5000);
+		await vi.waitFor(() => expect(sent.join()).toContain("orphans combined"), { timeout: 20_000 });
+		expect(sent.filter((body) => body.includes("orphans combined"))).toHaveLength(1);
+	},
+);
