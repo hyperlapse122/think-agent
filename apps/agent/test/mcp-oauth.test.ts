@@ -145,12 +145,18 @@ it("registers itself where it must, stays signed in, and refreshes an expired to
 
 	issued.accessTokens.clear();
 	issued.refreshRefused = true;
+	const start = sent.length;
+	const alerts = () =>
+		sent.slice(start).filter((body) => body.includes("https://auth-dcr.test/authorize"));
 	const refused = await toolResult("mcp", whoami, sent);
 	expect(refused).toContain("The owner has the link");
 	expect(refused).not.toContain("auth-dcr.test");
-	await vi.waitFor(() => expect(sent.join()).toContain("https://auth-dcr.test/authorize"));
+	await vi.waitFor(() => expect(alerts()).toHaveLength(1));
 	await abortAllDurableObjects();
-	expect(await toolResult("mcp", whoami, sent)).toContain("/mcp reconnect dcr");
+	const recovered = await toolResult("mcp", whoami, sent);
+	expect(recovered).toContain("/mcp reconnect dcr");
+	expect(recovered).not.toContain("auth-dcr.test");
+	expect(alerts()).toHaveLength(1);
 });
 
 it("names its metadata document as the client where the server takes one", async () => {

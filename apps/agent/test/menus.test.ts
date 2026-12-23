@@ -234,6 +234,8 @@ it("keeps the model and effort across tool steps and picks up changes on the nex
 	const turn = ask(456, "use a tool", sent);
 	try {
 		await selected.promise;
+		// An interrupted reply from the previous turn arrives while the model is waiting.
+		sent.push(JSON.stringify({ rich_message: { markdown: "pong" } }));
 		const menu = await input("/model primary");
 		await press(button(menu, chosen));
 	} finally {
