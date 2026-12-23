@@ -99,6 +99,30 @@ export class Transcript {
 		return results;
 	}
 
+	count() {
+		return this.sql
+			.exec<{ total: number }>(
+				"SELECT COUNT(*) AS total FROM cf_agents_session_messages WHERE type = 'message'",
+			)
+			.one().total;
+	}
+
+	/** The whole conversation as Markdown, including what a summary replaced. */
+	markdown(timeZone: string) {
+		const sections = [];
+		for (const row of this.sql.exec<Row>(
+			`SELECT ${COLUMNS} FROM cf_agents_session_messages
+			WHERE type = 'message' AND role IN ('user', 'assistant') ORDER BY seq`,
+		)) {
+			const text = this.text(row);
+			if (text) {
+				const date = new Date(row.created_at).toLocaleString("sv-SE", { timeZone });
+				sections.push(`## ${row.role}, ${date}\n\n${text}\n`);
+			}
+		}
+		return sections.join("\n").toWellFormed();
+	}
+
 	tool() {
 		return tool({
 			description:

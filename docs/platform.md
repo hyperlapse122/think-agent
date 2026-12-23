@@ -2,11 +2,14 @@
 
 One Worker serves one owner. It checks the Telegram secret and the sender, answers the owner's commands itself, and passes other messages to one `Assistant` Durable Object named `main`. Think runs the conversation, and Second Brain is the only long-term memory.
 
+A named conversation is a `Conversation` facet of `main`. It owns its messages. `Assistant` holds the first conversation and everything that all of them share: files, tools, budgets, approvals, schedules and deliveries.
+
 ```mermaid
 graph TD
   Telegram --> Worker[apps/agent Worker]
   Worker --> Assistant[Assistant Durable Object]
   Assistant --> Think[Think: turns, actions, schedules, recovery]
+  Assistant --> Conversation[Conversation: one facet for each named conversation]
   Assistant --> Delegate[Delegate: a research agent in the background]
   Assistant --> Models[packages/models: fallback and metering]
   Worker --> Channels[packages/channels: owner check]
@@ -18,6 +21,7 @@ graph TD
 | Concern | From the SDK | In `apps/agent/src` |
 | --- | --- | --- |
 | Conversation, order and recovery of messages | Think's turn queue, `messengerConcurrency = "concurrent"` | `/stop` and the other commands |
+| Separate conversations | One facet for each, with `dynamicAgents` and `parentAgent()` | `conversations.ts`: names and which one is open. `chat.ts`: how a conversation runs a turn |
 | Messages that answer nothing the owner sent | `Tasks` | `deliveries.ts`: one row for each message, with its result |
 | Schedules | `schedule()` and `getScheduledTasks()` | `reminders.ts`, `monitors.ts` |
 | Work in parallel | `runAgentTool()` with `detached` | `delegate.ts`: fixed tools, combined result |

@@ -5,10 +5,30 @@ Send these commands in the bot's private chat. They call no model.
 | Command | Result |
 | --- | --- |
 | `/status` | Release, waiting and failed deliveries, open approvals, monitors, and recent runs with their tokens, cost, tools and failure |
-| `/stop` | Stops the running answer and the delegated tasks |
+| `/stop` | Stops the running answers and the delegated tasks of all conversations |
+| `/chats`, `/chat`, `/reset`, `/export` | See [Conversations](#conversations) |
 | `/deliveries` | Lists failed and uncertain messages. Add `resend ID` or `dismiss ID` |
 | `/approvals` | Lists open approvals. Add `approve ID` or `reject ID` |
 | `/skills`, `/mcp` | See [Extensions](extensions.md) |
+
+## Conversations
+
+The agent starts in the conversation `main`. Each conversation has its own messages, summary and search. All of them share the files, notes, skills, reminders, monitors and budgets.
+
+| Command | Result |
+| --- | --- |
+| `/chats` | Lists the conversations and when you last used each |
+| `/chat NAME` | Opens a conversation, or starts it. A name is one word |
+| `/reset [NAME]` | Says what a reset deletes. Add `confirm` to delete the messages and drop unfinished work |
+| `/export [NAME]` | Sends the messages as a Markdown file |
+
+`/reset` and `/export` work on the open conversation when you leave out the name. To confirm a reset, always give the name.
+
+A scheduled report, a monitor or a delegated task answers in the conversation that you asked in. When another one is open, the message starts with the name in brackets.
+
+Set `CONVERSATION_RETENTION_DAYS` to delete named conversations that nobody used for so many days. The agent tells you which ones it deleted. It keeps `main`, the open conversation, and one with unfinished work.
+
+A restart can interrupt an answer in a named conversation after its first words arrived. Telegram then shows an apology, and the full answer is only in the conversation. Ask for it again, or use `/export`.
 
 ## When something fails
 
@@ -32,7 +52,7 @@ Set `OWNER_BACKUP_SECRET` to a long random string and deploy. For GitHub Actions
 curl -fsS "$ORIGIN/owner/backup" -H "Authorization: Bearer $OWNER_BACKUP_SECRET" -o backup.ndjson
 ```
 
-The archive holds the conversation with all branches, the workspace with its Git history, skills, reminders, monitors, MCP permissions, deliveries, the run records and the settings' names of models and zones. It holds no deployment secret and no MCP credential. It does hold everything you and the agent wrote, so store it like the conversation itself.
+The archive holds every conversation with all branches, the workspace with its Git history, skills, reminders, monitors, MCP permissions, deliveries, the run records and the settings' names of models and zones. It holds no deployment secret and no MCP credential. It does hold everything you and the agent wrote, so store it like the conversation itself.
 
 It leaves out:
 

@@ -15,7 +15,7 @@ Parity means one working path for each capability on Cloudflare. It does not mea
 | Delegated agents and sustained work | Tested | `delegate` | |
 | Monitoring and event-driven work | Partial | `monitors`, `events` | Mail and calendar ([#46](https://github.com/hyperlapse122/think-agent/issues/46)) |
 | Transcript search | Tested | `transcript` | |
-| Separate conversations | Missing | | [#39](https://github.com/hyperlapse122/think-agent/issues/39) |
+| Separate conversations | Tested | `conversations`, `transcript` | |
 | Memory, skills and learning | Partial | `scoped-memory`, `skills` | Learning rests on instructions to the model, without a live evaluation ([#40](https://github.com/hyperlapse122/think-agent/issues/40)) |
 | MCP servers | Tested | `mcp` | Skill bundles ([#43](https://github.com/hyperlapse122/think-agent/issues/43)) |
 | Voice, images and PDFs | Partial | `owner-media` | Longer audio ([#49](https://github.com/hyperlapse122/think-agent/issues/49)) |

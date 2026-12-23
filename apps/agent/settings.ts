@@ -50,6 +50,7 @@ const schema = z.object({
 				return z.NEVER;
 			}
 		}),
+	CONVERSATION_RETENTION_DAYS: z.coerce.number().int().positive().optional(),
 	OWNER_QUIET_HOURS: z
 		.string()
 		.regex(/^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/, "Not a range such as 22:00-07:00")

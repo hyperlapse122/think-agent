@@ -7,6 +7,7 @@ type State = "pending" | "approved" | "rejected" | "expired";
 type Row = {
 	id: string;
 	execution: string;
+	conversation: string;
 	action: string;
 	state: State;
 	created: number;
@@ -15,7 +16,10 @@ type Row = {
 
 export interface Waiting {
 	executionId: string;
-	descriptor: { action: string; summary: string; input: unknown };
+	action: string;
+	summary: string;
+	/** As JSON, for the owner to read. */
+	input: string;
 }
 
 /**
@@ -25,13 +29,14 @@ export interface Waiting {
 export class Approvals {
 	constructor(
 		private sql: SqlStorage,
-		private send: (message: Outgoing) => Promise<boolean>,
+		private send: (conversation: string, message: Outgoing) => Promise<boolean>,
 	) {}
 
 	setUp() {
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS approvals (
 			id TEXT PRIMARY KEY,
 			execution TEXT NOT NULL UNIQUE,
+			conversation TEXT NOT NULL,
 			action TEXT NOT NULL,
 			state TEXT NOT NULL DEFAULT 'pending',
 			created INTEGER NOT NULL,
@@ -40,16 +45,18 @@ export class Approvals {
 	}
 
 	/** Asks the owner about each paused action, once. */
-	async ask(waiting: Array<Waiting>) {
+	async ask(conversation: string, waiting: Array<Waiting>) {
 		const now = Date.now();
 		this.sql.exec("DELETE FROM approvals WHERE created < ?", now - KEEP_MS);
-		for (const { executionId, descriptor } of waiting) {
+		for (const { executionId, action, summary, input } of waiting) {
 			this.sql.exec(
-				`INSERT INTO approvals (id, execution, action, created, expires) VALUES (?, ?, ?, ?, ?)
+				`INSERT INTO approvals (id, execution, conversation, action, created, expires)
+				VALUES (?, ?, ?, ?, ?, ?)
 				ON CONFLICT (execution) DO NOTHING`,
 				crypto.randomUUID().slice(0, 8),
 				executionId,
-				descriptor.action,
+				conversation,
+				action,
 				now,
 				now + EXPIRES_MS,
 			);
@@ -57,12 +64,12 @@ export class Approvals {
 				.exec<Row>("SELECT * FROM approvals WHERE execution = ?", executionId)
 				.one();
 			if (row.state === "pending") {
-				await this.send({
+				await this.send(conversation, {
 					key: `approval:${row.id}`,
 					kind: "approval",
 					text: [
-						`Approval needed: ${descriptor.summary}`,
-						JSON.stringify(descriptor.input, null, 2),
+						`Approval needed: ${summary}`,
+						input,
 						`Expires in 24 hours. Without buttons, send /approvals approve ${row.id} or /approvals reject ${row.id}.`,
 					].join("\n\n"),
 					buttons: [
@@ -76,8 +83,8 @@ export class Approvals {
 		}
 	}
 
-	/** Records the decision. Only the first one for an open request gives an execution to act on. */
-	decide(id: string, approve: boolean): { text: string; execution?: string } {
+	/** Records the decision. Only the first one for an open request gives a row to act on. */
+	decide(id: string, approve: boolean): { text: string; row?: Row } {
 		const [row] = this.sql.exec<Row>("SELECT * FROM approvals WHERE id = ?", id).toArray();
 		if (!row) {
 			return { text: "Unknown approval." };
@@ -90,19 +97,26 @@ export class Approvals {
 			return { text: "Expired. Ask for it again." };
 		}
 		this.set(id, approve ? "approved" : "rejected");
-		return { text: approve ? "Approved." : "Rejected.", execution: row.execution };
+		return { text: approve ? "Approved." : "Rejected.", row };
+	}
+
+	/** Closes the open requests of a conversation that is being reset. */
+	drop(conversation: string) {
+		this.sql.exec(
+			"UPDATE approvals SET state = 'rejected' WHERE state = 'pending' AND conversation = ?",
+			conversation,
+		);
 	}
 
 	/** Closes the requests that nobody answered, and names their executions. */
 	expire() {
 		return this.sql
-			.exec<{ execution: string }>(
+			.exec<{ execution: string; conversation: string }>(
 				`UPDATE approvals SET state = 'expired' WHERE state = 'pending' AND expires <= ?
-				RETURNING execution`,
+				RETURNING execution, conversation`,
 				Date.now(),
 			)
-			.toArray()
-			.map(({ execution }) => execution);
+			.toArray();
 	}
 
 	pending() {

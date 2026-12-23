@@ -26,6 +26,7 @@ Ask in plain words. `/status` shows what the agent did and what it cost, and `/s
 - **Approval.** Deleting notes, or calling an MCP tool that you didn't trust, waits for your **Approve** or **Reject** for up to 24 hours.
 - **Checkpoints.** The agent can save its files before a risky change, compare them and put them back.
 - **Search.** It finds exact words in the whole conversation, also in parts that a summary replaced.
+- **Conversations.** `/chat trip` opens a separate conversation, which shares the files, notes and tools with the others. [Operations](docs/operations.md#conversations) lists the commands.
 - **MCP servers and skills.** See [Extensions](docs/extensions.md).
 
 Each reminder, report and finding arrives once or, after a failure at the wrong moment, is listed by `/deliveries` for you to resend. The agent never resends on a guess.
@@ -73,6 +74,7 @@ These settings are optional. To deploy, set them in `infra/.env` or as GitHub Ac
 | `SECOND_BRAIN_CONTEXT_WORKSPACE` | Unset |
 | `OWNER_TIME_ZONE` | `UTC` |
 | `OWNER_QUIET_HOURS` | Unset |
+| `CONVERSATION_RETENTION_DAYS` | Unset |
 | `RUN_TOKEN_BUDGET` | `1000000` |
 | `DAILY_TOKEN_BUDGET` | `5000000` |
 | `MODEL_PRICES` | Unset |
@@ -85,6 +87,7 @@ These settings are optional. To deploy, set them in `infra/.env` or as GitHub Ac
 - `SECOND_BRAIN_WORKER` is the name of the Second Brain Worker.
 - `OWNER_TIME_ZONE` is your IANA time zone name, such as `Europe/London`. The agent reads today's date in this zone.
 - `OWNER_QUIET_HOURS` is a range such as `22:00-07:00` in that zone. Findings of monitors wait until it ends.
+- `CONVERSATION_RETENTION_DAYS` deletes a named conversation that nobody used for so many days. Unset keeps all of them.
 - `RUN_TOKEN_BUDGET` and `DAILY_TOKEN_BUDGET` stop a run and all runs of a day. They count fallbacks and delegated agents, and cached input as a tenth. The agent tells you when it stops.
 - `MODEL_PRICES` gives `/status` the cost in US dollars for a million tokens: `{"model-id":{"input":3,"cached":0.3,"output":15}}`.
 - `ASSISTANT_MAX_OUTPUT_TOKENS` limits each model call.

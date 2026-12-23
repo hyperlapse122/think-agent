@@ -152,6 +152,10 @@ export class Runs {
 		return this.sql.exec<Row>("SELECT * FROM runs WHERE id = ?", id).toArray()[0];
 	}
 
+	any() {
+		return this.sql.exec("SELECT 1 FROM runs LIMIT 1").toArray().length > 0;
+	}
+
 	countTool(id: string, name: string) {
 		const run = this.get(id);
 		if (run) {

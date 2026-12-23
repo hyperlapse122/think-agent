@@ -120,8 +120,8 @@ it(
 		await runInDurableObject(await main(), (_instance, { storage }) => {
 			for (const task of ["Orphan task E", "Orphan task F"]) {
 				storage.sql.exec(
-					`INSERT INTO delegations (run, work, goal, parent, task, urls, created)
-				VALUES (?, 'orphans', 'Compare hosts', 'orphan-parent', ?, '[]', ?)`,
+					`INSERT INTO delegations (run, work, conversation, goal, parent, task, urls, created)
+				VALUES (?, 'orphans', 'main', 'Compare hosts', 'orphan-parent', ?, '[]', ?)`,
 					`delegate:${crypto.randomUUID()}`,
 					task,
 					Date.now(),

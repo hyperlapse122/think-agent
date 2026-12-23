@@ -27,9 +27,15 @@ const inputSchema = z.object({
 		.describe("Send literal text, or start a turn with all tools that does what the text asks"),
 });
 
-export type Reminder = Pick<z.infer<typeof inputSchema>, "text" | "mode"> & { dueAt?: string };
+export type Reminder = Pick<z.infer<typeof inputSchema>, "text" | "mode"> & {
+	dueAt?: string;
+	/** Where a report runs. */
+	conversation?: string;
+};
 export type ReminderSchedule = Schedule<Reminder>;
-type Recurring = Pick<Reminder, "text" | "mode"> & { schedule: ThinkWallClockSchedule };
+type Recurring = Pick<Reminder, "text" | "mode" | "conversation"> & {
+	schedule: ThinkWallClockSchedule;
+};
 
 function isReminder(schedule: Schedule<unknown> | undefined): schedule is ReminderSchedule {
 	return schedule?.callback === callback;
@@ -102,6 +108,7 @@ export function reminderTools(
 	scheduler: Scheduler,
 	recurring: RecurringReminders,
 	timeZone: string,
+	conversation: string,
 ) {
 	return {
 		schedule_reminder: tool({
@@ -111,7 +118,7 @@ export function reminderTools(
 				const value = when.trim();
 				const local = value.toLowerCase().replaceAll(/\s*,\s*/gu, ",");
 				if (isLocalSchedule(local)) {
-					const id = recurring.add({ schedule: local, text, mode });
+					const id = recurring.add({ schedule: local, text, mode, conversation });
 					if (!id) {
 						return { error: `At most ${MAX_RECURRING} recurring reminders are allowed.` };
 					}
@@ -131,6 +138,7 @@ export function reminderTools(
 						await scheduler.add(timing, {
 							mode,
 							text,
+							conversation,
 							...(typeof timing === "string" ? null : { dueAt: timing.toISOString() }),
 						}),
 					);

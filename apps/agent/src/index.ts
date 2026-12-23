@@ -7,6 +7,7 @@ import { hasWebhookSecret, ownerMessage, ownerPress, TELEGRAM_WEBHOOK_PATH } fro
 
 export { ThinkMessengerStateAgent } from "@cloudflare/think/messengers";
 export { Assistant } from "./assistant.ts";
+export { Conversation } from "./conversation.ts";
 export { Delegate } from "./delegate.ts";
 
 export default {
@@ -64,9 +65,7 @@ export default {
 					{ headers: { "cache-control": "no-store" } },
 				);
 			}
-			if (route.urls.length) {
-				await assistant.allowUrls(route.urls);
-			}
+			await assistant.accept(route.message, route.urls);
 			const media = env.TELEGRAM_OWNER_MEDIA === "true" && mediaUpdate(update);
 			return media
 				? await assistant.handleOwnerMedia(media, request)

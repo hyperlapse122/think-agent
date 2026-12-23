@@ -12,6 +12,7 @@ const FAILURES_BEFORE_ALERT = 3;
 
 type Row = {
 	id: string;
+	conversation: string;
 	url: string;
 	instruction: string;
 	minutes: number;
@@ -47,7 +48,7 @@ export class Monitors {
 			grants: UrlGrants;
 			read: (url: string) => Promise<string>;
 			/** Starts a turn. A second call with the same ID is a no-op. */
-			run: (id: string, prompt: string) => Promise<void>;
+			run: (conversation: string, id: string, prompt: string) => Promise<void>;
 			alert: (key: string, text: string) => Promise<void>;
 			reschedule: () => Promise<void>;
 		},
@@ -56,6 +57,7 @@ export class Monitors {
 	setUp() {
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS monitors (
 			id TEXT PRIMARY KEY,
+			conversation TEXT NOT NULL,
 			url TEXT NOT NULL,
 			instruction TEXT NOT NULL,
 			minutes INTEGER NOT NULL,
@@ -111,6 +113,7 @@ export class Monitors {
 		const revision = row.revision + 1;
 		if (row.hash !== null && row.hash !== hash) {
 			await this.host.run(
+				row.conversation,
 				`monitor:${id}:${revision}`,
 				[
 					`Monitor ${id} saw a change on ${row.url}. Instruction from the owner: ${row.instruction}`,
@@ -151,7 +154,7 @@ export class Monitors {
 		}));
 	}
 
-	tool() {
+	tool(conversation: string) {
 		return tool({
 			description:
 				"Watch a web page for the owner. A cheap check runs on a schedule, and a change starts a turn that follows the instruction. Create, change or stop a monitor only on the owner's explicit request.",
@@ -182,8 +185,9 @@ export class Monitors {
 					}
 					const id = crypto.randomUUID().slice(0, 8);
 					this.sql.exec(
-						"INSERT INTO monitors (id, url, instruction, minutes) VALUES (?, ?, ?, ?)",
+						"INSERT INTO monitors (id, conversation, url, instruction, minutes) VALUES (?, ?, ?, ?, ?)",
 						id,
+						conversation,
 						request.url,
 						request.instruction,
 						request.everyMinutes,

@@ -27,6 +27,7 @@ function worker(
 			// Deployed Workers reach this class through ctx.exports; the test runner needs a binding.
 			durableObjects: {
 				MESSENGER_STATE: { className: "ThinkMessengerStateAgent", useSQLite: true },
+				CONVERSATION: { className: "Conversation", useSQLite: true },
 				DELEGATE: { className: "Delegate", useSQLite: true },
 			},
 			bindings: {
@@ -65,6 +66,7 @@ export default defineConfig({
 						"test/skills.test.ts",
 						"test/status.test.ts",
 						"test/approvals.test.ts",
+						"test/conversations.test.ts",
 						"test/delegate.test.ts",
 						"test/monitors.test.ts",
 						"test/deliveries.test.ts",

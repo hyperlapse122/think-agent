@@ -1,0 +1,303 @@
+import { Think } from "@cloudflare/think";
+import type { Session, TurnConfig, TurnContext } from "@cloudflare/think";
+import { createCompactFunction } from "agents/sessions";
+import { generateText } from "ai";
+import type { JSONSchema7 } from "ai";
+import type { Waiting } from "./approvals.ts";
+import type { Outgoing } from "./deliveries.ts";
+import { mcpAskAction } from "./mcp.ts";
+import type { McpCall } from "./mcp.ts";
+import { createModel } from "./model.ts";
+import type { Meter, ModelUsage } from "./runs.ts";
+import { memoryAdminAction, memoryContext } from "./second-brain.ts";
+import { Transcript } from "./transcript.ts";
+
+const COMPACT_AFTER_TOKENS = 60_000;
+const MAX_STEPS = 30;
+const PROMPT_SHAPE_KEY = "prompt-shape";
+
+/** The conversation that the Assistant holds itself. It always exists. */
+export const MAIN = "main";
+
+/** The prompt's context blocks whose text comes from the shared tools. */
+export type Blocks = Record<"codemode" | "second_brain" | "skills", string>;
+
+export interface EndedTurn {
+	conversation: string;
+	requestId: string;
+	status: "completed" | "error" | "aborted";
+	error?: string;
+	text: string;
+	waiting: Array<Waiting>;
+}
+
+export interface SharedTools {
+	tools: Array<{ name: string; description?: string; inputSchema: JSONSchema7 }>;
+	blocks: Blocks;
+}
+
+export interface SharedCall {
+	id: string;
+	conversation: string;
+	run: string;
+	name: string;
+	input: unknown;
+}
+
+/** What a conversation needs from the object that owns everything the conversations share. */
+export interface Hub {
+	/** Records the turn. Resolves with the reason if its budget is spent. */
+	beginRun(conversation: string, run?: string): Promise<string | undefined>;
+	admitRun(run: string, estimate: number): Promise<void>;
+	settleRun(run: string, estimate: number, usage?: ModelUsage): Promise<void>;
+	countTool(run: string, name: string): Promise<void>;
+	/** Records the turn's end, asks for its approvals, and delivers what no message waits for. */
+	endTurn(turn: EndedTurn): Promise<void>;
+	/** Asks the owner about each action once. */
+	askForApprovals(conversation: string, waiting: Array<Waiting>): Promise<void>;
+	tell(message: Outgoing): Promise<boolean>;
+	callMcp(call: McpCall): Promise<string>;
+}
+
+/** A block whose changes are appended to the conversation, so the cached prefix stays. */
+function remindBlock(label: string, content: () => string) {
+	return { label, whenChanged: "remind" as const, provider: { get: async () => content() } };
+}
+
+function today(timeZone: string) {
+	const now = new Date();
+	const date = now.toLocaleDateString("en-CA", { timeZone });
+	const weekday = now.toLocaleDateString("en-US", { timeZone, weekday: "long" });
+	return `Today is ${weekday}, ${date}, in the user's time zone (${timeZone}).`;
+}
+
+type ChatResponse = Parameters<Think<Env>["onChatResponse"]>[0];
+
+/** What a turn says at its end, without what it said between tool calls. */
+export function finalText({ parts }: ChatResponse["message"]) {
+	const texts = (from: number) =>
+		parts
+			.slice(from)
+			.flatMap((part) => (part.type === "text" ? [part.text] : []))
+			.join("\n\n")
+			.trim();
+	const lastTool = parts.findLastIndex(
+		({ type }) => type.startsWith("tool-") || type === "dynamic-tool",
+	);
+	return texts(lastTool + 1) || texts(0);
+}
+
+/** How a conversation with the owner runs its turns. It keeps nothing but its own messages. */
+export abstract class Chat extends Think<Env> {
+	abstract readonly conversation: string;
+	protected abstract hub(): Hub | Promise<Hub>;
+	/** The text of a block, as of the last time the tools were built. */
+	protected abstract block(label: keyof Blocks): string;
+
+	// The `mcp` tool applies the owner's permissions, and keeps the cached tool list stable.
+	override includeMcpTools = false;
+	// Shortening old tool results rewrites the cached prefix. Compaction bounds the history instead.
+	override truncationStep = Number.POSITIVE_INFINITY;
+	// A repeated call must not run an outside action again after its result was lost.
+	override actionLedgerPendingRetryLeaseMs = false as const;
+
+	protected readonly transcript = new Transcript(this.ctx.storage.sql);
+
+	/** Charges each model call to the turn it runs for. */
+	private readonly meter: Meter = {
+		admit: async (estimate) => {
+			const run = this.currentRun();
+			await (await this.hub()).admitRun(run, estimate);
+		},
+		settle: async (estimate, usage) => {
+			const run = this.currentRun();
+			await (await this.hub()).settleRun(run, estimate, usage);
+		},
+	};
+
+	/** The running turn. Empty for work outside a turn, such as a compaction. */
+	protected currentRun() {
+		return this.activeTurn?.requestId ?? "";
+	}
+
+	override async onStart() {
+		await super.onStart();
+		// Think keeps the system prompt it recorded with the conversation, so rebuild it once when
+		// its blocks change.
+		const shape = this.env.SECOND_BRAIN ? "second-brain+skills" : "no-memory+skills";
+		if (this.ctx.storage.kv.get(PROMPT_SHAPE_KEY) !== shape) {
+			await this.context.refreshSystemPrompt();
+			this.ctx.storage.kv.put(PROMPT_SHAPE_KEY, shape);
+		}
+		// The Assistant and a named conversation call each other, and neither answers in onStart().
+		this.ctx.waitUntil(
+			this.askAgain().catch((error: unknown) => console.error("Approvals did not resume", error)),
+		);
+	}
+
+	/** Asks for what still waits. A restart can come between a turn's pause and its request. */
+	private async askAgain() {
+		await (await this.hub()).askForApprovals(this.conversation, await this.waiting());
+	}
+
+	override getModel() {
+		return createModel(this.env, this.meter);
+	}
+
+	override getSystemPrompt() {
+		return [
+			"You are the user's personal assistant. Answer briefly, in the language the user writes in.",
+			"Keep documents, lists, and drafts the user wants to keep in files under /workspace.",
+			"After a task of several steps that will come up again, propose a skill for it, or a change to the one you used.",
+			...(this.env.SECOND_BRAIN
+				? [
+						"When the user corrects you or changes a preference, recall the note it contradicts, remember the new version, and mark the old note deprecated.",
+					]
+				: []),
+		].join(" ");
+	}
+
+	override configureContext() {
+		// No block calls catalog(): Think reads them all at startup, where a failure would stop the object.
+		const memory = this.env.SECOND_BRAIN
+			? [
+					remindBlock("codemode", () => this.block("codemode")),
+					remindBlock("second_brain", () => this.block("second_brain")),
+				]
+			: [];
+		return [
+			...memory,
+			remindBlock("skills", () => this.block("skills")),
+			remindBlock("date", () => today(this.env.OWNER_TIME_ZONE)),
+		];
+	}
+
+	override configureSession(session: Session) {
+		return session
+			.onCompaction(
+				createCompactFunction({
+					summarize: async (prompt) =>
+						(
+							await generateText({
+								model: this.getModel(),
+								prompt,
+								maxOutputTokens: 16_000,
+								maxRetries: this.env.ASSISTANT_FALLBACK_MODEL ? 0 : undefined,
+							})
+						).text,
+				}),
+			)
+			.compactAfter(COMPACT_AFTER_TOKENS);
+	}
+
+	override getActions(): ReturnType<Think<Env>["getActions"]> {
+		const brain = this.env.SECOND_BRAIN;
+		return {
+			mcp_ask: mcpAskAction(async (call) => (await this.hub()).callMcp(call)),
+			...(brain && { memory_admin: memoryAdminAction(brain) }),
+		};
+	}
+
+	override async beforeTurn({
+		tools,
+		system,
+		messages,
+		continuation,
+		abortSignal,
+		requestId,
+	}: TurnContext): Promise<TurnConfig> {
+		const hub = await this.hub();
+		const refusal = await hub.beginRun(this.conversation, requestId);
+		if (refusal) {
+			throw new Error(refusal);
+		}
+		// The agent must not answer as if it had no memory. Think tells the user nothing about a failed
+		// turn, so this does.
+		if (this.env.SECOND_BRAIN && !("codemode" in tools)) {
+			await hub.tell({
+				key: `memory:${requestId ?? crypto.randomUUID()}`,
+				kind: "alert",
+				text: "Sorry, I can't reach my memory right now. Please try again.",
+			});
+			throw new Error("Second Brain is unavailable");
+		}
+		const workspace = this.env.SECOND_BRAIN_CONTEXT_WORKSPACE;
+		const last = messages.at(-1);
+		const context =
+			this.env.SECOND_BRAIN && workspace && !continuation && last?.role === "user"
+				? await memoryContext(this.env.SECOND_BRAIN, workspace, last.content, abortSignal)
+				: "";
+		return {
+			...(context ? { instructions: `${system}\n\n${context}` } : null),
+			maxOutputTokens: 16_000,
+			maxSteps: MAX_STEPS,
+			maxRetries: this.env.ASSISTANT_FALLBACK_MODEL ? 0 : undefined,
+			providerOptions: {
+				anthropic: { effort: this.env.ASSISTANT_EFFORT, cacheControl: { type: "ephemeral" } },
+			},
+		};
+	}
+
+	override async afterToolCall({
+		requestId,
+		toolName,
+	}: Parameters<Think<Env>["afterToolCall"]>[0]) {
+		if (requestId) {
+			await (await this.hub()).countTool(requestId, toolName);
+		}
+	}
+
+	override async onChatResponse({ message, requestId, status, error }: ChatResponse) {
+		await (
+			await this.hub()
+		).endTurn({
+			conversation: this.conversation,
+			requestId,
+			status,
+			error,
+			text: finalText(message),
+			waiting: await this.waiting(),
+		});
+	}
+
+	/** The actions that wait for the owner. */
+	private async waiting(): Promise<Array<Waiting>> {
+		return (await this.pendingApprovals()).map(({ executionId, descriptor }) => ({
+			executionId,
+			action: descriptor.action,
+			summary: descriptor.summary,
+			input: JSON.stringify(descriptor.input, null, 2),
+		}));
+	}
+
+	/** Starts a turn with all tools. A second call with the same ID is a no-op. */
+	async startTurn(id: string, text: string) {
+		await this.submitMessages(
+			[
+				{
+					id: `${id}:input`,
+					role: "user",
+					parts: [
+						{
+							type: "text",
+							text: `${text}\n\n(Started in the background. Your final reply goes to the owner's Telegram as plain text, so write it to stand alone.)`,
+						},
+					],
+				},
+			],
+			{ submissionId: id },
+		);
+	}
+
+	/** How many messages there are, and how many turns are queued or running. */
+	async size() {
+		return {
+			messages: this.transcript.count(),
+			turns: (await this.harness.session().pending()).length,
+		};
+	}
+
+	exportText() {
+		return this.transcript.markdown(this.env.OWNER_TIME_ZONE);
+	}
+}

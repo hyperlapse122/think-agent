@@ -6,10 +6,11 @@ export const TELEGRAM_WEBHOOK_PATH = "/messengers/telegram/webhook";
 const updateSchema = z.looseObject({
 	message: z
 		.looseObject({
+			message_id: z.number(),
 			text: z.string().optional(),
 			caption: z.string().optional(),
 			from: z.looseObject({ id: z.number() }).optional(),
-			chat: z.looseObject({ type: z.string() }),
+			chat: z.looseObject({ id: z.number(), type: z.string() }),
 		})
 		.optional(),
 });
@@ -48,7 +49,8 @@ export function ownerPress(update: unknown, ownerId: string) {
 		: undefined;
 }
 
-const COMMAND = /^\/(?:stop|status|skills|mcp|deliveries|approvals)(?:\s|$)/u;
+const COMMAND =
+	/^\/(?:stop|status|chats|chat|reset|export|skills|mcp|deliveries|approvals)(?:\s|$)/u;
 
 export function ownerMessage(update: unknown, ownerId: string) {
 	const { message } = updateSchema.parse(update);
@@ -68,7 +70,12 @@ export function ownerMessage(update: unknown, ownerId: string) {
 		return;
 	}
 	const text = message.text?.trim();
-	return { ...route, command: text && COMMAND.test(text) ? text : undefined };
+	return {
+		...route,
+		// As Think's Telegram adapter names it.
+		message: `${message.chat.id}:${message.message_id}`,
+		command: text && COMMAND.test(text) ? text : undefined,
+	};
 }
 
 export type Buttons = Array<Array<{ text: string; callback_data: string }>>;
@@ -114,4 +121,20 @@ export async function sendMessage(
 		// The request may have reached Telegram.
 	}
 	return "uncertain";
+}
+
+/** Sends the owner a text file. */
+export async function sendDocument(env: Env, filename: string, text: string) {
+	const body = new FormData();
+	body.set("chat_id", env.TELEGRAM_OWNER_ID);
+	body.set("document", new Blob([text], { type: "text/markdown" }), filename);
+	try {
+		const response = await fetch(
+			`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendDocument`,
+			{ method: "POST", body, signal: AbortSignal.timeout(30_000) },
+		);
+		return response.ok;
+	} catch {
+		return false;
+	}
 }

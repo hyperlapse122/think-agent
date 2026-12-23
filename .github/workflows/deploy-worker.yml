@@ -41,6 +41,7 @@ jobs:
       MODEL_PRICES: ${{ vars.MODEL_PRICES }}
       OWNER_TIME_ZONE: ${{ vars.OWNER_TIME_ZONE }}
       OWNER_QUIET_HOURS: ${{ vars.OWNER_QUIET_HOURS }}
+      CONVERSATION_RETENTION_DAYS: ${{ vars.CONVERSATION_RETENTION_DAYS }}
       TELEGRAM_OWNER_MEDIA: ${{ vars.TELEGRAM_OWNER_MEDIA }}
       # Staging has memory only with a Second Brain of its own.
       MEMORY_ENABLED: ${{ inputs.staging && (vars.STAGING_SECOND_BRAIN_WORKER && 'true' || 'false') || vars.MEMORY_ENABLED }}

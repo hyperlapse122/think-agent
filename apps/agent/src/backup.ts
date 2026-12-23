@@ -37,6 +37,7 @@ const TABLES = [
 	"approvals",
 	"delegations",
 	"monitors",
+	"conversations",
 ] as const;
 type Table = (typeof TABLES)[number];
 const KV_KEYS = new Set([
@@ -66,8 +67,11 @@ const headerSchema = z.strictObject({
 		}),
 	),
 	keys: count,
+	/** The named conversations, whose archives follow this one in this order. */
+	conversations: z.array(z.string()),
 });
 type Header = z.infer<typeof headerSchema>;
+type Lines = () => Generator<string>;
 const rowSchema = z.tuple([z.enum(TABLES), z.array(cell)]);
 const keySchema = z.tuple([z.literal("kv"), z.string().refine(includedKey), z.json()]);
 const trailerSchema = z.strictObject({ sha256: z.string().regex(/^[a-f0-9]{64}$/) });
@@ -159,65 +163,83 @@ function columnsOf(sql: SqlStorage, table: Table) {
 
 const quote = (name: string) => `"${name}"`;
 
+function writeArchive(
+	{ sql, kv }: DurableObjectStorage,
+	parts: PartWriter,
+	config: Record<string, string>,
+	conversations: Array<string>,
+) {
+	const hash = createHash("sha256");
+	const encoder = new TextEncoder();
+	const writeLine = (value: unknown) => {
+		const bytes = encoder.encode(`${JSON.stringify(value)}\n`);
+		hash.update(bytes);
+		parts.write(bytes);
+	};
+	const tables = TABLES.flatMap((name) => {
+		const columns = columnsOf(sql, name);
+		return columns.length === 0
+			? []
+			: [
+					{
+						name,
+						columns,
+						rows: sql
+							.exec<{ total: number }>(
+								`SELECT COUNT(*) AS total FROM ${quote(name)}${rowFilter(name)}`,
+							)
+							.one().total,
+					},
+				];
+	});
+	const keys = Array.from(kv.list()).filter(([key]) => includedKey(key));
+	writeLine({ version: 1, config, tables, keys: keys.length, conversations });
+	for (const { name, columns } of tables) {
+		const selection = columns.map(quote).join(", ");
+		for (const row of sql.exec(`SELECT ${selection} FROM ${quote(name)}${rowFilter(name)}`).raw()) {
+			writeLine([
+				name,
+				row.map((value) =>
+					value !== null && typeof value === "object"
+						? { blob: Buffer.from(value).toString("base64") }
+						: value,
+				),
+			]);
+		}
+	}
+	for (const [key, value] of keys) {
+		writeLine(["kv", key, value]);
+	}
+	parts.write(encoder.encode(`${JSON.stringify({ sha256: hash.digest("hex") })}\n`));
+}
+
 /**
  * Writes one consistent archive: a header with counts, one line for each row and key, and a
- * SHA-256 of every line before the last. Resolves with a stream that deletes it at its end.
+ * SHA-256 of every line before the last. The archives of the named conversations follow it as they
+ * are. Resolves with a stream that deletes the stored copy at its end.
  */
-export function exportBackup(
+export async function exportBackup(
 	storage: DurableObjectStorage,
 	config: Record<string, string>,
-): ReadableStream<Uint8Array> {
-	const { sql, kv } = storage;
-	const snapshot = storage.transactionSync(() => {
-		const id = setUp(sql);
-		const parts = new PartWriter(sql, id);
-		const hash = createHash("sha256");
-		const encoder = new TextEncoder();
-		const writeLine = (value: unknown) => {
-			const bytes = encoder.encode(`${JSON.stringify(value)}\n`);
-			hash.update(bytes);
-			parts.write(bytes);
-		};
-		const tables = TABLES.flatMap((name) => {
-			const columns = columnsOf(sql, name);
-			return columns.length === 0
-				? []
-				: [
-						{
-							name,
-							columns,
-							rows: sql
-								.exec<{ total: number }>(
-									`SELECT COUNT(*) AS total FROM ${quote(name)}${rowFilter(name)}`,
-								)
-								.one().total,
-						},
-					];
-		});
-		const keys = Array.from(kv.list()).filter(([key]) => includedKey(key));
-		writeLine({ version: 1, config, tables, keys: keys.length });
-		for (const { name, columns } of tables) {
-			const selection = columns.map(quote).join(", ");
-			for (const row of sql
-				.exec(`SELECT ${selection} FROM ${quote(name)}${rowFilter(name)}`)
-				.raw()) {
-				writeLine([
-					name,
-					row.map((value) =>
-						value !== null && typeof value === "object"
-							? { blob: Buffer.from(value).toString("base64") }
-							: value,
-					),
-				]);
-			}
+	conversations: Array<{ name: string; archive: ReadableStream<Uint8Array> }>,
+): Promise<ReadableStream<Uint8Array>> {
+	const { sql } = storage;
+	const snapshot = setUp(sql);
+	const parts = new PartWriter(sql, snapshot);
+	storage.transactionSync(() =>
+		writeArchive(
+			storage,
+			parts,
+			config,
+			conversations.map(({ name }) => name),
+		),
+	);
+	for (const { archive } of conversations) {
+		for await (const chunk of archive) {
+			parts.write(chunk);
 		}
-		for (const [key, value] of keys) {
-			writeLine(["kv", key, value]);
-		}
-		parts.write(encoder.encode(`${JSON.stringify({ sha256: hash.digest("hex") })}\n`));
-		parts.flush();
-		return id;
-	});
+	}
+	parts.flush();
 	let index = 0;
 	return new ReadableStream({
 		type: "bytes",
@@ -233,15 +255,11 @@ export function exportBackup(
 	});
 }
 
-/**
- * Checks the whole archive, then replaces the object's state with it in one transaction. Resolves
- * with the reason if the archive can't be used.
- */
-export async function restoreBackup(
-	storage: DurableObjectStorage,
+async function withParts(
+	sql: SqlStorage,
 	body: ReadableStream<Uint8Array>,
-): Promise<string | null> {
-	const { sql } = storage;
+	read: (snapshot: number) => Promise<string | null>,
+) {
 	const snapshot = setUp(sql);
 	try {
 		const parts = new PartWriter(sql, snapshot);
@@ -254,32 +272,134 @@ export async function restoreBackup(
 			parts.write(chunk);
 		}
 		parts.flush();
-		const header = readHeader(sql, snapshot);
-		if (typeof header === "string") {
-			return header;
-		}
-		storage.transactionSync(() => load(storage, snapshot, header));
-		return null;
+		return await read(snapshot);
 	} finally {
 		sql.exec("DELETE FROM backup_parts WHERE snapshot = ?", snapshot);
 	}
 }
 
-/** Checks the whole archive. Resolves with its header, or with what is wrong. */
-function readHeader(sql: SqlStorage, snapshot: number): Header | string {
+/**
+ * Checks every archive in the body, then replaces the object's state with the first one in a single
+ * transaction. The others go to `restoreConversation` before that, so a failure leaves this object
+ * empty, and the restore can start again. Resolves with the reason if the body can't be used.
+ */
+export async function restoreBackup(
+	storage: DurableObjectStorage,
+	body: ReadableStream<Uint8Array>,
+	restoreConversation: (
+		name: string,
+		archive: ReadableStream<Uint8Array>,
+	) => Promise<string | null>,
+): Promise<string | null> {
+	const { sql } = storage;
+	return withParts(sql, body, async (snapshot) => {
+		const header = readHeader(sql, linesOf(sql, snapshot, 0));
+		if (typeof header === "string") {
+			return header;
+		}
+		const { conversations } = header;
+		for (const index of conversations.keys()) {
+			const other = readHeader(sql, linesOf(sql, snapshot, index + 1));
+			if (typeof other === "string") {
+				return other;
+			}
+		}
+		if (linesOf(sql, snapshot, conversations.length + 1)().next().value !== undefined) {
+			return "The archive holds more than it lists";
+		}
+		for (const [index, name] of conversations.entries()) {
+			const problem = await restoreConversation(
+				name,
+				streamLines(linesOf(sql, snapshot, index + 1)),
+			);
+			if (problem !== null) {
+				return `${name}: ${problem}`;
+			}
+		}
+		storage.transactionSync(() => {
+			load(storage, linesOf(sql, snapshot, 0), header);
+			// Nobody knows what the lost object sent after the backup.
+			sql.exec("UPDATE deliveries SET state = 'uncertain' WHERE state IN ('pending', 'sending')");
+			// The children's own storage is not in the archive.
+			sql.exec("UPDATE delegations SET state = 'cancelled' WHERE state = 'running'");
+			// Think's record of the paused action is not in the archive either.
+			sql.exec("UPDATE approvals SET state = 'expired' WHERE state = 'pending'");
+			storage.kv.put(DELIVERIES_DISABLED_KEY, true);
+		});
+		return null;
+	});
+}
+
+/** Replaces the messages of a named conversation with those of its archive. */
+export function restoreArchive(storage: DurableObjectStorage, body: ReadableStream<Uint8Array>) {
+	const { sql } = storage;
+	return withParts(sql, body, async (snapshot) => {
+		const lines = linesOf(sql, snapshot, 0);
+		const header = readHeader(sql, lines);
+		if (typeof header === "string") {
+			return header;
+		}
+		storage.transactionSync(() => load(storage, lines, header));
+		return null;
+	});
+}
+
+/** The lines of one archive in the stored body. A checksum line ends each archive. */
+function linesOf(sql: SqlStorage, snapshot: number, archive: number): Lines {
+	return function* () {
+		let index = 0;
+		for (const line of readLines(sql, snapshot)) {
+			if (index === archive) {
+				yield line;
+			}
+			if (line.startsWith('{"sha256":')) {
+				index++;
+			}
+			if (index > archive) {
+				return;
+			}
+		}
+	};
+}
+
+function streamLines(lines: Lines): ReadableStream<Uint8Array> {
+	const source = lines();
+	const encoder = new TextEncoder();
+	return new ReadableStream({
+		type: "bytes",
+		pull(controller) {
+			let text = "";
+			while (text.length < PART_BYTES / 4) {
+				const next = source.next();
+				if (next.done) {
+					break;
+				}
+				text += `${next.value}\n`;
+			}
+			if (text) {
+				controller.enqueue(encoder.encode(text));
+			} else {
+				controller.close();
+			}
+		},
+	});
+}
+
+/** Checks a whole archive. Resolves with its header, or with what is wrong. */
+function readHeader(sql: SqlStorage, lines: Lines): Header | string {
 	try {
-		return check(sql, snapshot);
+		return check(sql, lines);
 	} catch {
 		return "The archive is damaged or has an unknown format";
 	}
 }
 
-function check(sql: SqlStorage, snapshot: number): Header | string {
+function check(sql: SqlStorage, lines: Lines): Header | string {
 	const hash = createHash("sha256");
 	const counts = new Map<string, number>();
 	let header: Header | undefined;
 	let last: string | undefined;
-	for (const line of readLines(sql, snapshot)) {
+	for (const line of lines()) {
 		if (last !== undefined) {
 			hash.update(`${last}\n`);
 			if (header) {
@@ -314,7 +434,7 @@ function check(sql: SqlStorage, snapshot: number): Header | string {
 	return header;
 }
 
-function load({ sql, kv }: DurableObjectStorage, snapshot: number, header: Header) {
+function load({ sql, kv }: DurableObjectStorage, lines: Lines, header: Header) {
 	const inserts = new Map<string, string>();
 	for (const { name, columns } of header.tables) {
 		sql.exec(`DELETE FROM ${quote(name)}${rowFilter(name)}`);
@@ -323,7 +443,7 @@ function load({ sql, kv }: DurableObjectStorage, snapshot: number, header: Heade
 			`INSERT INTO ${quote(name)} (${columns.map(quote).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`,
 		);
 	}
-	for (const line of readLines(sql, snapshot)) {
+	for (const line of lines()) {
 		if (line.startsWith('["kv",')) {
 			const [, key, value] = keySchema.parse(JSON.parse(line));
 			kv.put(key, value);
@@ -337,13 +457,6 @@ function load({ sql, kv }: DurableObjectStorage, snapshot: number, header: Heade
 			);
 		}
 	}
-	// Nobody knows what the lost object sent after the backup.
-	sql.exec("UPDATE deliveries SET state = 'uncertain' WHERE state IN ('pending', 'sending')");
-	// The children's own storage is not in the archive.
-	sql.exec("UPDATE delegations SET state = 'cancelled' WHERE state = 'running'");
-	// Think's record of the paused action is not in the archive either.
-	sql.exec("UPDATE approvals SET state = 'expired' WHERE state = 'pending'");
-	kv.put(DELIVERIES_DISABLED_KEY, true);
 }
 
 /** Serves the owner's backup endpoint. Without the right secret it doesn't exist. */

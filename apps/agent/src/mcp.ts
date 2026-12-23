@@ -47,7 +47,22 @@ const callSchema = z.object({
 		.record(z.string(), z.json())
 		.refine((input) => JSON.stringify(input).length <= MAX_INPUT_CHARS, "Input too long"),
 });
-type Call = z.infer<typeof callSchema>;
+export type McpCall = z.infer<typeof callSchema>;
+
+export function mcpAskAction(run: (call: McpCall) => Promise<string>) {
+	return action({
+		description:
+			"Run an MCP tool whose mode is ask. The turn pauses until the owner decides in Telegram.",
+		inputSchema: callSchema,
+		kind: "durable-pause",
+		approval: true,
+		approvalRisk: "high",
+		approvalSummary: "Call a connected service",
+		// Longer than the call itself, whose result would otherwise be lost while it still ran.
+		timeoutMs: CONNECT_MS + CALL_MS + 5000,
+		execute: run,
+	});
+}
 
 /** The owner's permissions on the tools of MCP servers. The Agents SDK holds the connections. */
 export class McpServers {
@@ -92,7 +107,7 @@ export class McpServers {
 		);
 	}
 
-	private async call({ server, tool: name, input }: Call, allowed: Array<Mode>) {
+	private async call({ server, tool: name, input }: McpCall, allowed: Array<Mode>) {
 		const found = (await this.usable()).find(
 			({ offered }) => offered.serverId === server && offered.name === name,
 		);
@@ -142,19 +157,9 @@ export class McpServers {
 		});
 	}
 
-	askAction() {
-		return action({
-			description:
-				"Run an MCP tool whose mode is ask. The turn pauses until the owner decides in Telegram.",
-			inputSchema: callSchema,
-			kind: "durable-pause",
-			approval: true,
-			approvalRisk: "high",
-			approvalSummary: "Call a connected service",
-			// Longer than the call itself, whose result would otherwise be lost while it still ran.
-			timeoutMs: CONNECT_MS + CALL_MS + 5000,
-			execute: (call) => this.call(call, ["ask", "auto"]),
-		});
+	/** Runs a call that the owner approved. */
+	callApproved(call: McpCall) {
+		return this.call(call, ["ask", "auto"]);
 	}
 
 	async ownerCommand(command: string, origin: string): Promise<string> {

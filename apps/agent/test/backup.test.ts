@@ -119,7 +119,7 @@ it("restores into an empty main agent, which then answers from the old conversat
 			{ id: "old", role: "user", parts: [{ type: "text", text: "The cat is called Pixel" }] },
 		]);
 		storage.kv.put("deliveries-disabled", true);
-		return new Response(instance.backupExport()).text();
+		return new Response(await instance.backupExport()).text();
 	});
 	await runInDurableObject(await getAgentByName(exports.Assistant, "main"), (_instance, state) =>
 		state.storage.deleteAll(),
