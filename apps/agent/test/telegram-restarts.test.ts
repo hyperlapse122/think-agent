@@ -22,6 +22,15 @@ it(
 	{ timeout: 60_000 },
 	async () => {
 		const sent = fakeTelegram();
+		const telegram = fetch;
+		let requests = 0;
+		vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+			const request = new Request(input, init);
+			if (request.url.endsWith("/sendRichMessage") && ++requests === 1) {
+				return Response.json({ ok: false, error_code: 429 }, { status: 429 });
+			}
+			return telegram(request);
+		});
 		const resume = Promise.withResolvers<void>();
 		let recovered = false;
 		const register = Tasks.prototype.register;
@@ -40,10 +49,10 @@ it(
 				name,
 				async (input, step) => {
 					const result = await handler(input, step);
-					if (!first) {
+					if (!first && sent.length > 0) {
 						first = step.id;
 						await resume.promise;
-					} else if (first === step.id && step.attempt > 2) {
+					} else if (first === step.id && step.attempt > 3) {
 						recovered = true;
 					}
 					return result;
@@ -54,13 +63,16 @@ it(
 		try {
 			await deliver(update(491, "first"));
 			await vi.waitFor(() => expect(first).toBeDefined(), { timeout: 15_000 });
-			expect(sent.filter((body) => body.includes("pong"))).toHaveLength(1);
+			expect(requests).toBe(2);
+			expect(sent).toHaveLength(1);
 			await abortAllDurableObjects();
 			await wake();
 			await vi.waitFor(() => expect(recovered).toBe(true), { timeout: 30_000 });
-			expect(sent.filter((body) => body.includes("pong"))).toHaveLength(1);
+			expect(requests).toBe(2);
+			expect(sent).toHaveLength(1);
 			await ask(492, "second", sent);
-			expect(sent.filter((body) => body.includes("pong"))).toHaveLength(2);
+			expect(sent).toHaveLength(2);
+			expect(sent.every((body) => body.includes("pong"))).toBe(true);
 		} finally {
 			spy.mockRestore();
 			resume.resolve();
