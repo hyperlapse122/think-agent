@@ -6,7 +6,7 @@ locals {
 
   # A config key that isn't listed here would be ignored, so it fails the plan.
   unsupported_keys = concat(
-    [for key in keys(local.config) : key if !contains(["name", "compatibilityDate", "compatibilityFlags", "observability", "workersDev", "previewUrls", "env", "exports", "manifest"], key)],
+    [for key in keys(local.config) : key if !contains(["name", "compatibilityDate", "compatibilityFlags", "observability", "workersDev", "previewUrls", "domains", "env", "exports", "manifest"], key)],
     [for key in keys(try(local.config.observability, {})) : "observability.${key}" if !contains(["enabled", "headSamplingRate", "logs", "traces"], key)],
     [for key in keys(try(local.config.observability.logs, {})) : "observability.logs.${key}" if !contains(["enabled", "headSamplingRate", "invocationLogs"], key)],
     [for key in keys(try(local.config.observability.traces, {})) : "observability.traces.${key}" if !contains(["enabled", "headSamplingRate"], key)],
@@ -19,9 +19,10 @@ locals {
     TELEGRAM_WEBHOOK_SECRET = random_password.telegram_webhook_secret.result
     OWNER_EVENT_SECRET      = var.owner_event_secret
     OWNER_CLIENT_SECRET     = var.owner_client_secret
+    MCP_OAUTH_CLIENTS       = var.mcp_oauth_clients
   }
-  # An endpoint whose secret is empty stays off.
-  unset_secrets = nonsensitive([for name in ["OWNER_EVENT_SECRET", "OWNER_CLIENT_SECRET"] : name if local.secrets[name] == ""])
+  # A secret that is empty gets no binding, so what needs it stays off.
+  unset_secrets = nonsensitive([for name in ["OWNER_EVENT_SECRET", "OWNER_CLIENT_SECRET", "MCP_OAUTH_CLIENTS"] : name if local.secrets[name] == ""])
   binding_types = {
     ai            = "ai"
     browser       = "browser"
@@ -70,7 +71,8 @@ locals {
 
   gateway_id  = local.config.env.AI_GATEWAY_ID.value
   store_id    = one(data.cloudflare_secrets_stores.account.result[*].id)
-  webhook_url = "https://${trimprefix(cloudflare_worker.agent.subdomain.url, "https://")}/messengers/telegram/webhook"
+  domains     = try(local.config.domains, [])
+  webhook_url = "https://${try(local.domains[0], trimprefix(cloudflare_worker.agent.subdomain.url, "https://"))}/messengers/telegram/webhook"
 }
 
 resource "cloudflare_worker" "agent" {
@@ -156,6 +158,18 @@ resource "cloudflare_worker_version" "agent" {
       error_message = "The main module is missing from the bundle. Run `cf build` in apps/agent."
     }
   }
+}
+
+# The zone of the domain must be in the same account.
+resource "cloudflare_workers_custom_domain" "agent" {
+  for_each = toset(local.domains)
+
+  account_id = var.account_id
+  hostname   = each.value
+  service    = cloudflare_worker.agent.name
+
+  # The domain needs a deployed Worker behind it.
+  depends_on = [cloudflare_worker_version.agent]
 }
 
 # An account has one Secrets Store.
@@ -264,6 +278,7 @@ resource "terraform_data" "telegram_webhook" {
   # Telegram sends updates as soon as the webhook is set, so it is set last.
   depends_on = [
     cloudflare_worker_version.agent,
+    cloudflare_workers_custom_domain.agent,
     terraform_data.provider_key,
   ]
 }

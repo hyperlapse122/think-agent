@@ -66,3 +66,16 @@ variable "owner_client_secret" {
   default     = ""
   nullable    = false
 }
+
+variable "mcp_oauth_clients" {
+  description = "Optional OAuth clients that the owner registered for MCP servers, as JSON by issuer."
+  type        = string
+  sensitive   = true
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = var.mcp_oauth_clients == "" || can(keys(jsondecode(var.mcp_oauth_clients)))
+    error_message = "mcp_oauth_clients must be empty or a JSON object."
+  }
+}

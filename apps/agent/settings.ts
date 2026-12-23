@@ -18,6 +18,13 @@ const pricesSchema = z.record(
 
 const schema = z.object({
 	WORKER_NAME: z.string().default("think-agent"),
+	PUBLIC_HOSTNAME: z
+		.string()
+		.regex(
+			/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/u,
+			"Not a host name such as agent.example.com",
+		)
+		.optional(),
 	AI_GATEWAY_ID: z.string().default("think-agent"),
 	ASSISTANT_MODEL: z.string().default("claude-sonnet-5-6"),
 	ASSISTANT_FALLBACK_MODEL: z

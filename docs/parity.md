@@ -16,7 +16,7 @@ Parity means one working path for each capability on Cloudflare. It does not mea
 | Transcript search | Tested | `transcript` | |
 | Separate conversations | Tested | `conversations`, `transcript` | |
 | Character, memory, skills and learning | Tested | `second-brain`, `scoped-memory`, `soul`, `skills` | How well a live model follows the instructions to learn |
-| MCP servers and skill files | Tested | `mcp`, `skills` | |
+| MCP servers and skill files | Tested | `mcp`, `mcp-oauth`, `mcp-skills`, `skills` | A live OAuth sign-in |
 | Voice, images and PDFs | Tested | `owner-media` | |
 | Checkpoints | Tested | `checkpoints` | |
 | Web research | Tested | `telegram` | |

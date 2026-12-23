@@ -228,6 +228,9 @@ importers:
       '@h82/models':
         specifier: workspace:*
         version: link:../../packages/models
+      '@modelcontextprotocol/client':
+        specifier: 2.4.0
+        version: 2.4.0
       '@platformatic/vfs':
         specifier: 0.4.1
         version: 0.4.1

@@ -40,6 +40,10 @@ function worker(
 				TELEGRAM_WEBHOOK_SECRET: "test-secret",
 				OWNER_EVENT_SECRET: "event-secret",
 				OWNER_CLIENT_SECRET: "client-secret",
+				MCP_OAUTH_CLIENTS: JSON.stringify({
+					// With a slash that the server's issuer lacks.
+					"https://auth-registered.test/": { client_id: "by-hand", client_secret: "hush" },
+				}),
 			},
 		},
 	});
@@ -77,6 +81,8 @@ export default defineConfig({
 						"test/checkpoints.test.ts",
 						"test/transcript.test.ts",
 						"test/mcp.test.ts",
+						"test/mcp-oauth.test.ts",
+						"test/mcp-skills.test.ts",
 						"test/events.test.ts",
 					],
 					testTimeout,
