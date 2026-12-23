@@ -34,7 +34,6 @@ function worker(
 				DELEGATE: { className: "Delegate", useSQLite: true },
 			},
 			bindings: {
-				...extraBindings,
 				AI_GATEWAY_ID: "think-agent",
 				SECOND_BRAIN_CONTEXT_WORKSPACE: "personal",
 				// UTC+14, so its date often differs from the date in UTC.
@@ -44,13 +43,13 @@ function worker(
 				TELEGRAM_OWNER_ID: "42",
 				TELEGRAM_WEBHOOK_SECRET: "test-secret",
 				OWNER_EVENT_SECRET: "event-secret",
-				OWNER_CLIENT_SECRET: config === true ? "client-secret" : "",
-				...(config === true ? null : { ASSISTANT_FALLBACK_MODEL: "@cf/test/fallback" }),
+				OWNER_CLIENT_SECRET: "client-secret",
 				MCP_OAUTH_CLIENTS: JSON.stringify({
 					// With a slash that the server's issuer lacks.
 					"https://auth-registered.test/": { client_id: "by-hand", client_secret: "hush" },
 					"https://github.com/login/oauth": { client_id: "app", client_secret: "fake-secret" },
 				}),
+				...extraBindings,
 			},
 		},
 	});
@@ -141,7 +140,12 @@ export default defineConfig({
 				},
 			},
 			{
-				plugins: [worker("test/memory-off.config.ts")],
+				plugins: [
+					worker("test/memory-off.config.ts", [], "false", {
+						OWNER_CLIENT_SECRET: "",
+						ASSISTANT_FALLBACK_MODEL: "@cf/test/fallback",
+					}),
+				],
 				test: { name: "memory-off", include: ["test/memory-off.test.ts"], testTimeout },
 			},
 		],
