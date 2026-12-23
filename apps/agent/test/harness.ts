@@ -171,10 +171,23 @@ export function deliver(body: unknown, secret = "test-secret", origin = "https:/
 }
 
 /** Sends the owner's message and waits for the answer. */
-export async function ask(id: number, text: string, sent: Array<string>) {
+export async function ask(id: number, text: string, sent: Array<string>, expected = "pong") {
 	const before = sent.length;
 	expect((await deliver(update(id, text))).status).toBe(200);
-	await vi.waitFor(() => expect(sent.slice(before).join()).toContain("pong"), { timeout: 10_000 });
+	await vi.waitFor(() => expect(sent.slice(before).join()).toContain(expected), {
+		timeout: 10_000,
+	});
+}
+
+/** An interrupted reply can still arrive after a restart. Give this turn its own answer. */
+export async function askAfterRestart(id: number, text: string, sent: Array<string>) {
+	const answer = model.answer;
+	model.answer = `pong ${id}.`;
+	try {
+		await ask(id, text, sent, model.answer);
+	} finally {
+		model.answer = answer;
+	}
 }
 
 /** Sends a command of the owner and returns the reply. */
@@ -187,7 +200,7 @@ let commandId = 100_000;
 /** Has the model call a tool in a turn, and returns what the tool gave back. */
 export async function toolResult(toolName: string, input: unknown, sent: Array<string>) {
 	model.toolCalls.push({ toolName, input });
-	await ask(commandId++, "Use the tool", sent);
+	await askAfterRestart(commandId++, "Use the tool", sent);
 	const messages = promptSchema.parse(JSON.parse(model.prompts.at(-1) ?? "[]"));
 	return JSON.stringify(messages.findLast(({ role }) => role === "tool")?.content);
 }
