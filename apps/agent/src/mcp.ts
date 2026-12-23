@@ -8,7 +8,8 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Outgoing } from "./deliveries.ts";
 import { signInKey } from "./mcp-result.ts";
-import { MCP_CALLBACK_PATH } from "./mcp-oauth.ts";
+import { MCP_CALLBACK_PATH, connectionFailure, refreshKey } from "./mcp-oauth.ts";
+import type { RefreshState } from "./mcp-oauth.ts";
 import {
 	describeSkills,
 	codeOf,
@@ -31,7 +32,7 @@ const MAX_STATE_CHARS = 1_500_000;
 // Every prompt names every approved skill.
 const MAX_SKILL_LINE_CHARS = 20_000;
 const USAGE =
-	"Use /mcp add NAME URL, then /mcp tools NAME. /mcp allow NAME TOOL asks you before each call, /mcp trust NAME TOOL doesn't, and /mcp revoke NAME TOOL turns the tool off. A * means every tool. For skills, /mcp skills NAME [SKILL], then /mcp use NAME SKILL or /mcp drop NAME SKILL. For a server: /mcp disable, enable, reconnect, revert or remove NAME.";
+	"Use /mcp add NAME URL [SCOPE,SCOPE], then /mcp tools NAME. /mcp allow NAME TOOL asks you before each call, /mcp trust NAME TOOL doesn't, and /mcp revoke NAME TOOL turns the tool off. A * means every tool. For skills, /mcp skills NAME [SKILL], then /mcp use NAME SKILL or /mcp drop NAME SKILL. For a server: /mcp disable, enable, reconnect, revert or remove NAME.";
 
 const serverName = z.string().regex(/^[a-z][a-z0-9-]{0,29}$/u);
 
@@ -39,7 +40,7 @@ const serverName = z.string().regex(/^[a-z][a-z0-9-]{0,29}$/u);
 type Mode = "ask" | "auto";
 /** The hash stands for the definition that the owner saw, so a changed tool is off again. */
 type Permissions = Record<string, { mode: Mode; hash: string }>;
-type Version = { url: string; tools: Permissions; skills?: ApprovedSkills };
+type Version = { url: string; tools: Permissions; skills?: ApprovedSkills; scope?: string };
 type Entry = Version & { disabled?: true; previous?: Version };
 type Offered = ReturnType<MCPClientManager["listTools"]>[number];
 
@@ -76,6 +77,11 @@ const readSkillSchema = z.object({
 	path: z.string().min(1).max(1024).optional(),
 });
 
+export function signInMessage(intro: string, url: string) {
+	const scopes = new URL(url).searchParams.get("scope");
+	return [intro, scopes && "Requested scopes: " + scopes, url].filter(Boolean).join("\n");
+}
+
 function signInNeeded(server: string) {
 	return new Error(
 		`${server} needs a new sign-in. Ask the owner to send /mcp reconnect ${server} in Telegram.`,
@@ -104,7 +110,7 @@ export class McpServers {
 		private host: McpHost,
 	) {}
 
-	private rememberSignIn(server: string, authUrl: string) {
+	rememberSignIn(server: string, authUrl: string) {
 		const state = new URL(authUrl).searchParams.get("state");
 		if (state) {
 			this.kv.put(`mcp-sign-in:${signInKey(state)}`, server);
@@ -128,6 +134,10 @@ export class McpServers {
 
 	private entries() {
 		return this.kv.get<Record<string, Entry>>(MCP_KEY) ?? {};
+	}
+
+	scopeForServer(name: string) {
+		return this.entries()[name]?.scope;
 	}
 
 	menu(name: string) {
@@ -220,7 +230,7 @@ export class McpServers {
 				await this.host.tell({
 					key: `mcp-sign-in:${createHash("sha256").update(error.authUrl).digest("hex")}`,
 					kind: "alert",
-					text: `${server} needs a new sign-in to run ${name}:\n${error.authUrl}`,
+					text: signInMessage(`${server} needs a new sign-in to run ${name}:`, error.authUrl),
 				});
 				throw new Error(`${server} needs a new sign-in. The owner has the link in Telegram.`);
 			});
@@ -334,12 +344,12 @@ export class McpServers {
 		if (!verb) {
 			return this.describe();
 		}
-		const surplus = verb === "use" ? extra : code;
+		const surplus = verb === "use" || verb === "add" ? extra : code;
 		if (!serverName.safeParse(name).success || surplus !== undefined) {
 			return USAGE;
 		}
 		if (verb === "add") {
-			return this.add(name, value, origin);
+			return this.add(name, value, origin, code);
 		}
 		const entry = this.entries()[name];
 		if (!entry) {
@@ -370,13 +380,15 @@ export class McpServers {
 				if (!entry.previous) {
 					return `${name} has no earlier version.`;
 				}
-				const { previous, url, tools, skills } = entry;
+				const { previous, url, tools, skills, scope } = entry;
 				await this.host.removeMcpServer(name);
-				this.save(name, { ...previous, previous: { url, tools, skills } });
+				this.kv.delete(refreshKey(name));
+				this.save(name, { ...previous, previous: { url, tools, skills, scope } });
 				return this.connect(name, previous.url, origin);
 			}
 			case "remove":
 				await this.host.removeMcpServer(name);
+				this.kv.delete(refreshKey(name));
 				this.save(name, undefined);
 				return `Removed ${name}.`;
 			default:
@@ -384,36 +396,53 @@ export class McpServers {
 		}
 	}
 
-	private async add(name: string, value: string, origin: string) {
+	private async add(name: string, value: string, origin: string, scopes?: string) {
+		if (
+			scopes &&
+			!/^[\u0021\u0023-\u002b\u002d-\u005b\u005d-\u007e]+(?:,[\u0021\u0023-\u002b\u002d-\u005b\u005d-\u007e]+)*$/u.test(
+				scopes,
+			)
+		) {
+			return "Give scopes as a comma-separated list.";
+		}
+		const scope = scopes?.split(",").join(" ");
 		const url = URL.parse(value);
 		if (url?.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
 			return "Give an https URL without a key or query. A server that needs one must support OAuth sign-in.";
 		}
 		const current = this.entries()[name];
-		if (current?.url === url.href) {
+		if (current?.url === url.href && current.scope === scope) {
 			return `${name} has this URL already. Use /mcp reconnect ${name}.`;
 		}
 		if (current) {
 			await this.host.removeMcpServer(name);
+			this.kv.delete(refreshKey(name));
 		}
 		const previous = current && {
 			url: current.url,
 			tools: current.tools,
 			skills: current.skills,
+			scope: current.scope,
 		};
-		this.save(name, { url: url.href, tools: {}, ...(previous && { previous }) });
+		this.save(name, {
+			url: url.href,
+			tools: {},
+			...(scope && { scope }),
+			...(previous && { previous }),
+		});
 		return this.connect(name, url.href, origin);
 	}
 
-	readonly missingClient = new Map<string, string>();
+	readonly connectionFailures = new Map<string, string>();
 	private async connect(name: string, url: string, origin: string) {
 		try {
-			this.missingClient.delete(name);
+			this.connectionFailures.delete(name);
 			const known = this.host.mcp.listServers().find(({ id }) => id === name);
 			// The Worker answers on another domain now. The SDK keeps the old callback, so add it again.
 			const moved = known && known.callback_url !== new URL(MCP_CALLBACK_PATH, origin).href;
 			if (moved) {
 				await this.host.removeMcpServer(name);
+				this.kv.delete(refreshKey(name));
 			}
 			const { authUrl } =
 				known && !moved
@@ -423,19 +452,13 @@ export class McpServers {
 							callbackHost: origin,
 							callbackPath: MCP_CALLBACK_PATH,
 						});
-			if (authUrl) {
-				this.rememberSignIn(name, authUrl);
+			if (!authUrl) {
+				return await this.describeTools(name);
 			}
-			return authUrl
-				? `Sign in to ${name}, and I will send the result here.\n${authUrl}`
-				: await this.describeTools(name);
+			this.rememberSignIn(name, authUrl);
+			return signInMessage(`Sign in to ${name}, and I will send the result here.`, authUrl);
 		} catch (error) {
-			const issuer = this.missingClient.get(name);
-			if (issuer) {
-				return `${name} needs a registered client. The server supports neither dynamic registration nor client metadata documents. Set MCP_OAUTH_CLIENTS for ${issuer}. See https://github.com/hyperlapse122/think-agent/blob/main/docs/extensions.md`;
-			}
-			console.error("MCP server failed to connect", error);
-			return `${name} didn't connect. Try /mcp reconnect ${name}.`;
+			return this.connectionFailures.get(name) ?? connectionFailure(name, error);
 		}
 	}
 
@@ -530,7 +553,13 @@ export class McpServers {
 					const state = disabled
 						? "disabled"
 						: (connections.get(name)?.connectionState ?? "not connected");
-					return `${name} (${state}, ${Object.keys(tools).length} tools allowed) ${url}`;
+					const refresh = this.kv.get<RefreshState>(refreshKey(name));
+					const status = refresh?.refused
+						? "Sign in again"
+						: refresh?.issued
+							? "Last token update " + new Date(refresh.issued).toISOString()
+							: "";
+					return `${name} (${state}, ${Object.keys(tools).length} tools allowed) ${url}${status ? " · " + status : ""}`;
 				})
 				.join("\n") || USAGE
 		);

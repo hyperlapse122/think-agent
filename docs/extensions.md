@@ -22,6 +22,10 @@ A tool whose description or input changes is off until you allow it again. Scrip
 
 ### Sign in with OAuth
 
+To choose OAuth scopes for a server, add a comma-separated list after its URL, for example `/mcp add example https://example.com/mcp issues:read,profile:read`. The sign-in reply shows the requested scopes. The server may require additional scopes for a tool, in which case sign in again using the new link. When the authorization server supports refresh tokens and advertises `offline_access`, it is included automatically. Omit the list to use the server's default scopes.
+
+The agent renews tokens before they expire, including for disabled servers. Without an expiry it renews them daily. Use `/mcp` to see the last token update. Temporary failures are retried. A refused refresh sends you a new sign-in link. Remove a server to stop renewing its tokens.
+
 For GitLab, send `/mcp add gitlab https://gitlab.com/api/v4/mcp`, open the link in the reply and approve. Then send `/mcp tools gitlab`. When a sign-in expires and can't be renewed, or a tool needs more access than you granted, the agent sends you a new link. `/mcp reconnect NAME` also gives one after an expired sign-in.
 
 The agent is `Think Agent` to the authorization server. It identifies itself in the first of these ways that applies:
@@ -38,7 +42,26 @@ To register a client by hand, create an application at the provider with the red
 
 `client_secret` is optional. Never send a client secret in Telegram. A value that isn't of this form is logged and ignored.
 
-For GitHub's remote MCP server, register a [GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) with the callback URL above. Choose only the repository permissions the tools need, and install the app on the account or organization and repositories you intend to use. An organization may require approval before it can be used. Put the app's client ID and client secret in the Worker secret under the issuer `https://github.com/login/oauth`. A GitHub OAuth App is an alternative, but its scopes grant broader access. Do not paste either secret into Telegram.
+#### Connect GitHub with a GitHub App
+
+GitHub supports neither dynamic registration nor Client ID Metadata Documents. Register a GitHub App to limit access by repository and permission. An OAuth App is an alternative, but its scopes can grant broader access.
+
+1. Open the [prefilled GitHub App form](https://github.com/settings/apps/new?callback_urls%5B%5D=https%3A%2F%2FYOUR-WORKER-HOST%2Fmcp%2Fcallback&webhook_active=false&public=false&issues=read&pull_requests=read&contents=read). Give the app a unique name and a homepage URL. Replace `YOUR-WORKER-HOST` in the callback with your Worker's public hostname. Keep the path `/mcp/callback` and leave webhooks off.
+2. The form requests read access to Issues, Pull requests and Contents for reading issues, reviewing pull requests and browsing files. Remove permissions you won't use. To create or edit issues, change Issues to read and write. Keep all permissions read-only if you only need to look things up.
+3. Leave installation limited to your account. For a personal app that also needs an organization's repositories, choose **Any account**. Create the app.
+4. In the app's settings, copy the **Client ID** (different from the App ID). Select **Generate a new client secret** and save it securely. Never send it in Telegram.
+5. Under **Install App**, choose the account or organization, select **Only select repositories**, then choose the repositories and install. If GitHub offers a request instead, an organization owner must approve it. For a missing repository, check the installation's repository selection and your own access.
+6. Add the GitHub entry to the existing `MCP_OAUTH_CLIENTS` secret and deploy. The secret replaces the whole map, so keep other issuers. For example, with GitLab already connected:
+
+```json
+{
+  "https://gitlab.com": { "client_id": "GITLAB_CLIENT_ID", "client_secret": "GITLAB_SECRET" },
+  "https://github.com/login/oauth": { "client_id": "GITHUB_CLIENT_ID", "client_secret": "GITHUB_SECRET" }
+}
+```
+
+7. Send `/mcp add github https://api.githubcopilot.com/mcp/`, open the link and authorize the app. If the first attempt fails just after deployment, wait for the deployment to finish and send `/mcp reconnect github`.
+8. Send `/mcp tools github`. Use `/mcp allow github TOOL` for writes so you can approve each call. Reserve `/mcp trust github TOOL` for reads. Anyone can put misleading instructions in a public issue or comment.
 
 The full server is `https://api.githubcopilot.com/mcp/`. GitHub also offers narrower endpoints, including `https://api.githubcopilot.com/mcp/readonly` and `https://api.githubcopilot.com/mcp/x/issues/readonly`. See [GitHub's remote server guide](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md) for the available endpoints.
 

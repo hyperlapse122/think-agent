@@ -204,13 +204,13 @@ export function richText(text: string, kind: string) {
 		return { markdown: safeMarkdown(text) };
 	}
 	const signIn =
-		/^(Sign in to [a-z][a-z0-9-]*, and I will send the result here\.|[a-z][a-z0-9-]* needs a new sign-in to run [^\n]+:)\n(https:\/\/\S+)$/u.exec(
+		/^(Sign in to [a-z][a-z0-9-]*, and I will send the result here\.|[a-z][a-z0-9-]* needs a new sign-in to run [^\n]+:)(?:\nRequested scopes: [^\n]+)?\n(https:\/\/\S+)$/u.exec(
 			text,
 		);
 	if ((kind === "command" || kind === "alert") && signIn) {
 		return {
 			blocks: [
-				{ type: "paragraph", text: signIn[1] },
+				{ type: "paragraph", text: text.slice(0, text.lastIndexOf("\n")) },
 				{ type: "paragraph", text: { type: "url", url: signIn[2], text: signIn[2] } },
 			],
 		};
@@ -221,21 +221,23 @@ export function richText(text: string, kind: string) {
 	if (kind === "command") {
 		const lines = text.split("\n");
 		if (lines.length < 500) {
-			return {
-				blocks: lines.filter(Boolean).map((line) => ({
-					type: "paragraph",
-					text: line
-						.split(/(\/\w+|[\w-]{8,}|\S+:\/\/\S+)/gu)
-						.map((part, i) => (i % 2 ? { type: "code", text: part } : part))
-						.filter(Boolean),
-				})),
-			};
+			const blocks = lines.filter(Boolean).map((line) => ({
+				type: "paragraph",
+				text: line
+					.split(/(https?:\/\/\S+|\/[a-z_]+(?: [a-z0-9_-]+){0,3}|[\w-]+(?= \[)|[\w-]{8,})/giu)
+					.map((part, i) => (i % 2 ? { type: "code", text: part } : part))
+					.filter(Boolean),
+			}));
+			if (blocks.length > 1) {
+				return { blocks: [{ type: "list", items: blocks.map((block) => ({ blocks: [block] })) }] };
+			}
+			return { blocks };
 		}
 	}
 	return { blocks: [{ type: "paragraph", text }] };
 }
 
-function plainText(text: string, kind: string) {
+export function plainText(text: string, kind: string) {
 	if (kind !== "turn" && kind !== "reminder") {
 		return text;
 	}
@@ -249,6 +251,9 @@ function plainText(text: string, kind: string) {
 
 /** Keep paragraphs, lists, tables and fenced examples together when they fit. */
 export function messageParts(text: string) {
+	if (!text.trim()) {
+		return ["The run finished without a text result."];
+	}
 	const parts: Array<string> = [];
 	let part = "";
 	const limit = 4000;
@@ -264,8 +269,15 @@ export function messageParts(text: string) {
 			continue;
 		}
 		const fenced = block.startsWith("```");
-		const header = fenced ? block.slice(0, Math.min(80, block.indexOf("\n") + 1)) : "";
-		let rest = fenced ? block.slice(header.length).replace(/```\s*$/u, "") : block;
+		const table = /^\|[^\n]+\|\n\|[ :|-]+\|\n/u.exec(block)?.[0];
+		const header = fenced
+			? block.slice(0, Math.min(80, block.indexOf("\n") + 1))
+			: table && table.length < limit / 2
+				? table
+				: "";
+		let rest = fenced
+			? block.slice(header.length).replace(/```\s*$/u, "")
+			: block.slice(header.length);
 		while (rest) {
 			let end = Math.min(rest.length, limit - header.length - 5);
 			if (end < rest.length) {

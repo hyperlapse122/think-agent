@@ -1,0 +1,192 @@
+diff --git a/dist/public-C-9H-ftO.cjs b/dist/public-C-9H-ftO.cjs
+index 5270757196b39951044a117788245c90677edc0acf3cd2c81f324f61a9e80fda..9e059555cdf0fc0b96fb59830d4006df5d944a601d421b386e316f43c11db6d7 100644
+--- a/dist/public-C-9H-ftO.cjs
++++ b/dist/public-C-9H-ftO.cjs
+@@ -256,6 +256,7 @@ async function handleOAuthUnauthorized(provider, ctx, extraAuthOptions) {
+ 	const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(ctx.response);
+ 	if (await auth(provider, {
+ 		serverUrl: ctx.serverUrl,
++		tokenSent: ctx.tokenSent,
+ 		resourceMetadataUrl,
+ 		scope,
+ 		fetchFn: ctx.fetchFn,
+@@ -632,7 +633,7 @@ async function parseErrorResponse(input) {
+ */
+ function warnCredentialInvalidation(provider, error, invalidated) {
+ 	const action = provider.invalidateCredentials === void 0 ? `retrying authorization without discarding the stored ${invalidated} (provider implements no invalidateCredentials())` : `invalidating the stored ${invalidated} and retrying authorization`;
+-	console.warn(`[mcp-sdk] OAuth ${JSON.stringify(error.code)} — ${action}. Cause: ${JSON.stringify(error.message)}`);
++	console.warn(`[mcp-sdk] OAuth ${JSON.stringify(error.code)} — ${action}.`);
+ }
+ /**
+ * Orchestrates the full auth flow with a server.
+@@ -641,9 +642,19 @@ function warnCredentialInvalidation(provider, error, invalidated) {
+ * instead of linking together the other lower-level functions in this module.
+ */
+ async function auth(provider, options) {
++	if (provider.runWithAuthorization) return provider.runWithAuthorization(() => authUnlocked(provider, options));
++	return authUnlocked(provider, options);
++}
++async function authUnlocked(provider, options) {
++ if (options.tokenSent) {
++  const current = await provider.tokens();
++  if (current && current.access_token !== options.tokenSent) return "AUTHORIZED";
++ }
++ if (options.refreshOnly && !(await provider.tokens())?.refresh_token) return "SKIPPED";
+ 	try {
+ 		return await authInternal(provider, options);
+ 	} catch (error) {
++		if (options.refreshOnly) throw error;
+ 		if (error instanceof require_src.OAuthError) {
+ 			if (error.code === require_src.OAuthErrorCode.InvalidClient || error.code === require_src.OAuthErrorCode.UnauthorizedClient) {
+ 				warnCredentialInvalidation(provider, error, "client credentials and tokens");
+@@ -668,7 +679,7 @@ function determineScope(options) {
+ 	if (effectiveScope && authServerMetadata?.scopes_supported?.includes("offline_access") && !effectiveScope.split(" ").includes("offline_access") && clientMetadata.grant_types?.includes("refresh_token")) effectiveScope = `${effectiveScope} offline_access`;
+ 	return effectiveScope;
+ }
+-async function authInternal(provider, { serverUrl, authorizationCode, iss, scope, resourceMetadataUrl, fetchFn, skipIssuerMetadataValidation, forceReauthorization }) {
++async function authInternal(provider, { refreshOnly: optionsRefreshOnly, serverUrl, authorizationCode, iss, scope, resourceMetadataUrl, fetchFn, skipIssuerMetadataValidation, forceReauthorization }) {
+ 	const clientMetadata = resolveClientMetadata(provider);
+ 	const cachedState = await provider.discoveryState?.();
+ 	let resourceMetadata;
+@@ -797,9 +808,7 @@ async function authInternal(provider, { serverUrl, authorizationCode, iss, scope
+ 	}
+ 	if (tokens?.refresh_token && !forceReauthorization) {
+ 		const refreshScope = await provider.scopeForRefresh?.(tokens);
+-		let newTokens;
+-		try {
+-			newTokens = await refreshAuthorization(authorizationServerUrl, {
++		const newTokens = await refreshAuthorization(authorizationServerUrl, {
+ 				metadata,
+ 				clientInformation,
+ 				refreshToken: tokens.refresh_token,
+@@ -809,20 +818,17 @@ async function authInternal(provider, { serverUrl, authorizationCode, iss, scope
+ 				dpop: await provider.dpop?.(),
+ 				fetchFn
+ 			});
+-		} catch (error) {
+-			if (error instanceof InsecureTokenEndpointError) throw error;
+-			if (!(error instanceof require_src.OAuthError) || error.code === require_src.OAuthErrorCode.ServerError) console.warn(`[mcp-sdk] Could not refresh OAuth tokens; falling back to a new authorization request. Cause: ${JSON.stringify(error instanceof Error ? error.message : String(error))}`);
+-			else throw error;
+-		}
+ 		if (newTokens) {
+ 			await provider.saveTokens({
+ 				...newTokens,
++				scope: newTokens.scope ?? tokens.scope,
+ 				issuer
+ 			}, infoCtx);
+ 			return "AUTHORIZED";
+ 		}
+ 	}
+-	const state = provider.state ? await provider.state() : void 0;
++	if (optionsRefreshOnly) throw new Error("No refresh grant");
++ const state = provider.state ? await provider.state() : void 0;
+ 	const { authorizationUrl, codeVerifier } = await startAuthorization(authorizationServerUrl, {
+ 		metadata,
+ 		clientInformation,
+@@ -1284,7 +1290,9 @@ async function executeTokenRequest(authorizationServerUrl, { metadata, tokenRequ
+ 	if (!response.ok) throw await parseErrorResponse(response);
+ 	const json = await response.json();
+ 	try {
+-		return _modelcontextprotocol_core_internal.OAuthTokensSchema.parse(require_src.withoutIssuer(json));
++		const parsed = _modelcontextprotocol_core_internal.OAuthTokensSchema.parse(require_src.withoutIssuer(json));
++        if (Number.isFinite(json.refresh_token_expires_in)) parsed.refresh_token_expires_in = json.refresh_token_expires_in;
++        return parsed;
+ 	} catch (parseError) {
+ 		if (typeof json === "object" && json !== null && "error" in json) throw await parseErrorResponse(JSON.stringify(json));
+ 		throw parseError;
+diff --git a/dist/public-CvV4ZHkX.mjs b/dist/public-CvV4ZHkX.mjs
+index c7aeea5b18d3498737f4b35d0b762a0c499864af11242e5a615dbf007481c4d8..ac00facbd43356b22a6946cbd4ea9edf7f1097859ba698d7c9898fbd29513c68 100644
+--- a/dist/public-CvV4ZHkX.mjs
++++ b/dist/public-CvV4ZHkX.mjs
+@@ -253,6 +253,7 @@ async function handleOAuthUnauthorized(provider, ctx, extraAuthOptions) {
+ 	const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(ctx.response);
+ 	if (await auth(provider, {
+ 		serverUrl: ctx.serverUrl,
++		tokenSent: ctx.tokenSent,
+ 		resourceMetadataUrl,
+ 		scope,
+ 		fetchFn: ctx.fetchFn,
+@@ -629,7 +630,7 @@ async function parseErrorResponse(input) {
+ */
+ function warnCredentialInvalidation(provider, error, invalidated) {
+ 	const action = provider.invalidateCredentials === void 0 ? `retrying authorization without discarding the stored ${invalidated} (provider implements no invalidateCredentials())` : `invalidating the stored ${invalidated} and retrying authorization`;
+-	console.warn(`[mcp-sdk] OAuth ${JSON.stringify(error.code)} — ${action}. Cause: ${JSON.stringify(error.message)}`);
++	console.warn(`[mcp-sdk] OAuth ${JSON.stringify(error.code)} — ${action}.`);
+ }
+ /**
+ * Orchestrates the full auth flow with a server.
+@@ -638,9 +639,19 @@ function warnCredentialInvalidation(provider, error, invalidated) {
+ * instead of linking together the other lower-level functions in this module.
+ */
+ async function auth(provider, options) {
++	if (provider.runWithAuthorization) return provider.runWithAuthorization(() => authUnlocked(provider, options));
++	return authUnlocked(provider, options);
++}
++async function authUnlocked(provider, options) {
++ if (options.tokenSent) {
++  const current = await provider.tokens();
++  if (current && current.access_token !== options.tokenSent) return "AUTHORIZED";
++ }
++ if (options.refreshOnly && !(await provider.tokens())?.refresh_token) return "SKIPPED";
+ 	try {
+ 		return await authInternal(provider, options);
+ 	} catch (error) {
++		if (options.refreshOnly) throw error;
+ 		if (error instanceof OAuthError) {
+ 			if (error.code === OAuthErrorCode.InvalidClient || error.code === OAuthErrorCode.UnauthorizedClient) {
+ 				warnCredentialInvalidation(provider, error, "client credentials and tokens");
+@@ -665,7 +676,7 @@ function determineScope(options) {
+ 	if (effectiveScope && authServerMetadata?.scopes_supported?.includes("offline_access") && !effectiveScope.split(" ").includes("offline_access") && clientMetadata.grant_types?.includes("refresh_token")) effectiveScope = `${effectiveScope} offline_access`;
+ 	return effectiveScope;
+ }
+-async function authInternal(provider, { serverUrl, authorizationCode, iss, scope, resourceMetadataUrl, fetchFn, skipIssuerMetadataValidation, forceReauthorization }) {
++async function authInternal(provider, { refreshOnly: optionsRefreshOnly, serverUrl, authorizationCode, iss, scope, resourceMetadataUrl, fetchFn, skipIssuerMetadataValidation, forceReauthorization }) {
+ 	const clientMetadata = resolveClientMetadata(provider);
+ 	const cachedState = await provider.discoveryState?.();
+ 	let resourceMetadata;
+@@ -794,9 +805,7 @@ async function authInternal(provider, { serverUrl, authorizationCode, iss, scope
+ 	}
+ 	if (tokens?.refresh_token && !forceReauthorization) {
+ 		const refreshScope = await provider.scopeForRefresh?.(tokens);
+-		let newTokens;
+-		try {
+-			newTokens = await refreshAuthorization(authorizationServerUrl, {
++		const newTokens = await refreshAuthorization(authorizationServerUrl, {
+ 				metadata,
+ 				clientInformation,
+ 				refreshToken: tokens.refresh_token,
+@@ -806,20 +815,17 @@ async function authInternal(provider, { serverUrl, authorizationCode, iss, scope
+ 				dpop: await provider.dpop?.(),
+ 				fetchFn
+ 			});
+-		} catch (error) {
+-			if (error instanceof InsecureTokenEndpointError) throw error;
+-			if (!(error instanceof OAuthError) || error.code === OAuthErrorCode.ServerError) console.warn(`[mcp-sdk] Could not refresh OAuth tokens; falling back to a new authorization request. Cause: ${JSON.stringify(error instanceof Error ? error.message : String(error))}`);
+-			else throw error;
+-		}
+ 		if (newTokens) {
+ 			await provider.saveTokens({
+ 				...newTokens,
++				scope: newTokens.scope ?? tokens.scope,
+ 				issuer
+ 			}, infoCtx);
+ 			return "AUTHORIZED";
+ 		}
+ 	}
+-	const state = provider.state ? await provider.state() : void 0;
++	if (optionsRefreshOnly) throw new Error("No refresh grant");
++ const state = provider.state ? await provider.state() : void 0;
+ 	const { authorizationUrl, codeVerifier } = await startAuthorization(authorizationServerUrl, {
+ 		metadata,
+ 		clientInformation,
+@@ -1281,7 +1287,9 @@ async function executeTokenRequest(authorizationServerUrl, { metadata, tokenRequ
+ 	if (!response.ok) throw await parseErrorResponse(response);
+ 	const json = await response.json();
+ 	try {
+-		return OAuthTokensSchema.parse(withoutIssuer(json));
++		const parsed = OAuthTokensSchema.parse(withoutIssuer(json));
++        if (Number.isFinite(json.refresh_token_expires_in)) parsed.refresh_token_expires_in = json.refresh_token_expires_in;
++        return parsed;
+ 	} catch (parseError) {
+ 		if (typeof json === "object" && json !== null && "error" in json) throw await parseErrorResponse(JSON.stringify(json));
+ 		throw parseError;
