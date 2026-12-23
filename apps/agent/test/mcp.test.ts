@@ -2,7 +2,16 @@ import "../src/index.ts";
 import { abortAllDurableObjects } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
-import { ask, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
+import {
+	ask,
+	command,
+	deliver,
+	fakeTelegram,
+	mcpResponse,
+	model,
+	resetFakes,
+	update,
+} from "./harness.ts";
 
 vi.mock("../src/model.ts", async () => ({
 	createModel: (await import("./harness.ts")).createModel,
@@ -20,47 +29,28 @@ async function serve(url: URL, request: Request) {
 	if (!url.hostname.startsWith("tools") || service.down) {
 		return new Response(null, { status: 503 });
 	}
-	if (request.method !== "POST" || url.pathname !== "/mcp") {
-		return new Response(null, { status: request.method === "POST" ? 404 : 405 });
+	if (url.pathname !== "/mcp") {
+		return new Response(null, { status: 404 });
 	}
-	const { id, method, params } = await request.json<{
-		id?: number;
-		method: string;
-		params: { name: string; protocolVersion: string; arguments: unknown };
-	}>();
 	const inputSchema = { type: "object", properties: { order: { type: "string" } } };
-	const results = {
-		initialize: {
-			protocolVersion: params?.protocolVersion,
-			capabilities: { tools: {} },
-			serverInfo: { name: "shop", version: "1" },
-		},
-		"tools/list": {
-			tools: [
-				{ name: "find_order", description: service.description, inputSchema },
-				{ name: "cancel_order", description: "Cancel an order", inputSchema },
-			],
-		},
-		"tools/call": { content: [{ type: "text", text: `${url.hostname} did ${params?.name}` }] },
-	};
-	if (method === "tools/call") {
+	return mcpResponse(request, { tools: {} }, (method, params) => {
+		if (method === "tools/list") {
+			return {
+				tools: [
+					{ name: "find_order", description: service.description, inputSchema },
+					{ name: "cancel_order", description: "Cancel an order", inputSchema },
+				],
+			};
+		}
+		if (method !== "tools/call") {
+			return undefined;
+		}
 		service.calls.push(`${params.name} ${JSON.stringify(params.arguments)}`);
-	}
-	if (id === undefined) {
-		return new Response(null, { status: 202 });
-	}
-	return Response.json(
-		method in results
-			? { jsonrpc: "2.0", id, result: Object.entries(results).find(([key]) => key === method)?.[1] }
-			: { jsonrpc: "2.0", id, error: { code: -32_601, message: "Method not found" } },
-	);
+		return { content: [{ type: "text", text: `${url.hostname} did ${params.name}` }] };
+	});
 }
 
 let messageId = 1300;
-async function command(text: string) {
-	const response = await deliver(update(messageId++, text));
-	return (await response.json<{ text: string }>()).text;
-}
 async function call(toolName: string, input: unknown, sent: Array<string>) {
 	model.toolCalls.push({ toolName, input });
 	await ask(messageId++, "Use the shop", sent);
@@ -91,6 +81,7 @@ it("runs only the tools that the owner allowed, and asks first where told to", a
 		toolName: "mcp_ask",
 		input: { server: "shop", tool: "cancel_order", input: { order: "7" } },
 	});
+	const before = sent.length;
 	await deliver(update(messageId++, "Cancel order 7"));
 	await vi.waitFor(() => expect(sent.join()).toContain("Approval needed"), { timeout: 8000 });
 	expect(service.calls).toHaveLength(1);
@@ -100,6 +91,8 @@ it("runs only the tools that the owner allowed, and asks first where told to", a
 	await vi.waitFor(() => expect(sent.join()).toContain("The order is cancelled"), {
 		timeout: 8000,
 	});
+	// The turn that asked ends on its own, and must not answer for the next test.
+	await vi.waitFor(() => expect(sent.slice(before).join()).toContain("pong"), { timeout: 8000 });
 	expect(service.calls).toEqual(['find_order {"order":"7"}', 'cancel_order {"order":"7"}']);
 });
 

@@ -27,6 +27,7 @@ import { EventLog } from "./events.ts";
 import type { OwnerEvent } from "./events.ts";
 import { createExecTool } from "./exec.ts";
 import { migrate } from "./migrate.ts";
+import { McpOAuthProvider } from "./mcp-oauth.ts";
 import { McpServers } from "./mcp.ts";
 import type { McpCall } from "./mcp.ts";
 import { Monitors, quietUntil } from "./monitors.ts";
@@ -148,6 +149,15 @@ export class Assistant extends Chat implements Hub {
 		this.lifecycle.use(this.browsers.browser);
 	}
 
+	override createMcpOAuthProvider(callbackUrl: string) {
+		return new McpOAuthProvider(
+			this.ctx.storage,
+			this.name,
+			callbackUrl,
+			this.env.MCP_OAUTH_CLIENTS,
+		);
+	}
+
 	/** Sends the owner a message that doesn't answer one of theirs. */
 	tell(message: Outgoing) {
 		return this.deliveries.enqueue(message);
@@ -204,7 +214,8 @@ export class Assistant extends Chat implements Hub {
 		return {
 			codemode: () => namespaceSection(this.namespaces),
 			second_brain: () => this.namespaces.map(({ instructions }) => instructions).join("\n\n"),
-			skills: () => this.skills.catalog(),
+			skills: () =>
+				[this.skills.catalog(), this.servers.skillCatalog()].filter(Boolean).join("\n\n"),
 		}[label]();
 	}
 
@@ -347,7 +358,7 @@ export class Assistant extends Chat implements Hub {
 			case "/soul":
 				return this.replyOrFile(await this.soul.ownerCommand(text), "SOUL.md");
 			case "/mcp":
-				return this.servers.ownerCommand(text, origin);
+				return this.replyOrFile(await this.servers.ownerCommand(text, origin), "mcp.md");
 			case "/approvals":
 				if (id && (action === "approve" || action === "reject")) {
 					return this.decideApproval(id, action === "approve");

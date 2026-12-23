@@ -2,6 +2,7 @@ import { env, exports } from "cloudflare:workers";
 import { routeModel } from "@h82/models";
 import { MockLanguageModelV4, simulateReadableStream } from "ai/test";
 import { afterEach, beforeEach, expect, vi } from "vite-plus/test";
+import { z } from "zod";
 import { meterCalls } from "../src/runs.ts";
 import type { Meter } from "../src/runs.ts";
 
@@ -153,8 +154,8 @@ export function fakeTelegram(
 	return sent;
 }
 
-export function deliver(body: unknown, secret = "test-secret") {
-	return exports.default.fetch("https://agent.test/messengers/telegram/webhook", {
+export function deliver(body: unknown, secret = "test-secret", origin = "https://agent.test") {
+	return exports.default.fetch(`${origin}/messengers/telegram/webhook`, {
 		method: "POST",
 		headers: { "x-telegram-bot-api-secret-token": secret },
 		body: JSON.stringify(body),
@@ -166,6 +167,57 @@ export async function ask(id: number, text: string, sent: Array<string>) {
 	const before = sent.length;
 	expect((await deliver(update(id, text))).status).toBe(200);
 	await vi.waitFor(() => expect(sent.slice(before).join()).toContain("pong"), { timeout: 10_000 });
+}
+
+/** Sends a command of the owner and returns the reply. */
+export async function command(text: string, origin?: string) {
+	const response = await deliver(update(commandId++, text), "test-secret", origin);
+	return (await response.json<{ text: string }>()).text;
+}
+let commandId = 100_000;
+
+/** Has the model call a tool in a turn, and returns what the tool gave back. */
+export async function toolResult(toolName: string, input: unknown, sent: Array<string>) {
+	model.toolCalls.push({ toolName, input });
+	await ask(commandId++, "Use the tool", sent);
+	const messages = promptSchema.parse(JSON.parse(model.prompts.at(-1) ?? "[]"));
+	return JSON.stringify(messages.findLast(({ role }) => role === "tool")?.content);
+}
+const promptSchema = z.array(z.looseObject({ role: z.string(), content: z.json() }));
+
+/** Answers a request to an MCP server over streamable HTTP, with a result for each method. */
+export async function mcpResponse(
+	request: Request,
+	capabilities: object,
+	answer: (
+		method: string,
+		params: { name: string; uri: string; arguments: unknown },
+	) => object | undefined,
+) {
+	if (request.method !== "POST") {
+		return new Response(null, { status: 405 });
+	}
+	const { id, method, params } = await request.json<{
+		id?: number;
+		method: string;
+		params: { name: string; uri: string; protocolVersion: string; arguments: unknown };
+	}>();
+	if (id === undefined) {
+		return new Response(null, { status: 202 });
+	}
+	const result =
+		method === "initialize"
+			? {
+					protocolVersion: params.protocolVersion,
+					capabilities,
+					serverInfo: { name: "shop", version: "1" },
+				}
+			: answer(method, params);
+	return Response.json(
+		result === undefined
+			? { jsonrpc: "2.0", id, error: { code: -32_601, message: "Method not found" } }
+			: { jsonrpc: "2.0", id, result },
+	);
 }
 
 export function resetFakes() {

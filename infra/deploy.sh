@@ -39,6 +39,7 @@ export TF_VAR_elevenlabs_api_key=${ELEVENLABS_API_KEY:-}
 export TF_VAR_telegram_bot_token=$TELEGRAM_BOT_TOKEN
 export TF_VAR_owner_event_secret=${OWNER_EVENT_SECRET:-}
 export TF_VAR_owner_client_secret=${OWNER_CLIENT_SECRET:-}
+export TF_VAR_mcp_oauth_clients=${MCP_OAUTH_CLIENTS:-}
 export TF_VAR_telegram_owner_id=$TELEGRAM_OWNER_ID
 
 # shellcheck source-path=SCRIPTDIR source=scripts/cloudflare-api.sh
@@ -81,6 +82,7 @@ esac
 
 # An empty value counts as unset, and stops apps/agent/.env, the file for `pnpm dev`, from filling it in.
 export WORKER_NAME=${WORKER_NAME-} AI_GATEWAY_ID=${AI_GATEWAY_ID-}
+export PUBLIC_HOSTNAME=${PUBLIC_HOSTNAME-}
 export ASSISTANT_MODEL=${ASSISTANT_MODEL-} ASSISTANT_EFFORT=${ASSISTANT_EFFORT-}
 export ASSISTANT_FALLBACK_MODEL=${ASSISTANT_FALLBACK_MODEL-}
 export ASSISTANT_FALLBACK_TOOLS=${ASSISTANT_FALLBACK_TOOLS-}

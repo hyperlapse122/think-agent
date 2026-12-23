@@ -11,13 +11,26 @@ variables {
   telegram_owner_id  = "test"
 }
 
+# A mock leaves the workers.dev address unknown until the apply.
+override_resource {
+  target          = cloudflare_worker.agent
+  override_during = plan
+  values = {
+    subdomain = {
+      enabled          = true
+      previews_enabled = false
+      url              = "https://think-agent.test.workers.dev"
+    }
+  }
+}
+
 run "without_optional_secrets" {
   command = plan
   # A mock can't give a list of Secrets Stores.
   expect_failures = [cloudflare_ai_gateway.agent]
 
   assert {
-    condition     = toset(local.unset_secrets) == toset(["OWNER_EVENT_SECRET", "OWNER_CLIENT_SECRET"])
+    condition     = toset(local.unset_secrets) == toset(["OWNER_EVENT_SECRET", "OWNER_CLIENT_SECRET", "MCP_OAUTH_CLIENTS"])
     error_message = "An endpoint without a secret must stay off."
   }
   assert {
@@ -46,6 +59,45 @@ run "with_an_elevenlabs_key" {
     condition     = contains(local.provider_slugs, "elevenlabs")
     error_message = "The ElevenLabs key must reach the gateway."
   }
+}
+
+# The domain comes from the build, so this covers the build at hand: with or without PUBLIC_HOSTNAME.
+run "domain_of_the_build" {
+  command = plan
+  # A mock can't give a list of Secrets Stores.
+  expect_failures = [cloudflare_ai_gateway.agent]
+
+  assert {
+    condition     = toset(keys(cloudflare_workers_custom_domain.agent)) == toset(try(local.config.domains, []))
+    error_message = "Each domain of the build must be attached to the Worker."
+  }
+  assert {
+    condition     = local.webhook_url == "https://${try(local.config.domains[0], "think-agent.test.workers.dev")}/messengers/telegram/webhook"
+    error_message = "Telegram must call the domain, and workers.dev without one."
+  }
+}
+
+run "with_oauth_clients" {
+  command = plan
+  # A mock can't give a list of Secrets Stores.
+  expect_failures = [cloudflare_ai_gateway.agent]
+
+  variables {
+    mcp_oauth_clients = "{\"https://gitlab.com\":{\"client_id\":\"test\"}}"
+  }
+  assert {
+    condition     = length([for binding in local.bindings : binding if binding.name == "MCP_OAUTH_CLIENTS"]) == 1
+    error_message = "The OAuth clients must reach the Worker."
+  }
+}
+
+run "with_oauth_clients_that_are_no_object" {
+  command = plan
+
+  variables {
+    mcp_oauth_clients = "[]"
+  }
+  expect_failures = [var.mcp_oauth_clients, cloudflare_ai_gateway.agent]
 }
 
 run "with_a_client_secret" {

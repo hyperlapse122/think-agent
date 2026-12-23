@@ -16,6 +16,8 @@ export default defineConfig({
 		compatibilityFlags: ["nodejs_compat", "enable_abortsignal_rpc"],
 		entrypoint,
 		workersDev: true,
+		// A list only when set, so that a Worker without a domain has no such key.
+		...(settings.PUBLIC_HOSTNAME && { domains: [settings.PUBLIC_HOSTNAME] }),
 		previewUrls: false,
 		observability: {
 			enabled: true,
@@ -68,6 +70,7 @@ export default defineConfig({
 			TELEGRAM_WEBHOOK_SECRET: bindings.secret(),
 			OWNER_EVENT_SECRET: bindings.secret(),
 			OWNER_CLIENT_SECRET: bindings.secret(),
+			MCP_OAUTH_CLIENTS: bindings.secret(),
 		},
 	},
 });

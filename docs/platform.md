@@ -31,7 +31,7 @@ graph TD
 | Browser | `Browser` and `browserTool` with Browser Run guardrails | `browser.ts`: one approved session with its domains and end |
 | Second client | Think's chat protocol over a WebSocket | `client.ts`: the secret |
 | Approval | `action()` with `kind: "durable-pause"` | `approvals.ts`: buttons, expiry, single use |
-| MCP | `addMcpServer()` and OAuth | `mcp.ts`: permission for each tool |
+| MCP | `addMcpServer()`, OAuth and `SkillsClient` | `mcp.ts`: permission for each tool. `mcp-skills.ts`: approval of each skill. `mcp-oauth.ts`: the client's metadata and clients registered by hand |
 | Usage and budgets | AI SDK usage | `runs.ts`: one row for each run |
 | Checkpoints | Git in `@cloudflare/computer` | `checkpoints.ts` |
 

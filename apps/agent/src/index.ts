@@ -1,7 +1,7 @@
 import { getAgentByName } from "agents";
 import { CLIENT_PATH, clientSocket } from "./client.ts";
 import { EVENT_PATH, eventWebhook } from "./events.ts";
-import { MCP_CALLBACK_PATH } from "./mcp.ts";
+import { CLIENT_METADATA_PATH, clientMetadataDocument, MCP_CALLBACK_PATH } from "./mcp-oauth.ts";
 import { mediaUpdate } from "./owner-media.ts";
 import { hasWebhookSecret, ownerMessage, ownerPress, TELEGRAM_WEBHOOK_PATH } from "./telegram.ts";
 
@@ -29,6 +29,11 @@ export default {
 				{ release: env.RELEASE_SHA },
 				{ headers: { "cache-control": "no-store" } },
 			);
+		}
+		if (request.method === "GET" && pathname === CLIENT_METADATA_PATH) {
+			return Response.json(clientMetadataDocument(origin), {
+				headers: { "cache-control": "public, max-age=3600" },
+			});
 		}
 		if (request.method === "GET" && pathname === MCP_CALLBACK_PATH) {
 			// The SDK checks the sign-in state that it put in the link. Without the caller's headers, this
