@@ -106,3 +106,31 @@ to the model can remain in conversation history. Skills supply text only,
 and change neither host grants nor executable code. The store accepts up to
 10 pending proposals and 64 revision records before requiring maintenance.
 An additional 64 records are reserved for undo.
+
+## When the instruction scan blocks content
+
+The agent scans SOUL.md, local skills, MCP skills, and Second Brain notes for
+common instruction overrides, approval bypass requests, secret disclosure
+requests, and model role markers. It checks new SOUL.md writes, skill proposals
+and activations, and note edits made through the agent. It also checks text
+loaded for model use, including stored revisions, cached context, and skill
+companion files. A blocked write leaves the previous revision in place.
+The scan reports a fixed message without quoting the matched text.
+
+- For SOUL.md, the agent uses its default character when the stored text is
+  blocked. Try `/soul undo`. If that revision also fails, review and edit
+  `SOUL.md` in the configured R2 bucket.
+- For local skills, reject a blocked proposal with `/skills reject ID`. Submit
+  a revised version through the same review process. Use `/skills undo REVISION`
+  to roll back a blocked active skill when the prior revision passes.
+- For MCP skills, use `/mcp drop NAME SKILL`, correct the source files, then run
+  `/mcp skills NAME SKILL` and use the approval command from that review.
+- For memory, edit or deprecate the source note in Second Brain. A memory tool
+  call can withhold its whole response when one note matches.
+
+The scan matches text patterns and can miss unfamiliar wording or flag a
+benign quotation. Rephrase a false positive and submit it through the normal
+review process. Earlier chat messages and summaries can retain text from
+before the scan. Use `/reset` to start with fresh conversation history when
+suspect content was already discussed. The scan has no effect on owner
+approval, tool permissions, or the verification of MCP skill files.

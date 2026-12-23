@@ -1,6 +1,7 @@
 import { parseSkill } from "agents/skills";
 import { tool } from "ai";
 import { z } from "zod";
+import { blockedInstruction, INSTRUCTION_BLOCKED } from "./instruction-scan.ts";
 import { boundedBody } from "./owner-media.ts";
 
 const KEY = "skills:v1";
@@ -18,6 +19,10 @@ type Draft = z.infer<typeof draftSchema>;
 type Revision = { id: string; name: string; parent?: string; draft?: Draft };
 type Pending = { id: string; base?: string; draft: Draft };
 type State = { revisions: Array<Revision>; pending: Array<Pending> };
+
+function blockedDraft({ name, description, body }: Draft) {
+	return blockedInstruction([name, description, body].join("\n"));
+}
 
 function current(state: State, name: string) {
 	return state.revisions.findLast((revision) => revision.name === name);
@@ -42,7 +47,9 @@ export class Skills {
 
 	/** Names the active skills in the prompt, so that the model reads one when a task fits. */
 	catalog() {
-		const lines = this.active().map(({ name, description }) => `- ${name}: ${description}`);
+		const lines = this.active()
+			.filter((draft) => !blockedDraft(draft))
+			.map(({ name, description }) => `- ${name}: ${description}`);
 		return lines.length > 0
 			? [
 					"The owner approved these skills. Read one with `skills` before a task it fits.",
@@ -65,14 +72,19 @@ export class Skills {
 			execute: ({ request }) => {
 				const state = this.state();
 				if (request.operation === "list") {
-					return this.active().map(({ name, description, id }) => ({
-						name,
-						description,
-						revision: id,
-					}));
+					return this.active()
+						.filter((draft) => !blockedDraft(draft))
+						.map(({ name, description, id }) => ({
+							name,
+							description,
+							revision: id,
+						}));
 				}
 				if (request.operation === "read") {
 					const revision = current(state, request.name);
+					if (revision?.draft && blockedDraft(revision.draft)) {
+						return { error: INSTRUCTION_BLOCKED };
+					}
 					return revision?.draft
 						? { revision: revision.id, procedure: revision.draft.body }
 						: { error: "No active skill by that name." };
@@ -81,7 +93,11 @@ export class Skills {
 					return { error: "Skill proposal or revision capacity reached." };
 				}
 				const { name, description, body, reason } = request;
-				const id = this.propose(state, { name, description, body, reason });
+				const draft = { name, description, body, reason };
+				if (blockedDraft(draft) || blockedInstruction(reason)) {
+					return { error: INSTRUCTION_BLOCKED };
+				}
+				const id = this.propose(state, draft);
 				return { pending: id, review: `/skills review ${id}` };
 			},
 		});
@@ -100,9 +116,12 @@ export class Skills {
 		} catch {
 			return "I couldn't read that file. It may be missing or too large.";
 		}
+		if (blockedInstruction(text)) {
+			return INSTRUCTION_BLOCKED;
+		}
 		const parsed = parseSkill(text);
 		if (!parsed.ok) {
-			return `That isn't a skill: ${parsed.error.message}`;
+			return "That isn't a skill with valid frontmatter.";
 		}
 		const { name, description, body } = parsed.value;
 		if (!skillName.safeParse(name).success || text.length > MAX_FILE_CHARS || !body.trim()) {
@@ -159,6 +178,9 @@ export class Skills {
 				return "Skill revision capacity reached.";
 			}
 			const previous = state.revisions.find((entry) => entry.id === revision.parent);
+			if (previous?.draft && blockedDraft(previous.draft)) {
+				return INSTRUCTION_BLOCKED;
+			}
 			const restored = {
 				id: crypto.randomUUID(),
 				name: revision.name,
@@ -177,6 +199,12 @@ export class Skills {
 			return "That proposal is no longer pending.";
 		}
 		const { draft, base } = proposal;
+		if (
+			(action === "review" || action === "approve") &&
+			(blockedDraft(draft) || blockedInstruction(draft.reason))
+		) {
+			return `${INSTRUCTION_BLOCKED} Use /skills reject ${id}.`;
+		}
 		if (action === "review") {
 			return [
 				`Proposal ${id}`,

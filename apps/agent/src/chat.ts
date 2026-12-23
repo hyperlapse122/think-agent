@@ -9,6 +9,11 @@ import type { Waiting } from "./approvals.ts";
 import { browserOpenAction } from "./browser.ts";
 import type { BrowserRequest } from "./browser.ts";
 import type { Outgoing } from "./deliveries.ts";
+import {
+	blockedInstruction,
+	blockedInstructionFields,
+	INSTRUCTION_BLOCKED,
+} from "./instruction-scan.ts";
 import { mcpAskAction } from "./mcp.ts";
 import type { McpCall } from "./mcp.ts";
 import { createModel } from "./model.ts";
@@ -24,6 +29,15 @@ const MAX_STEPS = 30;
 // Compaction doesn't count what the blocks added to the messages.
 const MAX_REMINDER_CHARS = 40_000;
 const PROMPT_SHAPE_KEY = "prompt-shape";
+const CONTEXT_REMINDER = `These context blocks changed after the system prompt was written. Their current values below replace the ones in the system prompt.\n\n${"═".repeat(46)}\n`;
+const INSTRUCTION_TOOLS = new Set([
+	"skills",
+	"mcp",
+	"codemode",
+	"search_context",
+	"set_context",
+	"memory_admin",
+]);
 
 /** The conversation that the Assistant holds itself. It always exists. */
 export const MAIN = "main";
@@ -150,7 +164,7 @@ export abstract class Chat extends Think<Env> {
 		await super.onStart();
 		// Think keeps the system prompt it recorded with the conversation, so rebuild it once when
 		// its blocks change.
-		const shape = this.env.SECOND_BRAIN ? "soul+memory+skills" : "soul+skills";
+		const shape = this.env.SECOND_BRAIN ? "soul+memory+skills:scan" : "soul+skills:scan";
 		if (this.ctx.storage.kv.get(PROMPT_SHAPE_KEY) !== shape) {
 			await this.context.refreshSystemPrompt();
 			this.ctx.storage.kv.put(PROMPT_SHAPE_KEY, shape);
@@ -269,6 +283,7 @@ export abstract class Chat extends Think<Env> {
 	}
 
 	override async beforeTurn({
+		system,
 		tools,
 		requestId,
 		continuation,
@@ -304,11 +319,60 @@ export abstract class Chat extends Think<Env> {
 			);
 		}
 		return {
+			...(blockedInstruction(system) && { instructions: this.getSystemPrompt() }),
 			model: createModel(this.env, this.meter, selection),
 			maxOutputTokens: 16_000,
 			maxSteps: MAX_STEPS,
 			...modelOptions(selection),
 		};
+	}
+
+	override beforeStep({ messages }: Parameters<Think<Env>["beforeStep"]>[0]) {
+		let changed = false;
+		const scanned = messages.map((message) => {
+			if (message.role === "user" && Array.isArray(message.content)) {
+				return {
+					...message,
+					content: message.content.map((part) => {
+						if (
+							part.type !== "text" ||
+							!part.text.startsWith(CONTEXT_REMINDER) ||
+							!blockedInstruction(part.text) ||
+							this.messages.some(
+								(item) =>
+									item.role === "user" &&
+									item.parts.some(
+										(original) => original.type === "text" && original.text === part.text,
+									),
+							)
+						) {
+							return part;
+						}
+						changed = true;
+						return { ...part, text: INSTRUCTION_BLOCKED };
+					}),
+				};
+			}
+			if (message.role !== "tool") {
+				return message;
+			}
+			return {
+				...message,
+				content: message.content.map((part) => {
+					if (
+						part.type !== "tool-result" ||
+						(!INSTRUCTION_TOOLS.has(part.toolName) &&
+							!part.toolName.startsWith("second_brain__")) ||
+						!blockedInstructionFields(part.output)
+					) {
+						return part;
+					}
+					changed = true;
+					return { ...part, output: { type: "error-text" as const, value: INSTRUCTION_BLOCKED } };
+				}),
+			};
+		});
+		return changed ? { messages: scanned } : undefined;
 	}
 
 	override async afterToolCall({

@@ -1,4 +1,5 @@
 import type { ContextConfig } from "agents/context";
+import { blockedInstruction, INSTRUCTION_BLOCKED, requireScanned } from "./instruction-scan.ts";
 
 const KEY = "SOUL.md";
 const COPY_KEY = "soul:copy";
@@ -36,6 +37,7 @@ export class Soul {
 		if (!text.trim()) {
 			throw new Error("SOUL.md can't be empty.");
 		}
+		requireScanned(text);
 		const current = await this.read();
 		if (current.etag === etag && current.text === text) {
 			return etag;
@@ -58,13 +60,18 @@ export class Soul {
 		const current = await this.read();
 		const { text, previous, etag } = current;
 		if (!action) {
-			return text;
+			return blockedInstruction(text)
+				? `${INSTRUCTION_BLOCKED} Use /soul undo to restore an earlier revision.`
+				: text;
 		}
 		const before = previous && (await this.bucket.get(previous));
 		if (!before) {
 			return "There is no earlier SOUL.md.";
 		}
 		const restored = await before.text();
+		if (blockedInstruction(restored)) {
+			return INSTRUCTION_BLOCKED;
+		}
 		await this.archive(current);
 		await this.replace(restored, before.customMetadata?.previous, etag);
 		return `Restored this SOUL.md:\n\n${restored}`;
@@ -122,13 +129,18 @@ export function soulBlock(
 						}),
 					]);
 					seen = { etag };
+					if (blockedInstruction(text)) {
+						kv.delete(COPY_KEY);
+						return DEFAULT_SOUL;
+					}
 					kv.put(COPY_KEY, text);
 					return text;
-				} catch (error) {
+				} catch {
 					// Think reads the blocks as the object starts, where a throw or a long wait would stop it.
-					console.error("SOUL.md can't be read", error);
+					console.error("SOUL.md can't be read");
 					seen = undefined;
-					return kv.get<string>(COPY_KEY) ?? DEFAULT_SOUL;
+					const copy = kv.get<string>(COPY_KEY);
+					return copy && !blockedInstruction(copy) ? copy : DEFAULT_SOUL;
 				}
 			},
 			async set(text: string) {
