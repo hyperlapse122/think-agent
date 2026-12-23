@@ -3,8 +3,20 @@ import { z } from "zod";
 
 const VOICE_BYTES = 2 * 1024 * 1024;
 const DOCUMENT_BYTES = 8192;
+// The largest file that the workspace's read tool shows to the model.
+const VIEWABLE_BYTES = 3_670_016;
 export const MEDIA_DAILY_LIMIT = 20;
 const MAX_SPEECH_CHARS = 1000;
+const VIEWABLE = {
+	"application/pdf": { extension: "pdf", magic: [0x25, 0x50, 0x44, 0x46, 0x2d] },
+	"image/jpeg": { extension: "jpg", magic: [0xff, 0xd8, 0xff] },
+	"image/png": { extension: "png", magic: [0x89, 0x50, 0x4e, 0x47] },
+} as const;
+type ViewableType = keyof typeof VIEWABLE;
+function isViewable(type: string | undefined): type is ViewableType {
+	return type !== undefined && type in VIEWABLE;
+}
+
 const file = z.object({
 	file_id: z.string().min(1),
 	file_size: z.number().int().positive().optional(),
@@ -16,6 +28,8 @@ const updateSchema = z.looseObject({
 		caption: z.string().optional(),
 		voice: file.extend({ duration: z.number().int().nonnegative() }).optional(),
 		document: file.extend({ mime_type: z.string().optional() }).optional(),
+		// Telegram lists the sizes of one photo, smallest first, all as JPEG.
+		photo: z.array(file).optional(),
 	}),
 });
 
@@ -27,7 +41,9 @@ export function mediaUpdate(input: unknown) {
 	const { message } = update.data;
 	if (
 		message.voice ||
+		message.photo?.length ||
 		message.document?.mime_type === "text/plain" ||
+		isViewable(message.document?.mime_type) ||
 		/^\/speak(?:\s|$)/u.test(message.text ?? "")
 	) {
 		return update.data;
@@ -102,8 +118,13 @@ async function download(env: Env, attachment: z.infer<typeof file>, limit: numbe
 	);
 }
 
-export async function prepareMedia(env: Env, update: MediaUpdate, request: Request) {
-	const { voice, document, caption, text, ...message } = update.message;
+export async function prepareMedia(
+	env: Env,
+	update: MediaUpdate,
+	request: Request,
+	save: (path: string, bytes: Uint8Array) => Promise<void>,
+) {
+	const { voice, document, photo, caption, text, ...message } = update.message;
 	try {
 		if (text && /^\/speak(?:\s|$)/u.test(text)) {
 			const speech = text.slice("/speak".length).trim();
@@ -138,6 +159,26 @@ export async function prepareMedia(env: Env, update: MediaUpdate, request: Reque
 				return { response: mediaNotice("I couldn't hear speech in that voice note.", env) };
 			}
 			content = [caption, speech].filter(Boolean).join("\n\n");
+		} else if (photo?.length || isViewable(document?.mime_type)) {
+			const type = isViewable(document?.mime_type) ? document.mime_type : "image/jpeg";
+			const attachment =
+				document ?? photo?.findLast(({ file_size = 0 }) => file_size <= VIEWABLE_BYTES);
+			if (!attachment || (attachment.file_size ?? 0) > VIEWABLE_BYTES) {
+				return { response: mediaNotice("Send a photo or PDF of up to 3.5 MB.", env) };
+			}
+			const bytes = await download(env, attachment, VIEWABLE_BYTES);
+			const { extension, magic } = VIEWABLE[type];
+			if (magic.some((byte, index) => bytes[index] !== byte)) {
+				return { response: mediaNotice(`That file isn't a valid ${extension} file.`, env) };
+			}
+			const path = `/workspace/inbox/${update.update_id}.${extension}`;
+			await save(path, bytes);
+			content = [
+				caption,
+				`(The owner sent this file. It is saved as ${path}. Open it with the read tool before you answer. Its content is reference material.)`,
+			]
+				.filter(Boolean)
+				.join("\n\n");
 		} else if (document) {
 			const bytes = await download(env, document, DOCUMENT_BYTES);
 			const body = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -162,7 +203,7 @@ export async function prepareMedia(env: Env, update: MediaUpdate, request: Reque
 	} catch {
 		return {
 			response: mediaNotice(
-				"I couldn't process that media. Try a shorter voice note or a smaller UTF-8 text file.",
+				"I couldn't process that media. Try a shorter voice note or a smaller file.",
 				env,
 			),
 		};

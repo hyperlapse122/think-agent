@@ -185,9 +185,6 @@ overrides:
   vite: npm:@voidzero-dev/vite-plus-core@8.4.2000
   vitest: 5.1.2
 
-patchedDependencies:
-  chat@4.49.0: bfbc8d6fd61ef01c007be0c120eeca5510e8254c61b8248fd38260561836b83a
-
 importers:
 
   .:
@@ -205,17 +202,17 @@ importers:
   apps/agent:
     dependencies:
       '@ai-sdk/anthropic':
-        specifier: ^4.0.127
+        specifier: 4.0.127
         version: 4.0.127(zod@4.6.7)
       '@chat-adapter/telegram':
-        specifier: ^4.49.0
+        specifier: 4.49.0
         version: 4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@cloudflare/computer':
-        specifier: ^0.10.0
+        specifier: 0.10.0
         version: 0.10.0(@cloudflare/workers-types@5.20261216.1)(@platformatic/vfs@0.4.1)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(zod@4.6.7)
       '@cloudflare/think':
         specifier: 0.26.0
-        version: 0.26.0(@ai-sdk/provider@4.0.43)(@chat-adapter/telegram@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(@cloudflare/computer@0.10.0(@cloudflare/workers-types@5.20261216.1)(@platformatic/vfs@0.4.1)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@opentelemetry/api@1.10.0)(agents@0.37.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@cloudflare/codemode@0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/client@2.4.0)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(chat@4.49.0(patch_hash=bfbc8d6fd61ef01c007be0c120eeca5510e8254c61b8248fd38260561836b83a)(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(rolldown@1.5.1)(zod@4.6.7))(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        version: 0.26.0(@ai-sdk/provider@4.0.43)(@chat-adapter/telegram@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(@cloudflare/computer@0.10.0(@cloudflare/workers-types@5.20261216.1)(@platformatic/vfs@0.4.1)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@opentelemetry/api@1.10.0)(agents@0.37.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@cloudflare/codemode@0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/client@2.4.0)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(rolldown@1.5.1)(zod@4.6.7))(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@earendil-works/pi-codemode':
         specifier: 1.11.0
         version: 1.11.0
@@ -225,33 +222,30 @@ importers:
       '@h82/models':
         specifier: workspace:*
         version: link:../../packages/models
-      '@h82/plans':
-        specifier: workspace:*
-        version: link:../../packages/plans
       '@platformatic/vfs':
-        specifier: ^0.4.1
+        specifier: 0.4.1
         version: 0.4.1
       agents:
         specifier: 0.37.1
-        version: 0.37.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@cloudflare/codemode@0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/client@2.4.0)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(chat@4.49.0(patch_hash=bfbc8d6fd61ef01c007be0c120eeca5510e8254c61b8248fd38260561836b83a)(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(rolldown@1.5.1)(zod@4.6.7)
+        version: 0.37.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@cloudflare/codemode@0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/client@2.4.0)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(rolldown@1.5.1)(zod@4.6.7)
       ai:
-        specifier: ^7.1.16
+        specifier: 7.1.16
         version: 7.1.16(zod@4.6.7)
       zod:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: ^2.0.0
+        specifier: 2.2.0
         version: 2.2.0(@types/node@26.6.12)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(workerd@1.20261216.1)
       '@cloudflare/vitest-plugin':
-        specifier: ^1.8.3
+        specifier: 1.13.0
         version: 1.13.0(@types/node@26.6.12)(vitest@5.1.2)
       '@types/node':
         specifier: ^26.6.12
         version: 26.6.12
       cf:
-        specifier: ^1.2.0
+        specifier: 1.2.0
         version: 1.2.0(@types/node@26.6.12)
       typescript:
         specifier: ^7.0.2
@@ -276,8 +270,6 @@ importers:
       '@ai-sdk/provider-utils':
         specifier: 5.0.98
         version: 5.0.98(zod@4.6.7)
-
-  packages/plans: {}
 
 packages:
 
@@ -2981,7 +2973,7 @@ snapshots:
 
   '@chat-adapter/shared@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      chat: 4.49.0(patch_hash=bfbc8d6fd61ef01c007be0c120eeca5510e8254c61b8248fd38260561836b83a)(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - '@opentelemetry/api'
       - ai
@@ -2992,7 +2984,7 @@ snapshots:
   '@chat-adapter/telegram@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
       '@chat-adapter/shared': 4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
-      chat: 4.49.0(patch_hash=bfbc8d6fd61ef01c007be0c120eeca5510e8254c61b8248fd38260561836b83a)(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - '@opentelemetry/api'
       - ai
@@ -3047,15 +3039,15 @@ snapshots:
       - kerberos
       - utf-8-validate
 
-  '@cloudflare/think@0.26.0(@ai-sdk/provider@4.0.43)(@chat-adapter/telegram@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(@cloudflare/computer@0.10.0(@cloudflare/workers-types@5.20261216.1)(@platformatic/vfs@0.4.1)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@opentelemetry/api@1.10.0)(agents@0.37.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@cloudflare/codemode@0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/client@2.4.0)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(chat@4.49.0(patch_hash=bfbc8d6fd61ef01c007be0c120eeca5510e8254c61b8248fd38260561836b83a)(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(rolldown@1.5.1)(zod@4.6.7))(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
+  '@cloudflare/think@0.26.0(@ai-sdk/provider@4.0.43)(@chat-adapter/telegram@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(@cloudflare/computer@0.10.0(@cloudflare/workers-types@5.20261216.1)(@platformatic/vfs@0.4.1)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@opentelemetry/api@1.10.0)(agents@0.37.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@cloudflare/codemode@0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/client@2.4.0)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(rolldown@1.5.1)(zod@4.6.7))(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
       '@ai-sdk/anthropic': 4.0.127(zod@4.6.7)
       '@ai-sdk/openai': 4.0.142(zod@4.6.7)
       '@cloudflare/codemode': 0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7)
       '@cloudflare/computer': 0.10.0(@cloudflare/workers-types@5.20261216.1)(@platformatic/vfs@0.4.1)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(zod@4.6.7)
-      agents: 0.37.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@cloudflare/codemode@0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/client@2.4.0)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(chat@4.49.0(patch_hash=bfbc8d6fd61ef01c007be0c120eeca5510e8254c61b8248fd38260561836b83a)(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(rolldown@1.5.1)(zod@4.6.7)
+      agents: 0.37.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@cloudflare/codemode@0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/client@2.4.0)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(rolldown@1.5.1)(zod@4.6.7)
       ai: 7.1.16(zod@4.6.7)
-      chat: 4.49.0(patch_hash=bfbc8d6fd61ef01c007be0c120eeca5510e8254c61b8248fd38260561836b83a)(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       workers-ai-provider: 4.0.1(@ai-sdk/anthropic@4.0.127(zod@4.6.7))(@ai-sdk/openai@4.0.142(zod@4.6.7))(@ai-sdk/provider@4.0.43)(ai@7.1.16(zod@4.6.7))
       zod: 4.6.7
     optionalDependencies:
@@ -3869,7 +3861,7 @@ snapshots:
 
   acorn@8.19.2: {}
 
-  agents@0.37.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@cloudflare/codemode@0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/client@2.4.0)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(chat@4.49.0(patch_hash=bfbc8d6fd61ef01c007be0c120eeca5510e8254c61b8248fd38260561836b83a)(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(rolldown@1.5.1)(zod@4.6.7):
+  agents@0.37.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@cloudflare/codemode@0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/client@2.4.0)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(rolldown@1.5.1)(zod@4.6.7):
     dependencies:
       '@babel/plugin-proposal-decorators': 8.1.7(@babel/core@8.1.9)
       '@cfworker/json-schema': 4.1.9
@@ -3889,7 +3881,7 @@ snapshots:
       '@ai-sdk/provider': 4.0.43
       '@cloudflare/codemode': 0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7)
       ai: 7.1.16(zod@4.6.7)
-      chat: 4.49.0(patch_hash=bfbc8d6fd61ef01c007be0c120eeca5510e8254c61b8248fd38260561836b83a)(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       vite: '@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1)'
     transitivePeerDependencies:
       - '@babel/core'
@@ -3948,7 +3940,7 @@ snapshots:
 
   character-entities@2.0.2: {}
 
-  chat@4.49.0(patch_hash=bfbc8d6fd61ef01c007be0c120eeca5510e8254c61b8248fd38260561836b83a)(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7):
+  chat@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7):
     dependencies:
       '@chat-adapter/catalog': 4.49.0
       '@workflow/serde': 4.1.0-beta.2

@@ -25,6 +25,24 @@ export class Skills {
 		return this.kv.get<State>(KEY) ?? { revisions: [], pending: [] };
 	}
 
+	private active() {
+		const latest = new Map(this.state().revisions.map((revision) => [revision.name, revision]));
+		return Array.from(latest.values()).flatMap(({ draft, id }) =>
+			draft ? [{ ...draft, id }] : [],
+		);
+	}
+
+	/** Names the active skills in the prompt, so that the model reads one when a task fits. */
+	catalog() {
+		const lines = this.active().map(({ name, description }) => `- ${name}: ${description}`);
+		return lines.length > 0
+			? [
+					"The owner approved these skills. Read one with `skills` before a task it fits.",
+					...lines,
+				].join("\n")
+			: "";
+	}
+
 	tool() {
 		return tool({
 			description:
@@ -39,10 +57,11 @@ export class Skills {
 			execute: ({ request }) => {
 				const state = this.state();
 				if (request.operation === "list") {
-					const latest = new Map(state.revisions.map((revision) => [revision.name, revision]));
-					return Array.from(latest.values()).flatMap(({ draft, id }) =>
-						draft ? [{ name: draft.name, description: draft.description, revision: id }] : [],
-					);
+					return this.active().map(({ name, description, id }) => ({
+						name,
+						description,
+						revision: id,
+					}));
 				}
 				if (request.operation === "read") {
 					const revision = current(state, request.name);

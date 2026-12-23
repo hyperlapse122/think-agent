@@ -44,7 +44,7 @@ it("deduplicates concurrent submissions and sends plain text only to the owner",
 	expect((await submit(body)).status).toBe(200);
 });
 
-const batch = (id: number) => ({ id: `batch-${id}`, text: "completed" });
+const batch = (id: number) => ({ id: `batch-${id}`, text: "completed", mode: "notify" as const });
 
 it("caps distinct events while still acknowledging accepted IDs", async () => {
 	fakeTelegram();

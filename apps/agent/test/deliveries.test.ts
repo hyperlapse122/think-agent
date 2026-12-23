@@ -1,0 +1,140 @@
+import "../src/index.ts";
+import { getAgentByName } from "agents";
+import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
+import { exports } from "cloudflare:workers";
+import { expect, it, vi } from "vite-plus/test";
+import type { Outgoing } from "../src/deliveries.ts";
+import { deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
+
+vi.mock("../src/model.ts", async () => ({
+	createModel: (await import("./harness.ts")).createModel,
+}));
+
+resetFakes();
+
+const main = () => getAgentByName(exports.Assistant, "main");
+
+async function tell(message: Partial<Outgoing> & { key: string }) {
+	return runInDurableObject(await main(), (instance) =>
+		instance.tell({ kind: "alert", text: message.key, ...message }),
+	);
+}
+
+async function stateOf(key: string) {
+	return runInDurableObject(
+		await main(),
+		(_instance, { storage }) =>
+			storage.sql
+				.exec<{ id: number; state: string; parts: string }>(
+					"SELECT id, state, parts FROM deliveries WHERE key = ?",
+					key,
+				)
+				.toArray()[0],
+	);
+}
+
+async function command(id: number, text: string) {
+	return (await (await deliver(update(id, text))).json<{ text: string }>()).text;
+}
+
+/** Answers `sendMessage` with `respond`, and records the texts. */
+function telegramThat(respond: (attempt: number) => Response | Promise<Response>) {
+	const texts: Array<string> = [];
+	vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+		texts.push((await new Request(input, init).json<{ text: string }>()).text);
+		return respond(texts.length);
+	});
+	return texts;
+}
+const accepted = () => Response.json({ ok: true, result: {} });
+const rejected = (code: number, retryAfter?: number) =>
+	Response.json(
+		{ ok: false, error_code: code, parameters: { retry_after: retryAfter } },
+		{ status: code },
+	);
+
+it("sends one message for a key and forgets its text", async () => {
+	const texts = telegramThat(accepted);
+	expect(await tell({ key: "once" })).toBe(true);
+	expect(await tell({ key: "once" })).toBe(false);
+	await vi.waitFor(async () => expect(await stateOf("once")).toMatchObject({ state: "sent" }));
+	expect(texts).toEqual(["once"]);
+	expect((await stateOf("once"))?.parts).toBe("[]");
+});
+
+it("splits a long text and never cuts an emoji", async () => {
+	const texts = telegramThat(accepted);
+	const text = `${"a".repeat(3999)}🎉${"b".repeat(4000)}`;
+	await tell({ key: "long", text });
+	await vi.waitFor(async () => expect(await stateOf("long")).toMatchObject({ state: "sent" }));
+	expect(texts.join("")).toBe(text);
+	expect(texts.every((part) => part.length <= 4000 && part.isWellFormed())).toBe(true);
+});
+
+it("waits out a rate limit, and gives up on a permanent rejection", async () => {
+	const texts = telegramThat((attempt) => (attempt === 1 ? rejected(429, 1) : accepted()));
+	await tell({ key: "limited" });
+	await vi.waitFor(async () => expect(await stateOf("limited")).toMatchObject({ state: "sent" }), {
+		timeout: 8000,
+	});
+	expect(texts).toHaveLength(2);
+
+	telegramThat(() => rejected(400));
+	await tell({ key: "refused" });
+	await vi.waitFor(async () => expect(await stateOf("refused")).toMatchObject({ state: "failed" }));
+});
+
+it("marks a send that a restart cut off as uncertain, and resends it only on command", async () => {
+	const never = Promise.withResolvers<Response>();
+	const texts = telegramThat(() => never.promise);
+	await tell({ key: "cut" });
+	await vi.waitFor(() => expect(texts).toHaveLength(1));
+	await abortAllDurableObjects();
+	const after = telegramThat(accepted);
+	await vi.waitFor(async () => expect(await stateOf("cut")).toMatchObject({ state: "uncertain" }), {
+		timeout: 8000,
+	});
+	expect(after).toHaveLength(0);
+
+	const id = (await stateOf("cut"))?.id;
+	expect(await command(801, "/deliveries")).toContain(`${id} uncertain alert: cut`);
+	expect(await command(802, `/deliveries resend ${id}`)).toBe(`Resending delivery ${id}.`);
+	await vi.waitFor(() => expect(after).toEqual(["cut"]));
+	expect(await command(803, `/deliveries resend ${id}`)).toContain("isn't failed or uncertain");
+	expect(model.prompts).toHaveLength(0);
+});
+
+it("sends a waiting message after a restart", async () => {
+	const texts = telegramThat(accepted);
+	await tell({ key: "later", notBefore: Date.now() + 2000 });
+	await abortAllDurableObjects();
+	await stateOf("later");
+	expect(texts).toHaveLength(0);
+	await vi.waitFor(() => expect(texts).toEqual(["later"]), { timeout: 8000 });
+});
+
+it("treats a lost connection as uncertain", async () => {
+	telegramThat(() => {
+		throw new Error("connection reset");
+	});
+	await tell({ key: "lost" });
+	await vi.waitFor(async () => expect(await stateOf("lost")).toMatchObject({ state: "uncertain" }));
+	const id = (await stateOf("lost"))?.id;
+	expect(await command(804, `/deliveries dismiss ${id}`)).toBe(`Dismissed delivery ${id}.`);
+	expect(await stateOf("lost")).toMatchObject({ state: "cancelled" });
+});
+
+it("runs an event task as a turn and sends the result once", async () => {
+	const sent = fakeTelegram();
+	model.answer = "Build failure explained";
+	const event = { id: "build-7", text: "Explain the failed build", mode: "task" as const };
+	const assistant = await main();
+	expect(await assistant.enqueueOwnerEvent(event)).toBe(202);
+	expect(await assistant.enqueueOwnerEvent(event)).toBe(200);
+	await vi.waitFor(() => expect(sent.join()).toContain("Build failure explained"), {
+		timeout: 5000,
+	});
+	await scheduler.wait(300);
+	expect(sent).toHaveLength(1);
+	expect(model.prompts).toHaveLength(1);
+});

@@ -2,7 +2,7 @@ import "../src/index.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { Skills } from "../src/skills.ts";
-import { env, exports } from "cloudflare:workers";
+import { exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 import { ask, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
@@ -13,57 +13,6 @@ vi.mock("../src/model.ts", async () => ({
 
 resetFakes();
 const zResponse = z.object({ text: z.string() });
-
-it("discovers only granted actions and applies the web URL gate", async () => {
-	const sent = fakeTelegram();
-	const search = vi.spyOn(env.AI, "websearch").mockImplementation(async ({ query }) =>
-		Response.json({
-			items: [
-				{
-					url: "https://example.org/result",
-					title: "Plugin result",
-					description: "Search returned through the plugin",
-				},
-			],
-			metadata: { query, requestId: "test-plugin", latencyMs: 1 },
-		}),
-	);
-	model.toolCalls.push(
-		{ toolName: "extensions", input: { request: { operation: "discover" } } },
-		{
-			toolName: "extensions",
-			input: {
-				request: {
-					operation: "invoke",
-					action: "research.search",
-					input: { query: "public source" },
-				},
-			},
-		},
-		{
-			toolName: "extensions",
-			input: {
-				request: {
-					operation: "invoke",
-					action: "research.read",
-					input: { url: "https://example.org/private" },
-				},
-			},
-		},
-		{
-			toolName: "extensions",
-			input: { request: { operation: "invoke", action: "second_brain.remember", input: {} } },
-		},
-	);
-	await ask(400, "Find a source", sent);
-	const prompt = model.prompts.at(-1);
-	expect(search).toHaveBeenCalledOnce();
-	expect(prompt).toContain("Plugin result");
-	expect(prompt).toContain("research.search");
-	expect(prompt).toContain("inputSchema");
-	expect(prompt).toContain("Only exact URLs");
-	expect(prompt).toContain("Unknown or unavailable plugin action");
-});
 
 it("requires owner review, prevents stale approval, and restores a previous revision", async () => {
 	const sent = fakeTelegram();
@@ -105,6 +54,8 @@ it("requires owner review, prevents stale approval, and restores a previous revi
 	);
 	expect(await command("/skills pending")).toContain(first);
 	expect(await command(`/skills approve ${first}`)).toContain("Activated briefing");
+	await ask(messageId++, "Good morning", sent);
+	expect(model.prompts.at(-1)).toContain("briefing: Prepare a daily briefing");
 
 	const second = await propose("Lead with weather.");
 	const stale = await propose("Lead with tasks.");

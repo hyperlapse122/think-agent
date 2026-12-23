@@ -27,6 +27,7 @@ function worker(
 			// Deployed Workers reach this class through ctx.exports; the test runner needs a binding.
 			durableObjects: {
 				MESSENGER_STATE: { className: "ThinkMessengerStateAgent", useSQLite: true },
+				DELEGATE: { className: "Delegate", useSQLite: true },
 			},
 			bindings: {
 				AI_GATEWAY_ID: "think-agent",
@@ -38,6 +39,7 @@ function worker(
 				TELEGRAM_OWNER_ID: "42",
 				TELEGRAM_WEBHOOK_SECRET: "test-secret",
 				OWNER_EVENT_SECRET: "event-secret",
+				OWNER_BACKUP_SECRET: "backup-secret",
 			},
 		},
 	});
@@ -57,13 +59,21 @@ export default defineConfig({
 					include: [
 						"test/telegram.test.ts",
 						"test/telegram-restarts.test.ts",
-						"test/plans.test.ts",
-						"test/plans-restarts.test.ts",
 						"test/channels.test.ts",
 						"test/second-brain.test.ts",
 						"test/prompt-refresh.test.ts",
-						"test/extensions.test.ts",
-						"test/operations.test.ts",
+						"test/skills.test.ts",
+						"test/status.test.ts",
+						"test/approvals.test.ts",
+						"test/delegate.test.ts",
+						"test/monitors.test.ts",
+						"test/deliveries.test.ts",
+						"test/migrate.test.ts",
+						"test/checkpoints.test.ts",
+						"test/transcript.test.ts",
+						"test/backup.test.ts",
+						"test/mcp.test.ts",
+						"test/staging-check.test.ts",
 						"test/events.test.ts",
 					],
 					testTimeout,

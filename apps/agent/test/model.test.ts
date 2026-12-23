@@ -50,6 +50,10 @@ function fake(modelId: string, parts: Array<Part>) {
 	} satisfies Model;
 }
 
+function fakeMeter() {
+	return { admit: vi.fn(), settle: vi.fn() };
+}
+
 async function collect(model: Model) {
 	const { stream } = await model.doStream({ prompt: [] });
 	const parts: Array<Part> = [];
@@ -66,15 +70,18 @@ describe("model routing", () => {
 			{ type: "error", error: failure(503) },
 		]);
 		const fallback = fake("fallback", [{ type: "stream-start", warnings: [] }, output, finish]);
-		const recordUsage = vi.fn();
+		const meter = fakeMeter();
 		const model = routeModel(primary, {
 			fallback: { model: fallback, capabilities: new Set() },
-			recordUsage,
+			meter,
 		});
 		expect(await collect(model)).toEqual([{ type: "stream-start", warnings: [] }, output, finish]);
 		expect(primary.doStream).toHaveBeenCalledTimes(1);
 		expect(fallback.doStream).toHaveBeenCalledTimes(1);
-		expect(recordUsage).toHaveBeenCalledExactlyOnceWith(fallback, usage);
+		expect(meter.settle.mock.calls).toEqual([
+			[{ prompt: [] }, primary, undefined],
+			[{ prompt: [] }, fallback, usage],
+		]);
 	});
 
 	it("recognizes Anthropic overload events from a successful HTTP response", async () => {
@@ -89,7 +96,7 @@ describe("model routing", () => {
 		const fallback = fake("fallback", [output, finish]);
 		const model = routeModel(primary, {
 			fallback: { model: fallback, capabilities: new Set() },
-			recordUsage: vi.fn(),
+			meter: fakeMeter(),
 		});
 		expect(await collect(model)).toEqual([output, finish]);
 		expect(fallback.doStream).toHaveBeenCalledTimes(1);
@@ -108,7 +115,7 @@ describe("model routing", () => {
 		const fallback = fake("fallback", []);
 		const model = routeModel(fake("primary", parts), {
 			fallback: { model: fallback, capabilities: new Set() },
-			recordUsage: vi.fn(),
+			meter: fakeMeter(),
 		});
 		expect(await collect(model)).toEqual(parts);
 		expect(fallback.doStream).not.toHaveBeenCalled();
@@ -116,11 +123,15 @@ describe("model routing", () => {
 
 	it("caps both generation paths while honoring a lower caller limit", async () => {
 		const primary = fake("primary", [finish]);
-		const recordUsage = vi.fn();
-		const model = routeModel(primary, { maxOutputTokens: 100, recordUsage });
+		const meter = fakeMeter();
+		const model = routeModel(primary, { maxOutputTokens: 100, meter });
 		await model.doGenerate({ prompt: [], maxOutputTokens: 50 });
 		expect(primary.doGenerate).toHaveBeenCalledWith({ prompt: [], maxOutputTokens: 50 });
-		expect(recordUsage).toHaveBeenCalledExactlyOnceWith(primary, usage);
+		expect(meter.settle).toHaveBeenCalledExactlyOnceWith(
+			{ prompt: [], maxOutputTokens: 50 },
+			primary,
+			usage,
+		);
 		await collect(model);
 		expect(primary.doStream).toHaveBeenCalledWith({ prompt: [], maxOutputTokens: 100 });
 	});
@@ -132,7 +143,7 @@ describe("model routing", () => {
 		const fallback = fake("fallback", []);
 		const model = routeModel(primary, {
 			fallback: { model: fallback, capabilities: new Set() },
-			recordUsage: vi.fn(),
+			meter: fakeMeter(),
 		});
 		await expect(
 			model.doGenerate({
@@ -148,6 +159,33 @@ describe("model routing", () => {
 		expect(fallback.doGenerate).toHaveBeenCalledTimes(1);
 	});
 
+	it("keeps an image in a tool result away from a fallback that can't read files", async () => {
+		const primary = fake("primary", []);
+		primary.doGenerate.mockRejectedValue(failure(503));
+		const fallback = fake("fallback", []);
+		const model = routeModel(primary, {
+			fallback: { model: fallback, capabilities: new Set(["tools"] as const) },
+			meter: fakeMeter(),
+		});
+		const image = {
+			type: "file",
+			mediaType: "image/png",
+			data: { type: "data", data: "AAAA" },
+		} as const;
+		const output = { type: "content" as const, value: [image] };
+		await expect(
+			model.doGenerate({
+				prompt: [
+					{
+						role: "tool",
+						content: [{ type: "tool-result", toolCallId: "1", toolName: "read", output }],
+					},
+				],
+			}),
+		).rejects.toThrow("failed");
+		expect(fallback.doGenerate).not.toHaveBeenCalled();
+	});
+
 	it("stops after one failed fallback attempt", async () => {
 		const primary = fake("primary", []);
 		const fallback = fake("fallback", []);
@@ -156,11 +194,26 @@ describe("model routing", () => {
 		fallback.doStream.mockRejectedValue(lastError);
 		const model = routeModel(primary, {
 			fallback: { model: fallback, capabilities: new Set() },
-			recordUsage: vi.fn(),
+			meter: fakeMeter(),
 		});
 		await expect(model.doStream({ prompt: [] })).rejects.toBe(lastError);
 		expect(primary.doStream).toHaveBeenCalledTimes(1);
 		expect(fallback.doStream).toHaveBeenCalledTimes(1);
+	});
+
+	it("makes no call that the meter refuses, and settles one that the reader abandons", async () => {
+		const primary = fake("primary", [output, finish]);
+		const meter = fakeMeter();
+		const model = routeModel(primary, { meter });
+		const { stream } = await model.doStream({ prompt: [] });
+		await stream.cancel();
+		expect(meter.settle).toHaveBeenCalledExactlyOnceWith({ prompt: [] }, primary, undefined);
+
+		meter.admit.mockRejectedValue(new Error("over budget"));
+		await expect(model.doStream({ prompt: [] })).rejects.toThrow("over budget");
+		await expect(model.doGenerate({ prompt: [] })).rejects.toThrow("over budget");
+		expect(primary.doStream).toHaveBeenCalledTimes(1);
+		expect(primary.doGenerate).not.toHaveBeenCalled();
 	});
 
 	it("keeps fallback and budget opt-in and rejects invalid configuration", () => {

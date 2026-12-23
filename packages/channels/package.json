@@ -1,6 +1,7 @@
 {
 	"name": "@h82/channels",
 	"private": true,
+	"license": "MIT",
 	"files": [
 		"dist"
 	],

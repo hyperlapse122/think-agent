@@ -15,7 +15,19 @@ export type ModelRoute = {
 export type ModelPolicy = {
 	fallback?: ModelRoute;
 	maxOutputTokens?: number;
-	recordUsage: (model: LanguageModelV4, usage: LanguageModelV4Usage) => void;
+	meter: Meter;
+};
+
+/** Called around each attempt, so that a retry on the fallback counts too. */
+export type Meter = {
+	/** Throws to refuse the call. */
+	admit(call: LanguageModelV4CallOptions): void | Promise<void>;
+	/** Runs once for each admitted attempt. The usage is missing when the attempt failed. */
+	settle(
+		call: LanguageModelV4CallOptions,
+		model: LanguageModelV4,
+		usage?: LanguageModelV4Usage,
+	): void | Promise<void>;
 };
 
 function supports(route: ModelRoute, call: LanguageModelV4CallOptions) {
@@ -34,7 +46,14 @@ function supports(route: ModelRoute, call: LanguageModelV4CallOptions) {
 			!call.prompt.some(
 				(message) =>
 					message.role !== "system" &&
-					message.content.some((part) => part.type === "file" || part.type === "reasoning-file"),
+					message.content.some(
+						(part) =>
+							part.type === "file" ||
+							part.type === "reasoning-file" ||
+							(part.type === "tool-result" &&
+								part.output.type === "content" &&
+								part.output.value.some((output) => output.type === "file")),
+					),
 			))
 	);
 }
@@ -89,25 +108,59 @@ export function routeModel(primary: LanguageModelV4, policy: ModelPolicy): Langu
 		doGenerate(options) {
 			const call = limit(options);
 			return route(call, async (model) => {
-				const result = await model.doGenerate(call);
-				policy.recordUsage(model, result.usage);
-				return result;
+				await policy.meter.admit(call);
+				let usage: LanguageModelV4Usage | undefined;
+				try {
+					const result = await model.doGenerate(call);
+					usage = result.usage;
+					return result;
+				} finally {
+					await policy.meter.settle(call, model, usage);
+				}
 			});
 		},
 		doStream(options) {
 			const call = limit(options);
 			return route(call, async (model, probe) => {
-				const result = await model.doStream(call);
-				const observed = result.stream.pipeThrough(
-					new TransformStream<LanguageModelV4StreamPart, LanguageModelV4StreamPart>({
-						transform(part, controller) {
-							if (part.type === "finish") {
-								policy.recordUsage(model, part.usage);
+				await policy.meter.admit(call);
+				let settled = false;
+				async function settle(usage?: LanguageModelV4Usage) {
+					if (!settled) {
+						settled = true;
+						await policy.meter.settle(call, model, usage);
+					}
+				}
+				let result: Awaited<ReturnType<LanguageModelV4["doStream"]>>;
+				try {
+					result = await model.doStream(call);
+				} catch (error) {
+					await settle();
+					throw error;
+				}
+				const source = result.stream.getReader();
+				const observed = new ReadableStream<LanguageModelV4StreamPart>({
+					async pull(controller) {
+						try {
+							const { done, value } = await source.read();
+							if (done) {
+								await settle();
+								controller.close();
+								return;
 							}
-							controller.enqueue(part);
-						},
-					}),
-				);
+							if (value.type === "finish") {
+								await settle(value.usage);
+							}
+							controller.enqueue(value);
+						} catch (error) {
+							await settle();
+							controller.error(error);
+						}
+					},
+					async cancel(reason) {
+						await settle();
+						await source.cancel(reason);
+					},
+				});
 				if (!probe) {
 					return { ...result, stream: observed };
 				}

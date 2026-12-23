@@ -1,0 +1,115 @@
+import "../src/index.ts";
+import { getAgentByName } from "agents";
+import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
+import { exports } from "cloudflare:workers";
+import { expect, it, vi } from "vite-plus/test";
+import { ask, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
+
+vi.mock("../src/model.ts", async () => ({
+	createModel: (await import("./harness.ts")).createModel,
+}));
+
+resetFakes();
+
+const main = () => getAgentByName(exports.Assistant, "main");
+const start = (...tasks: Array<string>) => ({
+	toolName: "delegate",
+	input: { request: { operation: "start", goal: "Compare hosts", tasks } },
+});
+const childPrompts = () => model.prompts.filter((prompt) => prompt.includes("You do one task"));
+
+it("fans out, combines the results in one message and gives children no way to act", async () => {
+	const sent = fakeTelegram();
+	model.toolCalls.push(start("Check host A", "Check host B"));
+	await ask(1001, "Compare the hosts", sent);
+	await vi.waitFor(() => expect(model.prompts.at(-1)).toContain("Combine these results"), {
+		timeout: 10_000,
+	});
+	await vi.waitFor(() => expect(sent).toHaveLength(2), { timeout: 5000 });
+	await scheduler.wait(500);
+	expect(sent).toHaveLength(2);
+	expect(childPrompts()).toHaveLength(2);
+	const tools =
+		model.tools[
+			model.prompts.findIndex(
+				(prompt) => prompt.includes("Check host B") && prompt.includes("You do one task"),
+			)
+		];
+	expect(tools).toContain("web_search");
+	expect(tools).toContain("second_brain__recall");
+	expect(tools).not.toContain("second_brain__remember");
+	expect(tools).not.toContain("memory_admin");
+	expect(tools).not.toContain("delegate");
+});
+
+it("finishes once when a restart cuts the children off", { timeout: 60_000 }, async () => {
+	fakeTelegram();
+	model.toolCalls.push(start("Slow task C", "Slow task D"));
+	const gate = Promise.withResolvers<void>();
+	await deliver(update(1002, "Compare again"));
+	await vi.waitFor(() => expect(model.prompts).toHaveLength(1), { timeout: 5000 });
+	model.hold = gate.promise;
+	await vi.waitFor(() => expect(childPrompts().length).toBeGreaterThan(0), { timeout: 8000 });
+	await abortAllDurableObjects();
+	model.hold = undefined;
+	model.answer = "combined answer";
+	await runInDurableObject(await main(), () => {});
+	await vi.waitFor(
+		async () => {
+			const delivered = await runInDurableObject(await main(), (_instance, { storage }) =>
+				storage.sql
+					.exec(
+						`SELECT DISTINCT delegations.work, deliveries.state FROM delegations
+						JOIN deliveries ON deliveries.key = 'turn:delegate:' || delegations.work
+						WHERE task LIKE 'Slow task%' AND delegations.state = 'completed'`,
+					)
+					.toArray(),
+			);
+			expect(delivered).toMatchObject([{ state: "sent" }]);
+		},
+		{ timeout: 40_000, interval: 500 },
+	);
+	gate.resolve();
+});
+
+it("drops late results after a cancel", async () => {
+	fakeTelegram();
+	model.toolCalls.push(start("Task E", "Task F"));
+	const gate = Promise.withResolvers<void>();
+	await deliver(update(1003, "Compare once more"));
+	await vi.waitFor(() => expect(model.prompts).toHaveLength(1), { timeout: 5000 });
+	model.hold = gate.promise;
+	await vi.waitFor(() => expect(childPrompts()).toHaveLength(2), { timeout: 8000 });
+	const reply = await deliver(update(1004, "/stop"));
+	expect((await reply.json<{ text: string }>()).text).toBe("Stopped, with 2 delegated tasks.");
+	model.hold = undefined;
+	gate.resolve();
+	await scheduler.wait(1500);
+	const rows = await runInDurableObject(await main(), (_instance, { storage }) =>
+		storage.sql
+			.exec(
+				`SELECT delegations.state, result, deliveries.id FROM delegations
+				LEFT JOIN deliveries ON deliveries.key = 'turn:delegate:' || delegations.work
+				WHERE task IN ('Task E', 'Task F')`,
+			)
+			.toArray(),
+	);
+	const dropped = { state: "cancelled", result: null, id: null };
+	expect(rows).toEqual([dropped, dropped]);
+});
+
+it("stops the children at the budget of the run that started them", async () => {
+	const sent = fakeTelegram();
+	model.toolCalls.push(start("Task G", "Task H"));
+	await runInDurableObject(await main(), (instance, { storage }) => {
+		// Leave no room for a child's output after the first call.
+		storage.sql.exec("DELETE FROM runs");
+		void instance;
+	});
+	model.inputTokens = 995_000;
+	await deliver(update(1005, "Spend it all"));
+	await vi.waitFor(() => expect(sent.join()).toContain("limit of 1000000 tokens"), {
+		timeout: 10_000,
+	});
+	expect(childPrompts()).toHaveLength(0);
+});

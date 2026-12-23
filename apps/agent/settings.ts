@@ -9,6 +9,13 @@ function isTimeZone(name: string) {
 	}
 }
 
+const price = z.number().nonnegative();
+/** US dollars for a million tokens, by model ID. */
+const pricesSchema = z.record(
+	z.string(),
+	z.strictObject({ input: price, cached: price, output: price }),
+);
+
 const schema = z.object({
 	WORKER_NAME: z.string().default("think-agent"),
 	AI_GATEWAY_ID: z.string().default("think-agent"),
@@ -30,6 +37,23 @@ const schema = z.object({
 		.regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
 		.optional(),
 	SECOND_BRAIN_WORKER: z.string().default("second-brain"),
+	RUN_TOKEN_BUDGET: z.coerce.number().int().positive().default(1_000_000),
+	DAILY_TOKEN_BUDGET: z.coerce.number().int().positive().default(5_000_000),
+	MODEL_PRICES: z
+		.string()
+		.default("{}")
+		.transform((text, context) => {
+			try {
+				return pricesSchema.parse(JSON.parse(text));
+			} catch {
+				context.addIssue("Not JSON of the form in infra/.env.example");
+				return z.NEVER;
+			}
+		}),
+	OWNER_QUIET_HOURS: z
+		.string()
+		.regex(/^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/, "Not a range such as 22:00-07:00")
+		.optional(),
 	TELEGRAM_OWNER_MEDIA: z.enum(["true", "false"]).default("false"),
 	OWNER_TIME_ZONE: z
 		.string()

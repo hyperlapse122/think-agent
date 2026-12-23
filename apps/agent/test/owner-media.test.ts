@@ -1,5 +1,5 @@
 import "../src/index.ts";
-import { runInDurableObject } from "cloudflare:test";
+import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
@@ -11,7 +11,7 @@ vi.mock("../src/model.ts", async () => ({
 
 resetFakes();
 
-function fakeMedia(content = "notes") {
+function fakeMedia(content: string | Uint8Array<ArrayBuffer> = "notes") {
 	const sent = fakeTelegram();
 	const originalFetch = fetch;
 	const download = vi.fn(() => new Response(content));
@@ -84,6 +84,47 @@ it("adds UTF-8 text with its caption and rejects oversized streamed files", asyn
 	fakeMedia("x".repeat(8193));
 	const response = await deliver({ ...attachment, update_id: 107 });
 	expect(await response.text()).toContain("couldn't process");
+});
+
+const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+
+function withFile(id: number, fields: object) {
+	const {
+		message: { text: _text, ...message },
+		...body
+	} = update(id, "");
+	return { ...body, message: { ...message, ...fields } };
+}
+
+it("shows the model a photo, and keeps the file for a later question", async () => {
+	const { sent, download } = fakeMedia(JPEG);
+	const path = "/workspace/inbox/120.jpg";
+	model.toolCalls.push({ toolName: "read", input: { path } });
+	const photo = [
+		{ file_id: "small", file_size: 5 },
+		{ file_id: "large", file_size: 7 },
+	];
+	await deliver(withFile(120, { photo, caption: "What is this?" }));
+	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
+	expect(model.prompts[0]).toContain("What is this?");
+	expect(model.prompts[0]).toContain(path);
+	expect(model.prompts[1]).toContain('"mediaType":"image/jpeg"');
+	expect(download).toHaveBeenCalledTimes(1);
+
+	await abortAllDurableObjects();
+	model.toolCalls.push({ toolName: "read", input: { path } });
+	await ask(121, "What was in the corner?", sent);
+	expect(model.prompts.at(-1)?.match(/"mediaType":"image\/jpeg"/gu)?.length).toBeGreaterThan(0);
+});
+
+it("explains why it refuses a mislabeled or oversized file", async () => {
+	const { download } = fakeMedia("plain text");
+	const document = { file_id: "file", mime_type: "application/pdf" };
+	expect(await (await deliver(withFile(122, { document }))).text()).toContain("valid pdf");
+	const large = { ...document, file_size: 4_000_000 };
+	expect(await (await deliver(withFile(123, { document: large }))).text()).toContain("3.5 MB");
+	expect(download).toHaveBeenCalledTimes(1);
+	expect(model.prompts).toHaveLength(0);
 });
 
 it("synthesizes explicit speech and preserves the chat on failure", async () => {

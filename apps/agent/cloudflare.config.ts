@@ -49,12 +49,17 @@ export default defineConfig({
 			ASSISTANT_MAX_OUTPUT_TOKENS: bindings.text(
 				String(settings.ASSISTANT_MAX_OUTPUT_TOKENS ?? ""),
 			),
+			RUN_TOKEN_BUDGET: bindings.text(String(settings.RUN_TOKEN_BUDGET)),
+			DAILY_TOKEN_BUDGET: bindings.text(String(settings.DAILY_TOKEN_BUDGET)),
+			MODEL_PRICES: bindings.json(settings.MODEL_PRICES),
+			OWNER_QUIET_HOURS: bindings.text(settings.OWNER_QUIET_HOURS ?? ""),
 			OWNER_TIME_ZONE: bindings.text(settings.OWNER_TIME_ZONE),
 			TELEGRAM_OWNER_MEDIA: bindings.text(settings.TELEGRAM_OWNER_MEDIA),
 			TELEGRAM_BOT_TOKEN: bindings.secret(),
 			TELEGRAM_OWNER_ID: bindings.secret(),
 			TELEGRAM_WEBHOOK_SECRET: bindings.secret(),
 			OWNER_EVENT_SECRET: bindings.secret(),
+			OWNER_BACKUP_SECRET: bindings.secret(),
 		},
 	},
 });

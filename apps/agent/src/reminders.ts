@@ -1,19 +1,35 @@
+import type { ThinkWallClockSchedule, ThinkScheduledTasks } from "@cloudflare/think";
 import { tool } from "ai";
 import type { Schedule } from "agents";
 import { z } from "zod";
 
 const callback = "deliverReminder";
+const RECURRING_KEY = "recurring:v1";
+const MAX_RECURRING = 50;
+
+const DAY = "(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)";
+const TIME = String.raw`(?:[01]\d|2[0-3]):[0-5]\d`;
+const LOCAL = new RegExp(`^every (?:day|weekday|week on ${DAY}(?:,${DAY})*) at ${TIME}$`, "u");
+
+function isLocalSchedule(value: string): value is ThinkWallClockSchedule {
+	return LOCAL.test(value);
+}
 
 const inputSchema = z.object({
-	when: z.string().describe("ISO 8601 timestamp with explicit offset, or five-field UTC cron"),
+	when: z
+		.string()
+		.describe(
+			"One of: an ISO 8601 timestamp with an explicit offset; `every day at HH:mm`, `every weekday at HH:mm` or `every week on monday,friday at HH:mm` in the owner's local time; or a five-field UTC cron for anything else",
+		),
 	text: z.string().trim().min(1).max(3500),
 	mode: z
 		.enum(["message", "report"])
-		.describe("Send literal text, or generate a report from this prompt"),
+		.describe("Send literal text, or start a turn with all tools that does what the text asks"),
 });
 
-type Reminder = Pick<z.infer<typeof inputSchema>, "text" | "mode"> & { dueAt?: string };
-type ReminderSchedule = Schedule<Reminder>;
+export type Reminder = Pick<z.infer<typeof inputSchema>, "text" | "mode"> & { dueAt?: string };
+export type ReminderSchedule = Schedule<Reminder>;
+type Recurring = Pick<Reminder, "text" | "mode"> & { schedule: ThinkWallClockSchedule };
 
 function isReminder(schedule: Schedule<unknown> | undefined): schedule is ReminderSchedule {
 	return schedule?.callback === callback;
@@ -33,18 +49,78 @@ type Scheduler = {
 	list: () => Promise<Array<Schedule<unknown>>>;
 	get: (id: string) => Promise<Schedule<unknown> | undefined>;
 	cancel: (id: string) => Promise<boolean>;
+	/** Makes the Agents scheduler read the recurring entries again. */
+	reschedule: () => Promise<void>;
 };
 
-export function reminderTools(scheduler: Scheduler, timeZone: string) {
+/** Reminders that repeat at a local time, which cron in UTC can't follow through summer time. */
+export class RecurringReminders {
+	constructor(
+		private kv: SyncKvStorage,
+		private timeZone: string,
+	) {}
+
+	entries() {
+		return this.kv.get<Record<string, Recurring>>(RECURRING_KEY) ?? {};
+	}
+
+	add(entry: Recurring) {
+		const entries = this.entries();
+		if (Object.keys(entries).length >= MAX_RECURRING) {
+			return;
+		}
+		const id = `recurring-${crypto.randomUUID().slice(0, 8)}`;
+		this.kv.put(RECURRING_KEY, { ...entries, [id]: entry });
+		return id;
+	}
+
+	remove(id: string) {
+		const { [id]: removed, ...rest } = this.entries();
+		if (removed) {
+			this.kv.put(RECURRING_KEY, rest);
+		}
+		return removed !== undefined;
+	}
+
+	schedules(
+		run: (id: string, reminder: Reminder, at: number) => Promise<void>,
+	): ThinkScheduledTasks {
+		return Object.fromEntries(
+			Object.entries(this.entries()).map(([id, { schedule, ...reminder }]) => [
+				id,
+				{
+					schedule,
+					timezone: this.timeZone,
+					handler: ({ scheduledFor }: { scheduledFor: number }) => run(id, reminder, scheduledFor),
+				},
+			]),
+		);
+	}
+}
+
+export function reminderTools(
+	scheduler: Scheduler,
+	recurring: RecurringReminders,
+	timeZone: string,
+) {
 	return {
 		schedule_reminder: tool({
-			description: `Create a Telegram reminder or recurring report only on the owner's explicit request. Interpret local times in ${timeZone}. Reports generate fresh text without tools. Cron runs in UTC.`,
+			description: `Create a Telegram reminder or a recurring report only on the owner's explicit request. The owner's time zone is ${timeZone}.`,
 			inputSchema,
 			execute: async ({ when, text, mode }) => {
 				const value = when.trim();
+				const local = value.toLowerCase().replaceAll(/\s*,\s*/gu, ",");
+				if (isLocalSchedule(local)) {
+					const id = recurring.add({ schedule: local, text, mode });
+					if (!id) {
+						return { error: `At most ${MAX_RECURRING} recurring reminders are allowed.` };
+					}
+					await scheduler.reschedule();
+					return { id, schedule: local, timeZone, text, mode };
+				}
 				const date = z.iso.datetime({ offset: true }).safeParse(value);
 				if (!date.success && value.split(/\s+/).length !== 5) {
-					return { error: "Provide a timestamp with an explicit offset or five-field UTC cron." };
+					return { error: "Provide one of the forms that `when` describes." };
 				}
 				const timing = date.success ? new Date(value) : value;
 				if (typeof timing !== "string" && timing.getTime() < Date.now() + 1000) {
@@ -70,16 +146,21 @@ export function reminderTools(scheduler: Scheduler, timeZone: string) {
 		list_reminders: tool({
 			description: "List the owner's upcoming Telegram reminders and reports.",
 			inputSchema: z.object({}),
-			execute: async () => (await scheduler.list()).filter(isReminder).map(describe),
+			execute: async () => [
+				...(await scheduler.list()).filter(isReminder).map(describe),
+				...Object.entries(recurring.entries()).map(([id, entry]) => ({ id, timeZone, ...entry })),
+			],
 		}),
 		cancel_reminder: tool({
 			description: "Cancel an upcoming reminder or report using its ID.",
 			inputSchema: z.object({ id: z.string() }),
-			execute: async ({ id }) => ({
-				cancelled: isReminder(await scheduler.get(id)) && (await scheduler.cancel(id)),
-			}),
+			execute: async ({ id }) => {
+				if (recurring.remove(id)) {
+					await scheduler.reschedule();
+					return { cancelled: true };
+				}
+				return { cancelled: isReminder(await scheduler.get(id)) && (await scheduler.cancel(id)) };
+			},
 		}),
 	};
 }
-
-export type { Reminder, ReminderSchedule };
