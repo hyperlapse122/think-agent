@@ -35,7 +35,7 @@ const schema = z.object({
 		.string()
 		.max(64)
 		.regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
-		.optional(),
+		.default("personal"),
 	SECOND_BRAIN_WORKER: z.string().default("second-brain"),
 	RUN_TOKEN_BUDGET: z.coerce.number().int().positive().default(1_000_000),
 	DAILY_TOKEN_BUDGET: z.coerce.number().int().positive().default(5_000_000),

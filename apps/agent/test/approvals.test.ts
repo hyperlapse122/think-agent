@@ -61,7 +61,7 @@ async function press(data: string, from = 42) {
 it("runs an action once after the owner's press, also after a restart", async () => {
 	const sent = fakeTelegram();
 	const { content, approve } = await requestForget(701, "old address", sent);
-	expect(await brain("recall", { query: content })).toContain("open)");
+	expect(await brain("recall", { query: content })).toContain("· open ·");
 
 	await abortAllDurableObjects();
 	model.answer = "It is gone";
@@ -69,7 +69,7 @@ it("runs an action once after the owner's press, also after a restart", async ()
 	expect(await press(approve)).toBe("Approved.");
 	expect(await press(approve)).toBe("Already approved.");
 	await vi.waitFor(() => expect(sent.join()).toContain("It is gone"), { timeout: 8000 });
-	expect(await brain("recall", { query: content })).toContain("trashed)");
+	expect(await brain("recall", { query: content })).toContain("· trashed ·");
 	await scheduler.wait(500);
 	expect((await brain("test_requests", {})).match(/"forget"/gu)).toHaveLength(1);
 	expect(sent.filter((body) => body.includes("It is gone"))).toHaveLength(1);
@@ -84,7 +84,7 @@ it("runs nothing after a rejection, a stranger's press or an unknown button", as
 	expect(await press(reject)).toBe("Rejected.");
 	expect(await press(approve)).toBe("Already rejected.");
 	await scheduler.wait(2000);
-	expect(await brain("recall", { query: content })).toContain("open)");
+	expect(await brain("recall", { query: content })).toContain("· open ·");
 });
 
 it("runs nothing after an approval expired", async () => {
@@ -95,7 +95,7 @@ it("runs nothing after an approval expired", async () => {
 	});
 	expect(await press(approve)).toBe("Expired. Ask for it again.");
 	await scheduler.wait(1500);
-	expect(await brain("recall", { query: content })).toContain("open)");
+	expect(await brain("recall", { query: content })).toContain("· open ·");
 });
 
 it("keeps a request open while the conversation goes on, and takes a typed decision", async () => {
@@ -108,7 +108,7 @@ it("keeps a request open while the conversation goes on, and takes a typed decis
 	model.answer = "It is gone";
 	await deliver(update(707, `/approvals approve ${id}`));
 	await vi.waitFor(() => expect(sent.join()).toContain("It is gone"), { timeout: 8000 });
-	expect(await brain("recall", { query: content })).toContain("trashed)");
+	expect(await brain("recall", { query: content })).toContain("· trashed ·");
 });
 
 it("refuses the same operation from a script", async () => {
@@ -120,6 +120,6 @@ it("refuses the same operation from a script", async () => {
 	});
 	await ask(708, "Clean up", sent);
 	expect(model.prompts.at(-1)).toContain("needs the owner's approval");
-	expect(await brain("recall", { query: "script target" })).toContain("open)");
+	expect(await brain("recall", { query: "script target" })).toContain("· open ·");
 	expect(sent.join()).not.toContain("Approval needed");
 });

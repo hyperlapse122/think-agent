@@ -1,6 +1,6 @@
 # Architecture and development
 
-One Worker serves one owner. It checks the Telegram secret and the sender, answers the owner's commands itself, and passes other messages to one `Assistant` Durable Object named `main`. Think runs the conversation, and Second Brain is the only long-term memory. To add a command, put it in `apps/agent/src/commands.json` and handle it in `Assistant.ownerCommand()`.
+One Worker serves one owner. It checks the Telegram secret and the sender, answers the owner's commands itself, and passes other messages to one `Assistant` Durable Object named `main`. Think runs the conversation, and Second Brain is the only long-term memory. `SOUL.md` in R2 holds the character. To add a command, put it in `apps/agent/src/commands.json` and handle it in `Assistant.ownerCommand()`.
 
 A named conversation is a `Conversation` facet of `main`. It owns its messages. `Assistant` holds the first conversation and everything that all of them share: files, tools, budgets, approvals, schedules and deliveries.
 
@@ -14,6 +14,7 @@ graph TD
   Assistant --> Models[packages/models: fallback and metering]
   Worker --> Channels[packages/channels: owner check]
   Assistant --> Brain[Second Brain service binding]
+  Assistant --> Soul[SOUL.md in R2]
   Assistant --> MCP[MCP servers that the owner allowed]
   Models --> Gateway[AI Gateway]
 ```
@@ -23,6 +24,8 @@ graph TD
 | Conversation, order and recovery of messages | Think's turn queue, `messengerConcurrency = "concurrent"` | `/stop` and the other commands |
 | Separate conversations | One facet for each, with `dynamicAgents` and `parentAgent()` | `conversations.ts`: names and which one is open. `chat.ts`: how a conversation runs a turn |
 | Messages that answer nothing the owner sent | `Tasks` | `deliveries.ts`: one row for each message, with its result |
+| Character | Context block `soul` with `set_context` | `soul.ts`: the R2 file, conflicts, undo |
+| Memory | Context blocks `memory` and `recalled` with `search_context` | `second-brain.ts`: `Memory`, which asks Second Brain once for each message. [ADR 3](adr/0003-soul-and-memory.md) |
 | Schedules | `schedule()` and `getScheduledTasks()` | `reminders.ts`, `monitors.ts` |
 | Work in parallel | `runAgentTool()` with `detached` | `delegate.ts`: fixed tools, combined result |
 | Browser | `Browser` and `browserTool` with Browser Run guardrails | `browser.ts`: one approved session with its domains and end |

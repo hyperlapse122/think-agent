@@ -110,7 +110,14 @@ it("shares files, tools, memory and the budget, and refuses bad tool input", asy
 		expect(await new Response(file).text()).toBe("Ohm");
 	});
 	expect(model.tools.at(-1)).toEqual(
-		expect.arrayContaining(["codemode", "second_brain__recall", "delegate", "monitor", "mcp_ask"]),
+		expect.arrayContaining([
+			"codemode",
+			"search_context",
+			"set_context",
+			"delegate",
+			"monitor",
+			"mcp_ask",
+		]),
 	);
 	expect(model.prompts.at(-1)).toContain("shared by every AI agent");
 
@@ -152,7 +159,7 @@ it("asks for an approval in a named conversation, and goes on there from another
 	expect(await command(`/approvals approve ${approval}`)).toBe("Approved.");
 	await waitFor(() => expect(sent.join()).toContain("[cleanup] It is gone"));
 	expect((await env.SECOND_BRAIN?.call("recall", { query: "old plan" }))?.text).toContain(
-		"trashed)",
+		"· trashed ·",
 	);
 	expect(model.prompts.at(-1)).toContain("Forget the old plan");
 });

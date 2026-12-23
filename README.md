@@ -14,8 +14,9 @@ A personal agent on Cloudflare Workers, built with [`@cloudflare/think`](https:/
 - Voice messages go to [ElevenLabs](https://elevenlabs.io) through the same gateway, which holds your ElevenLabs API key. This is [optional](#voice-photos-and-documents).
 - The agent opens pages in [Browser Run](https://developers.cloudflare.com/browser-run/), so it can read pages that need JavaScript. PDFs, JSON, and anything the browser can't render are fetched directly.
 - The agent keeps files in its own Durable Object storage. It can read, search, write, edit, and delete them, and they persist between conversations. It can also run JavaScript against them in a [Dynamic Worker](https://developers.cloudflare.com/dynamic-workers/) without network access.
+- The agent's character is `SOUL.md`, a file in R2 that you and the agent can change. See [Character](docs/operations.md#character).
 - The agent's memory is [Second Brain](https://github.com/hyperlapse122/second-brain), another Worker in the same account, reached through a service binding. Your other agents read what it saves, and it reads what they save.
-- The model is offered Second Brain's `recall`, `get`, `remember`, `brief`, and `list_containers` tools. It looks up and calls the rest with `codemode`, a tool that runs JavaScript in a QuickJS sandbox inside the Durable Object. A script can use the web, file, memory and MCP tools under the same limits, and has no network access of its own.
+- The prompt lists your standing preferences by title and shows the notes that fit your message. The model searches the rest with Think's `search_context`, and saves with Second Brain's `remember`. It is also offered `get`, `brief`, and `list_containers`. It looks up and calls the rest with `codemode`, a tool that runs JavaScript in a QuickJS sandbox inside the Durable Object. A script can use the web, file, memory and MCP tools under the same limits, and has no network access of its own.
 
 ## What it can do
 
@@ -75,7 +76,7 @@ These settings are optional. To deploy, set them in `infra/.env` or as GitHub Ac
 | `ASSISTANT_EFFORT` | `medium` |
 | `MEMORY_ENABLED` | `true` |
 | `SECOND_BRAIN_WORKER` | `second-brain` |
-| `SECOND_BRAIN_CONTEXT_WORKSPACE` | Unset |
+| `SECOND_BRAIN_CONTEXT_WORKSPACE` | `personal` |
 | `OWNER_TIME_ZONE` | `UTC` |
 | `WEB_SEARCH_FALLBACK` | Unset |
 | `OWNER_QUIET_HOURS` | Unset |
@@ -93,6 +94,7 @@ These settings are optional. To deploy, set them in `infra/.env` or as GitHub Ac
 
 - `MEMORY_ENABLED` is `true` or `false`. With `false`, the Worker has no Second Brain binding, and the agent has no memory tools.
 - `SECOND_BRAIN_WORKER` is the name of the Second Brain Worker.
+- `SECOND_BRAIN_CONTEXT_WORKSPACE` is the slug of the workspace whose notes the prompt shows without being asked.
 - `OWNER_TIME_ZONE` is your IANA time zone name, such as `Europe/London`. The agent reads today's date in this zone.
 - `WEB_SEARCH_FALLBACK` is `ceramic` or `linkup`, a second search provider for when Exa fails. AI Gateway credits pay for its searches, so add credits first.
 - `OWNER_QUIET_HOURS` is a range such as `22:00-07:00` in that zone. Findings of monitors wait until it ends.
@@ -102,24 +104,9 @@ These settings are optional. To deploy, set them in `infra/.env` or as GitHub Ac
 - `ASSISTANT_MAX_OUTPUT_TOKENS` limits each model call.
 - `ASSISTANT_FALLBACK_MODEL` is a Workers AI model that takes over once when the main model fails with a retryable error before any output. Set `ASSISTANT_FALLBACK_TOOLS=true` only if it supports tool calls. Otherwise, requests with tools stay on the main model.
 
-Set `SECOND_BRAIN_CONTEXT_WORKSPACE=personal` in `infra/.env` to enable automatic
-Second Brain context for that workspace. Use the workspace slug. For GitHub
-Actions deployments, set the repository variable of the same name. When the setting
-is empty, the assistant uses its existing Second Brain tools on demand. The
-setting has no effect when memory is disabled.
+The agent uses Second Brain as its own memory. The prompt always lists the titles of your standing preferences from the workspace `SECOND_BRAIN_CONTEXT_WORKSPACE`, up to about 6,000 characters. With each message, it adds up to four notes of that workspace that fit the message and that the model has not seen yet. For the second part, the agent sends the first 600 characters of the message to Second Brain's search. When a lookup takes longer than 1.5 seconds, the agent answers without it and keeps the preferences it had. A search that the agent starts itself covers every workspace.
 
-For each new text turn, the assistant sends up to 600 characters of the latest
-user text to Second Brain's recall tool and requests up to four matches alongside
-up to four recent canonical preferences in the same workspace. Each result is
-capped at 1,500 characters before prompt formatting. The lookups share a
-1.5-second deadline and supply context for that turn only. Explicit tool calls
-continue to use the Second Brain binding's existing workspace permissions.
-
-The binding handles search, including any semantic capability provided by
-Second Brain. The assistant adds no embedding provider or memory store. A
-read marked retryable by the binding can run one more time. Writes are submitted
-once per tool invocation. If the response is lost, check Second Brain before
-issuing the write again.
+A read that Second Brain marks as retryable runs one more time. A write runs once. If its response is lost, look in Second Brain before you ask for it again.
 
 ## Continuous integration
 

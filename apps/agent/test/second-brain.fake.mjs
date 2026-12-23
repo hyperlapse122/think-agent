@@ -47,7 +47,21 @@ const catalog = {
 
 const notes = [];
 let unavailable = false;
+let recallFails = false;
 let requests = [];
+
+/** A note as the real service lists it. */
+function line(note) {
+	const title = note.content.slice(0, 40);
+	return `[${note.id}] ${title} — ${note.workspace}/Inbox · ${note.kind} · ${note.status}${note.due ? ` · due ${note.due}` : ""} · updated 2026-12-23`;
+}
+
+/** One hit as the real service prints it. Its score drifts as notes age. */
+let drift = 0;
+function hit(note, index) {
+	drift = (drift + 1) % 50;
+	return `${index + 1}. ${line(note)} · score 0.${drift + 10}\n   ${note.content}`;
+}
 
 function describe(note) {
 	return `[${note.id}] (${note.workspace}, ${note.status}) ${note.content}${note.due ? ` due ${note.due}` : ""}`;
@@ -64,7 +78,8 @@ export class ThinkAgentEntrypoint extends WorkerEntrypoint {
 	call(name, input) {
 		// Lets a test take the service down.
 		if (name === "test_outage") {
-			unavailable = input.unavailable;
+			unavailable = input.unavailable ?? false;
+			recallFails = input.recall ?? false;
 			return { text: "" };
 		}
 		if (name === "test_requests") {
@@ -81,6 +96,22 @@ export class ThinkAgentEntrypoint extends WorkerEntrypoint {
 			}
 			return { text: `Saved ${describe(notes.at(-1))}` };
 		}
+		if (recallFails && (name === "recall" || name === "list_recent")) {
+			return { text: "Internal error.", isError: true };
+		}
+		if (name === "list_recent") {
+			return {
+				text:
+					notes
+						.filter((note) =>
+							["workspace", "kind", "status"].every((key) => note[key] === input[key]),
+						)
+						.toReversed()
+						.slice(0, input.limit)
+						.map(line)
+						.join("\n") || "No notes match.",
+			};
+		}
 		if (name === "recall") {
 			const found = notes.filter(
 				(note) =>
@@ -91,22 +122,8 @@ export class ThinkAgentEntrypoint extends WorkerEntrypoint {
 				text:
 					found
 						.slice(0, input.limit ?? found.length)
-						.map(describe)
-						.join("\n") || "Nothing found.",
-			};
-		}
-		if (name === "list_recent") {
-			return {
-				text: notes
-					.filter(
-						(note) =>
-							note.workspace === input.workspace &&
-							note.kind === input.kind &&
-							note.status === input.status,
-					)
-					.slice(0, input.limit)
-					.map(describe)
-					.join("\n"),
+						.map(hit)
+						.join("\n") || `Nothing found for "${input.query}".`,
 			};
 		}
 		const note = notes.find((candidate) => candidate.id === input.id);

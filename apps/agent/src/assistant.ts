@@ -38,6 +38,7 @@ import { Runs } from "./runs.ts";
 import type { ModelUsage, RunOrigin } from "./runs.ts";
 import { readSecondBrain, secondBrainNamespace } from "./second-brain.ts";
 import { Skills } from "./skills.ts";
+import { Soul } from "./soul.ts";
 import { sendDocument } from "./telegram.ts";
 import type { Reply } from "./telegram.ts";
 import { linksIn, readPage, UrlGrants, webTools } from "./web.ts";
@@ -195,6 +196,7 @@ export class Assistant extends Chat implements Hub {
 		],
 	});
 	private skills = new Skills(this.ctx.storage.kv);
+	private readonly soul = new Soul(this.env.SOUL);
 	// For the context blocks. getTools() sets it on each turn, before Think reads them.
 	private namespaces: Array<Namespace> = [];
 
@@ -250,6 +252,21 @@ export class Assistant extends Chat implements Hub {
 
 	async openBrowser(conversation: string, request: BrowserRequest) {
 		return this.browsers.open(conversation, request);
+	}
+
+	async saveSoul(run: string, text: string, etag: string | undefined) {
+		if (!this.isAttended(run)) {
+			throw new Error("Only a run that the owner started can change SOUL.md.");
+		}
+		const saved = await this.soul.write(text, etag);
+		if (saved !== etag) {
+			await this.tell({
+				key: `soul:${crypto.randomUUID()}`,
+				kind: "alert",
+				text: "I changed my SOUL.md. /soul shows it, and /soul undo brings back the one before.",
+			});
+		}
+		return saved;
 	}
 
 	override async onStart() {
@@ -325,13 +342,10 @@ export class Assistant extends Chat implements Hub {
 			case "/skills": {
 				const reply =
 					action === "add" ? await this.skills.add(id ?? "") : this.skills.ownerCommand(text);
-				if (reply.length <= MAX_REPLY_CHARS) {
-					return reply;
-				}
-				return (await sendDocument(this.env, "skill.md", reply))
-					? "It is too long for a message, so I sent it as a file."
-					: "Telegram didn't take the file. Try again.";
+				return this.replyOrFile(reply, "skill.md");
 			}
+			case "/soul":
+				return this.replyOrFile(await this.soul.ownerCommand(text), "SOUL.md");
 			case "/mcp":
 				return this.servers.ownerCommand(text, origin);
 			case "/approvals":
@@ -347,6 +361,15 @@ export class Assistant extends Chat implements Hub {
 			default:
 				return this.ownerStatus();
 		}
+	}
+
+	private async replyOrFile(reply: string, file: string) {
+		if (reply.length <= MAX_REPLY_CHARS) {
+			return reply;
+		}
+		return (await sendDocument(this.env, file, reply))
+			? "It is too long for a message, so I sent it as a file."
+			: "Telegram didn't take the file. Try again.";
 	}
 
 	/** Handles a press on a button that this agent sent. */

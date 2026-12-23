@@ -11,6 +11,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/deliveries` | Lists failed and uncertain messages. Add `resend ID` or `dismiss ID` |
 | `/approvals` | Lists open approvals. Add `approve ID` or `reject ID` |
 | `/browser` | See [Browser sessions](#browser-sessions) |
+| `/soul` | See [Character](#character) |
 | `/skills`, `/mcp` | See [Extensions](extensions.md) |
 
 ## Conversations
@@ -31,6 +32,19 @@ A scheduled report, a monitor or a delegated task answers in the conversation th
 Set `CONVERSATION_RETENTION_DAYS` to delete named conversations that nobody used for so many days. The agent tells you which ones it deleted. It keeps `main`, the open conversation, and one with unfinished work.
 
 A restart can interrupt an answer in a named conversation after its first words arrived. Telegram then shows an apology, and the full answer is only in the conversation. Ask for it again, or use `/export`.
+
+## Character
+
+`SOUL.md` says who the agent is: its character, tone and principles. All conversations share it. To change it, tell the agent how it should be, for example "Be more direct". The agent rewrites the file and tells you so in a separate message. Only an answer to your own message can do that, never a monitor, an event or a scheduled run.
+
+| Command | Result |
+| --- | --- |
+| `/soul` | Shows the file |
+| `/soul undo` | Brings back the text before the last change. Repeat it to go further back. The undone text stays under `history/` |
+
+You can also edit the file yourself. It is `SOUL.md` in the R2 bucket `think-agent-soul`, or `WORKER_NAME` with `-soul`. The next message uses it. Until the first change the bucket is empty, and a default applies. An upload from outside the agent starts a new history, so `/soul undo` can't go back past it. The replaced texts stay under `history/`.
+
+Facts about you belong in Second Brain, not in this file.
 
 ## Browser sessions
 
@@ -64,6 +78,7 @@ For a calendar, give the agent its secret iCalendar address and say what to watc
 | A delivery is `uncertain` | A restart interrupted the send. Look in the chat, then resend or dismiss it. |
 | A delivery is `failed` | Telegram refused it. Resend it when the cause is gone. |
 | "I can't reach my memory" | Second Brain doesn't answer. The agent refuses to answer without it. Check that Worker. |
+| The agent doesn't know a note that you expect | The search before the answer may have failed or passed 1.5 seconds. The Worker's log then says "The prompt got no recall". Ask the agent to search its memory. |
 | An answer stops after a restart | Think says so in the chat. Send the message again. |
 | A bad release | Revert its pull request. Don't destroy Terraform resources, and don't rename the Worker: that loses the Durable Object. |
 
