@@ -1,6 +1,7 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite-plus";
+import { choiceModel, maxOutput, releaseProvider } from "./test/tool-choice-provider.ts";
 
 // cloudflare.config.ts also reads .env, and these tests need the default binding.
 process.env.MEMORY_ENABLED = "true";
@@ -17,12 +18,15 @@ function worker(
 	config: boolean | string,
 	workers: Array<typeof secondBrain> = [],
 	ownerMedia = "false",
+	extraBindings: Record<string, string> = {},
+	serviceBindings: Record<string, (request: Request) => Promise<Response>> = {},
 ) {
 	return cloudflareTest({
 		config,
 		remoteBindings: false,
 		miniflare: {
 			workers,
+			serviceBindings,
 			// Deployed Workers reach this class through ctx.exports; the test runner needs a binding.
 			durableObjects: {
 				MESSENGER_STATE: { className: "ThinkMessengerStateAgent", useSQLite: true },
@@ -30,6 +34,7 @@ function worker(
 				DELEGATE: { className: "Delegate", useSQLite: true },
 			},
 			bindings: {
+				...extraBindings,
 				AI_GATEWAY_ID: "think-agent",
 				SECOND_BRAIN_CONTEXT_WORKSPACE: "personal",
 				// UTC+14, so its date often differs from the date in UTC.
@@ -57,7 +62,14 @@ export default defineConfig({
 	test: {
 		projects: [
 			{
-				test: { name: "models", include: ["test/model.test.ts", "test/capability-issues.test.ts"] },
+				test: {
+					name: "models",
+					include: [
+						"test/model.test.ts",
+						"test/capability-issues.test.ts",
+						"test/tool-choice-provider.test.ts",
+					],
+				},
 			},
 			{
 				plugins: [worker(true, [secondBrain])],
@@ -98,6 +110,33 @@ export default defineConfig({
 			{
 				plugins: [worker(true, [secondBrain], "true")],
 				test: { name: "owner-media", include: ["test/owner-media.test.ts"], testTimeout },
+			},
+			{
+				plugins: [
+					worker(
+						"test/memory-off.config.ts",
+						[],
+						"false",
+						{
+							ASSISTANT_MODEL: choiceModel,
+							ASSISTANT_EFFORT: "low",
+							ASSISTANT_FALLBACK_MODEL: "",
+							ASSISTANT_MAX_OUTPUT_TOKENS: String(maxOutput),
+						},
+						process.env.TOOL_CHOICE_LIVE === "1"
+							? {
+									TOOL_CHOICE_PROVIDER: releaseProvider(process.env.TOOL_CHOICE_ANTHROPIC_KEY),
+								}
+							: {},
+					),
+				],
+				test: {
+					name: "tool-choice",
+					include: ["test/tool-choice.test.ts"],
+					env: {
+						TOOL_CHOICE_LIVE: process.env.TOOL_CHOICE_LIVE ?? "",
+					},
+				},
 			},
 			{
 				plugins: [worker("test/memory-off.config.ts")],
