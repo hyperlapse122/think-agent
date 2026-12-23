@@ -36,3 +36,22 @@ index b707b84cc3a5fab428bfe18d239d7b1eca12576c242bda6f7514da093061f521..34857cc0
  		const capabilitySeed = this.ctx.store.options(id)?.capabilities;
  		const conn = new MCPClientConnection(new URL(url), {
  			name: this.ctx.name,
+diff --git a/dist/internal/index.js b/dist/internal/index.js
+--- a/dist/internal/index.js
++++ b/dist/internal/index.js
+@@ -377,11 +377,13 @@
+ 					if (attempt.checkpoint.get(POSTING) === true) throw new NonRetryableError("An earlier attempt may have posted part of this response");
+ 					const result = await post(channel, host, delivery, () => attempt.checkpoint.set(POSTING, true));
+ 					if (result === void 0) return;
+-					attempt.checkpoint.set(POSTING, false);
+ 					if (result.status === "delivered") return;
+ 					attempt.checkpoint.set(SEND_FAILED, result.error.code !== "CHANNEL_STREAM_INTERRUPTED");
+ 					const failure = `${result.error.code}: ${result.error.message}`;
+-					if (result.status === "failed" && result.retryable) throw new Error(failure);
++					if (result.status === "failed" && result.retryable) {
++						attempt.checkpoint.set(POSTING, false);
++						throw new Error(failure);
++					}
+ 					throw new NonRetryableError(result.status === "uncertain" && result.reference ? `${failure} (reference ${result.reference})` : failure);
+ 				},
+ 				onGiveUp: (error, delivery, checkpoint) => {
