@@ -19,8 +19,6 @@ if [[ -f $infra/.env ]]; then
 fi
 
 missing=()
-# The staging check reads its results from the backup endpoint.
-[[ ${STAGING-} != true || -n ${OWNER_BACKUP_SECRET-} ]] || missing+=(OWNER_BACKUP_SECRET)
 for name in CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN ANTHROPIC_API_KEY EXA_API_KEY TELEGRAM_BOT_TOKEN TELEGRAM_OWNER_ID; do
 	[[ -n ${!name-} ]] || missing+=("$name")
 done
@@ -41,10 +39,6 @@ export TF_VAR_telegram_owner_id=$TELEGRAM_OWNER_ID
 # shellcheck source-path=SCRIPTDIR source=scripts/cloudflare-api.sh
 . "$infra/scripts/cloudflare-api.sh"
 account=accounts/$CLOUDFLARE_ACCOUNT_ID
-
-if [[ ${STAGING-} == true ]]; then
-	"$infra/scripts/check-staging-bot.sh"
-fi
 
 # Keeps a derived value out of the GitHub Actions log.
 mask() {
@@ -110,8 +104,4 @@ fi
 if [[ $command == apply && ${GITHUB_ACTIONS-} == true ]]; then
 	origin=$(terraform -chdir="$infra/terraform" output -raw worker_origin)
 	"$infra/scripts/smoke.sh" "$origin" "$GITHUB_SHA"
-	if [[ ${STAGING-} == true ]]; then
-		WEBHOOK_SECRET=$(terraform -chdir="$infra/terraform" output -raw webhook_secret)
-		ORIGIN=$origin WEBHOOK_SECRET=$WEBHOOK_SECRET node "$infra/../apps/agent/scripts/staging-check.mjs"
-	fi
 fi

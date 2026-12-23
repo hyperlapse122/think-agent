@@ -51,7 +51,7 @@ Use the SDK's feature when it has one. Write code only for a gap that you can na
 2. Change the version in `apps/agent/package.json` and `packages/*/package.json`, then run `pnpm install`.
 3. Run `pnpm run check`, and in `apps/agent` run `pnpm test`.
 4. Run these suites on their own. They cover what an upgrade breaks first: `pnpm test test/telegram-restarts.test.ts`, `pnpm test test/deliveries.test.ts`, `pnpm test test/delegate.test.ts` and `pnpm test test/backup.test.ts`.
-5. Merge with staging on. Production gets the commit only after the live check passes.
+5. Merge. Production gets the commit after CI passes. Then send the agent a message that needs a tool.
 
 A backup from the old release can fail to load into the new one with `This release stores … in another form`. Then restore it with the old release.
 
@@ -156,17 +156,6 @@ If the new Worker is serving and failing, revert the release through a reviewed
 PR and verify the resulting revert commit. Do not destroy Terraform resources,
 replace the Assistant namespace or rotate bot credentials during rollback.
 The smoke checks do not exercise live inference, memory or Telegram delivery.
-
-### Staging
-
-Staging is a second Worker with its own Durable Objects, AI Gateway, Terraform state and Telegram bot. It is off until you turn it on:
-
-1. In the `staging` GitHub environment, set the secrets `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID`, `OWNER_BACKUP_SECRET`, `ANTHROPIC_API_KEY`, `EXA_API_KEY`, `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. A missing one falls back to the repository secret of the same name, which production uses. The deployment stops if the bot already has a webhook on another Worker.
-2. Send `/start` to the staging bot from the owner's account. A bot can't write first.
-3. For memory, deploy a second Second Brain and set the repository variable `STAGING_SECOND_BRAIN_WORKER` to its name. Set `STAGING_SECOND_BRAIN_CONTEXT_WORKSPACE` too if its workspace has another name. Without the Worker, staging runs with memory off.
-4. Set the repository variable `STAGING_ENABLED` to `true`.
-
-From then on, `deploy.yml` deploys each commit to staging first and runs `apps/agent/scripts/staging-check.mjs`: an answer that used a tool, a reminder, and a note saved and recalled. Production waits for it. The check spends model tokens, and its answers arrive in the staging bot's chat.
 
 ### Releases
 

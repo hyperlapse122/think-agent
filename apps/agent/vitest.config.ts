@@ -78,7 +78,6 @@ export default defineConfig({
 						"test/transcript.test.ts",
 						"test/backup.test.ts",
 						"test/mcp.test.ts",
-						"test/staging-check.test.ts",
 						"test/events.test.ts",
 					],
 					testTimeout,
