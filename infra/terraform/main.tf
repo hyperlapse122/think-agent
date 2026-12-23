@@ -33,10 +33,12 @@ locals {
   }
   # Each provider's API key, by the slug AI Gateway knows the provider by.
   provider_keys = {
-    anthropic = var.anthropic_api_key
-    exa       = var.exa_api_key
+    anthropic  = var.anthropic_api_key
+    exa        = var.exa_api_key
+    elevenlabs = var.elevenlabs_api_key
   }
-  provider_slugs = toset(keys(local.provider_keys))
+  # The gateway gets no entry for an optional key that is empty.
+  provider_slugs = nonsensitive(toset([for slug, key in local.provider_keys : slug if key != ""]))
 
   unsupported_env = [for name, entry in local.config.env : "${name} (${entry.type})" if !contains(keys(local.binding_types), entry.type)]
   missing_secrets = [for name, entry in local.config.env : name if entry.type == "secret" && !contains(keys(local.secrets), name)]

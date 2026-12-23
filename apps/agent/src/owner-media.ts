@@ -1,5 +1,5 @@
-import { Buffer } from "node:buffer";
 import { z } from "zod";
+import { hear, speak } from "./speech.ts";
 
 const VOICE_BYTES = 6 * 1024 * 1024;
 const VOICE_SECONDS = 10 * 60;
@@ -136,12 +136,7 @@ export async function prepareMedia(
 			if (!speech || Array.from(speech).length > MAX_SPEECH_CHARS) {
 				return { response: mediaNotice("Use /speak followed by up to 1,000 characters.", env) };
 			}
-			const audio = await env.AI.run(
-				"@cf/deepgram/aura-1",
-				{ text: speech, encoding: "mp3" },
-				{ returnRawResponse: true },
-			);
-			const bytes = await boundedBody(audio, VOICE_BYTES);
+			const bytes = await speak(env, speech);
 			const form = new FormData();
 			form.set("chat_id", env.TELEGRAM_OWNER_ID);
 			form.set("voice", new Blob([bytes], { type: "audio/mpeg" }), "speech.mp3");
@@ -159,10 +154,9 @@ export async function prepareMedia(
 				return { response: mediaNotice("Send a recording of up to 10 minutes.", env) };
 			}
 			const bytes = await download(env, sound, VOICE_BYTES);
-			const transcript = await env.AI.run("@cf/openai/whisper-large-v3-turbo", {
-				audio: Buffer.from(bytes).toString("base64"),
-			});
-			const speech = Array.from(transcript.text.trim()).slice(0, TRANSCRIPT_CHARS).join("");
+			const speech = Array.from(await hear(env, bytes))
+				.slice(0, TRANSCRIPT_CHARS)
+				.join("");
 			if (!speech) {
 				return { response: mediaNotice("I couldn't hear speech in that recording.", env) };
 			}

@@ -57,6 +57,13 @@ const schema = z.object({
 		.regex(/^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/, "Not a range such as 22:00-07:00")
 		.optional(),
 	TELEGRAM_OWNER_MEDIA: z.enum(["true", "false"]).default("false"),
+	TRANSCRIPTION_MODEL: z.string().default("scribe_v3"),
+	SPEECH_MODEL: z.string().default("eleven_v4_turbo"),
+	// George, one of the voices that every ElevenLabs plan can use through the API.
+	SPEECH_VOICE: z
+		.string()
+		.regex(/^[A-Za-z0-9]+$/, "Not an ElevenLabs voice ID")
+		.default("JBFqnCBsd6RMkjVDRZzb"),
 	OWNER_TIME_ZONE: z
 		.string()
 		.default("UTC")

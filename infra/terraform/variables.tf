@@ -23,6 +23,14 @@ variable "exa_api_key" {
   }
 }
 
+variable "elevenlabs_api_key" {
+  description = "Optional key for voice messages."
+  type        = string
+  sensitive   = true
+  default     = ""
+  nullable    = false
+}
+
 variable "telegram_bot_token" {
   type      = string
   sensitive = true
