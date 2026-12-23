@@ -6,7 +6,15 @@ import { expect, it, vi } from "vite-plus/test";
 import type { ModelSelection } from "../src/model-settings.ts";
 import type { Meter } from "../src/runs.ts";
 import type { Reply } from "../src/telegram.ts";
-import { ask, deliver, fakeTelegram, model, resetFakes, spyOnGateway, update } from "./harness.ts";
+import {
+	askAfterRestart,
+	deliver,
+	fakeTelegram,
+	model,
+	resetFakes,
+	spyOnGateway,
+	update,
+} from "./harness.ts";
 const usedModels = vi.hoisted(() => new Array<{ id?: string; effort: unknown }>());
 vi.mock("../src/model.ts", async () => {
 	const { createModel } = await import("./harness.ts");
@@ -190,7 +198,7 @@ it("changes runtime models and effort for the owner, survives a restart and rest
 		primary: defaultModel,
 		warnings: [expect.stringContaining("no longer available")],
 	});
-	await ask(1234, "reply with the deployment model", sent);
+	await askAfterRestart(1234, "reply with the deployment model", sent);
 	await vi.waitFor(() => expect(sent.join()).toContain("no longer available"));
 	ai.mockRejectedValue(new Error("catalog outage"));
 	await abortAllDurableObjects();
@@ -231,7 +239,7 @@ it("keeps the model and effort across tool steps and picks up changes on the nex
 		selected.resolve();
 		return pending.promise;
 	};
-	const turn = ask(456, "use a tool", sent);
+	const turn = askAfterRestart(456, "use a tool", sent);
 	try {
 		await selected.promise;
 		// An interrupted reply from the previous turn arrives while the model is waiting.
@@ -247,6 +255,6 @@ it("keeps the model and effort across tool steps and picks up changes on the nex
 		{ id: env.ASSISTANT_MODEL, effort: env.ASSISTANT_EFFORT },
 	]);
 	await input("/new named");
-	await ask(457, "try the next turn", sent);
+	await askAfterRestart(457, "try the next turn", sent);
 	expect(usedModels.at(-1)).toEqual({ id: chosen, effort: undefined });
 });
