@@ -18,3 +18,26 @@ jq -s --arg release abc -f infra/scripts/tool-choice.jq <<'ROW' | jq -e '
   ]
 }
 ROW
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cat >"$tmp/pnpm" <<'STUB'
+#!/usr/bin/env bash
+echo "$TEST_LOG"
+STUB
+chmod +x "$tmp/pnpm"
+check_failure() {
+  local rows
+  if rows=$(PATH="$tmp:$PATH" GITHUB_SHA=abc TEST_LOG="$1" infra/scripts/tool-choice.sh 2>"$tmp/error"); then
+    exit 1
+  fi
+  [[ $rows == '[]' ]]
+  grep -Fxq "$2" "$tmp/error"
+  if grep -q private "$tmp/error"; then exit 1; fi
+}
+check_failure 'private' 'Test runner startup not observed'
+check_failure ' RUN  v5 private' 'Test runner started without reporting scenarios'
+check_failure 'takes the expected path for private' 'Scenarios ran without evidence'
+check_failure 'prefix Tool choice evidence private' 'Unexpected prefix on evidence lines'
+check_failure 'Tool choice evidence private' 'Tool choice evidence could not be parsed'
+check_failure 'Tool choice evidence {"scenario":"private"}' 'No evidence matched the release and schema'

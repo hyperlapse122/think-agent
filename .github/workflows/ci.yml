@@ -126,17 +126,10 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Expect four credential failures
         env:
-          TOOL_CHOICE_LIVE: "1"
           TOOL_CHOICE_ANTHROPIC_KEY: ""
         run: |
-          log=$(mktemp)
-          trap 'rm -f "$log"' EXIT
           status=0
-          pnpm --filter @h82/agent run test test/tool-choice.test.ts --silent=false >"$log" 2>&1 || status=$?
-          if ! rows=$(sed -n 's/^Tool choice evidence //p' "$log" | jq -s --arg release "$GITHUB_SHA" -f infra/scripts/tool-choice.jq 2>/dev/null); then
-            rows='[]'
-            status=1
-          fi
+          rows=$(infra/scripts/tool-choice.sh) || status=$?
           test "$status" -eq 1
           jq -e '
             (map(.scenario) | sort) == ["control-1", "control-2", "page-1", "page-2"] and

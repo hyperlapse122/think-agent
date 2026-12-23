@@ -38,18 +38,10 @@ jobs:
       - name: Check real model tool choice
         timeout-minutes: 3
         env:
-          TOOL_CHOICE_LIVE: "1"
           TOOL_CHOICE_ANTHROPIC_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
-          log=$(mktemp)
-          trap 'rm -f "$log"' EXIT
           status=0
-          pnpm --filter @h82/agent run test test/tool-choice.test.ts --silent=false >"$log" 2>&1 || status=$?
-          if ! rows=$(sed -n 's/^Tool choice evidence //p' "$log" | jq -s --arg release "$GITHUB_SHA" -f infra/scripts/tool-choice.jq 2>/dev/null); then
-            rows='[]'
-            status=1
-          fi
-          printf 'Tool choice test exit %s\n' "$status"
+          rows=$(infra/scripts/tool-choice.sh) || status=$?
           printf '%s\n' "$rows"
           if ! jq -e '
             (map(.scenario) | sort) == ["control-1", "control-2", "page-1", "page-2"] and
