@@ -1,110 +1,88 @@
-import { afterEach, expect, it, vi } from "vitest";
-import type { CapabilityGap } from "../src/capability-gap.ts";
+import { expect, it, vi } from "vitest";
 import { fileCapabilityIssue } from "../src/capability-issues.ts";
 
-const api = "https://api.github.com/repos/hyperlapse122/think-agent/issues";
+const repo = { owner: "hyperlapse122", repo: "think-agent" };
 const issueUrl = "https://github.com/hyperlapse122/think-agent/issues/101";
-const gap = { action: "send", object: "email", reason: "no integration" } satisfies CapabilityGap;
-const next = { Link: '<https://api.github.com/repositories/123/issues?page=2>; rel="next"' };
-
-function mockGitHub(...responses: Array<Response>) {
-	const mock = vi.fn<typeof fetch>();
-	for (const response of responses) {
-		mock.mockResolvedValueOnce(response);
-	}
-	vi.stubGlobal("fetch", mock);
-	return mock;
+const gap = { action: "send", object: "email", reason: "no integration" };
+function page(issues: Array<unknown>, endCursor?: string) {
+	return JSON.stringify({ issues, pageInfo: { hasNextPage: Boolean(endCursor), endCursor } });
 }
 
-afterEach(() => vi.unstubAllGlobals());
-
-it("files a missing capability in the fixed repository using a structured public issue", async () => {
-	const github = mockGitHub(
-		Response.json([]),
-		Response.json({ html_url: issueUrl }, { status: 201 }),
-	);
-	await expect(fileCapabilityIssue("secret-token", gap)).resolves.toBe(issueUrl);
-	expect(github).toHaveBeenCalledTimes(2);
-	expect(github.mock.calls[0]?.[0]).toBe(`${api}?state=all&per_page=100&page=1`);
-	const [url, request] = github.mock.calls[1] ?? [];
-	expect(url).toBe(api);
-	expect(request?.method).toBe("POST");
-	expect(new Headers(request?.headers).get("Authorization")).toBe("Bearer secret-token");
-	expect(request?.body).toEqual(expect.any(String));
-	const payload = JSON.parse(String(request?.body));
-	expect(payload).toEqual({ title: "Add capability to send email", body: expect.any(String) });
-	for (const section of [
-		"## Problem",
-		"## Sanitized evidence\nno integration",
-		"## Expected behavior",
-		"## Suggested approach",
-		"## Acceptance criteria",
-	]) {
-		expect(payload.body).toContain(section);
-	}
-	expect(payload.body).not.toContain("secret-token");
+it("creates a public report through the connected GitHub tools", async () => {
+	const github = vi
+		.fn()
+		.mockResolvedValueOnce(page([]))
+		.mockResolvedValueOnce(JSON.stringify({ url: issueUrl }));
+	await expect(fileCapabilityIssue(github, gap)).resolves.toBe(issueUrl);
+	expect(github).toHaveBeenNthCalledWith(1, "list_issues", { ...repo, perPage: 10 });
+	expect(github).toHaveBeenNthCalledWith(2, "issue_write", {
+		...repo,
+		method: "create",
+		title: "Add capability to send email",
+		body: expect.stringContaining("## Sanitized evidence\nno integration"),
+	});
 });
 
 it.each([
-	{ title: "Let the agent send emails", body: null },
+	{ title: "Let the agent send emails" },
 	{ title: "Add mail integration", body: "The agent should send emails on request." },
-	{ title: "Renamed email capability", body: "<!-- think-agent-capability: send | email -->" },
+	{ title: "Renamed", body: "Agent capability: send email\n\n## Problem" },
 ])("reuses closed issues on later pages ($title)", async (match) => {
-	const github = mockGitHub(
-		Response.json([], { headers: next }),
-		Response.json([{ ...match, html_url: issueUrl, state: "closed" }]),
-	);
-	await expect(fileCapabilityIssue("token", gap)).resolves.toBe(issueUrl);
+	const github = vi
+		.fn()
+		.mockResolvedValueOnce(page([], "next"))
+		.mockResolvedValueOnce(page([{ ...match, number: 101, state: "CLOSED" }]));
+	await expect(fileCapabilityIssue(github, gap)).resolves.toBe(issueUrl);
 	expect(github).toHaveBeenCalledTimes(2);
-	expect(github.mock.calls[1]?.[0]).toBe(`${api}?state=all&per_page=100&page=2`);
+	expect(github).toHaveBeenLastCalledWith("list_issues", { ...repo, perPage: 10, after: "next" });
 });
 
-it("counts only open marked issues toward the cap and ignores pull requests", async () => {
-	const marked = {
-		html_url: issueUrl,
-		title: "Add calendar capabilities",
-		body: "<!-- think-agent-capability: create | calendar event -->",
-		state: "open",
+it("counts only open reports across pages", async () => {
+	const issue = {
+		number: 1,
+		title: "Calendar",
+		body: "Agent capability: sync calendar events",
+		state: "OPEN",
 	};
-	const firstPage = [
-		...Array.from({ length: 4 }, (_, index) => ({ ...marked, html_url: `${issueUrl}${index}` })),
-		{ ...marked, html_url: `${issueUrl}4`, state: "closed" },
-		{ ...marked, html_url: `${issueUrl}5`, body: null },
-		{
-			...marked,
-			html_url: "https://github.com/hyperlapse122/think-agent/pull/102",
-			title: "Let the agent send email",
-			pull_request: {},
-		},
-	];
-	const belowCap = mockGitHub(Response.json(firstPage), Response.json({ html_url: issueUrl }));
-	await expect(fileCapabilityIssue("token", gap)).resolves.toBe(issueUrl);
-	expect(belowCap.mock.calls[1]?.[1]?.method).toBe("POST");
-
-	const github = mockGitHub(Response.json(firstPage, { headers: next }), Response.json([marked]));
-	await expect(fileCapabilityIssue("token", gap)).rejects.toThrow("5 open capability issues");
+	const first = page(
+		[1, 2, 3, 4].map((number) => ({ ...issue, number })),
+		"next",
+	);
+	const github = vi
+		.fn()
+		.mockResolvedValueOnce(first)
+		.mockResolvedValueOnce(page([{ ...issue, number: 5 }]));
+	await expect(fileCapabilityIssue(github, gap)).rejects.toThrow("5 open");
 	expect(github).toHaveBeenCalledTimes(2);
-	expect(github.mock.calls[1]?.[0]).toBe(`${api}?state=all&per_page=100&page=2`);
+	const below = vi
+		.fn()
+		.mockResolvedValueOnce(first)
+		.mockResolvedValueOnce(
+			page([
+				{ ...issue, state: "closed" },
+				{ ...issue, body: null },
+			]),
+		)
+		.mockResolvedValueOnce(JSON.stringify({ url: issueUrl }));
+	await expect(fileCapabilityIssue(below, gap)).resolves.toBe(issueUrl);
+});
+
+it("does not write after an incomplete MCP result", async () => {
+	const github = vi.fn().mockResolvedValue('{"issues":[');
+	await expect(fileCapabilityIssue(github, gap)).rejects.toThrow();
+	expect(github).toHaveBeenCalledTimes(1);
 });
 
 it("rejects personal data in an untyped gap before contacting GitHub", async () => {
-	const github = mockGitHub();
+	const github = vi.fn();
 	for (const input of [
 		{ ...gap, reason: "Send details to private@example.test" },
 		{ ...gap, object: "private@example.test" },
 		{ ...gap, action: "send account 123456" },
 		{ ...gap, transcript: "Send details to private@example.test" },
 	]) {
-		const result = fileCapabilityIssue("token", input);
+		const result = fileCapabilityIssue(github, input);
 		await expect(result).rejects.toThrow("Invalid capability gap");
 	}
 	expect(github).not.toHaveBeenCalled();
-});
-
-it("leaves the repository alone when the duplicate lookup fails", async () => {
-	const github = mockGitHub(new Response("private@example.test", { status: 403 }));
-	await expect(fileCapabilityIssue("token", gap)).rejects.toThrow(
-		"GitHub issue lookup failed (403)",
-	);
-	expect(github).toHaveBeenCalledTimes(1);
 });

@@ -79,11 +79,3 @@ variable "mcp_oauth_clients" {
     error_message = "mcp_oauth_clients must be empty or a JSON object."
   }
 }
-
-variable "github_issues_token" {
-  description = "Optional token for filing capability issues in hyperlapse122/think-agent."
-  type        = string
-  sensitive   = true
-  default     = ""
-  nullable    = false
-}

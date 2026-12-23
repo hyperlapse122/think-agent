@@ -39,6 +39,7 @@ export interface EndedTurn {
 }
 
 export interface SharedTools {
+	capabilityReports: boolean;
 	tools: Array<{ name: string; description?: string; inputSchema: JSONSchema7 }>;
 	blocks: Blocks;
 }
@@ -145,8 +146,7 @@ export abstract class Chat extends Think<Env> {
 		await super.onStart();
 		// Think keeps the system prompt it recorded with the conversation, so rebuild it once when
 		// its blocks change.
-		const blocks = this.env.SECOND_BRAIN ? "soul+memory+skills" : "soul+skills";
-		const shape = this.env.GITHUB_ISSUES_TOKEN ? `${blocks}+capability-issues` : blocks;
+		const shape = this.env.SECOND_BRAIN ? "soul+memory+skills" : "soul+skills";
 		if (this.ctx.storage.kv.get(PROMPT_SHAPE_KEY) !== shape) {
 			await this.context.refreshSystemPrompt();
 			this.ctx.storage.kv.put(PROMPT_SHAPE_KEY, shape);
@@ -171,11 +171,6 @@ export abstract class Chat extends Think<Env> {
 		return [
 			"Keep documents, lists, and drafts the user wants to keep in files under /workspace.",
 			"After a task of several steps that will come up again, propose a skill for it, or a change to the one you used.",
-			...(this.env.GITHUB_ISSUES_TOKEN
-				? [
-						"When the owner’s direct request needs a missing capability, call report_capability before you reply.",
-					]
-				: []),
 			...(this.env.SECOND_BRAIN
 				? [
 						"When the user corrects you or changes a preference, search your memory for the note it contradicts, remember the new version, and mark the old note deprecated.",
@@ -244,8 +239,8 @@ export abstract class Chat extends Think<Env> {
 		};
 	}
 
-	protected capabilityTools(): ToolSet {
-		return this.env.GITHUB_ISSUES_TOKEN
+	protected capabilityTools(enabled: boolean): ToolSet {
+		return enabled
 			? {
 					report_capability: tool({
 						description:

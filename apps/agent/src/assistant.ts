@@ -815,7 +815,11 @@ export class Assistant extends Chat implements Hub {
 		// Think picks the conversation later, when the owner may have opened another one.
 		this.conversations.route(message);
 		this.grants.allow(urls);
-		if (this.env.GITHUB_ISSUES_TOKEN && capabilityInput && !this.capabilityMessages.has(message)) {
+		if (
+			this.servers.capabilityServer() &&
+			capabilityInput &&
+			!this.capabilityMessages.has(message)
+		) {
 			const now = Date.now();
 			for (const [entry, { expires }] of this.capabilityMessages) {
 				if (expires <= now || this.capabilityMessages.size >= MAX_CAPABILITY_MESSAGES) {
@@ -831,8 +835,8 @@ export class Assistant extends Chat implements Hub {
 
 	async reportCapability(conversation: string, run: string) {
 		const message = capabilityMessageId(run);
-		const token = this.env.GITHUB_ISSUES_TOKEN;
-		if (!token || !message || this.runs.get(run)?.status !== "running") {
+		const server = this.servers.capabilityServer();
+		if (!server || !message || this.runs.get(run)?.status !== "running") {
 			return "Capability reporting is unavailable for this turn.";
 		}
 		const report = this.capabilityQueue.then(async () => {
@@ -845,7 +849,10 @@ export class Assistant extends Chat implements Hub {
 				delete entry.input;
 				const gap = await classifyCapabilityGap(createModel(this.env, this.runs.meter(run)), input);
 				if (gap) {
-					entry.url = await fileCapabilityIssue(token, gap);
+					entry.url = await fileCapabilityIssue(
+						(tool, input) => this.servers.callGitHub(server, tool, input),
+						gap,
+					);
 				}
 			}
 			if (!entry.url) {
@@ -899,7 +906,7 @@ export class Assistant extends Chat implements Hub {
 				{ conversation: MAIN, run: () => this.payer(this.currentRun()) },
 				await this.readNamespaces(),
 			),
-			...this.capabilityTools(),
+			...this.capabilityTools(Boolean(this.servers.capabilityServer())),
 			search_conversation: this.transcript.tool(),
 		};
 	}
@@ -957,6 +964,7 @@ export class Assistant extends Chat implements Hub {
 			await this.readNamespaces(),
 		);
 		return {
+			capabilityReports: Boolean(this.servers.capabilityServer()),
 			tools: await Promise.all(
 				Object.entries(tools).map(async ([name, { description, inputSchema }]) => ({
 					name,

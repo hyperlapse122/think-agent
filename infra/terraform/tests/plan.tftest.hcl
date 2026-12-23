@@ -30,7 +30,7 @@ run "without_optional_secrets" {
   expect_failures = [cloudflare_ai_gateway.agent]
 
   assert {
-    condition     = toset(local.unset_secrets) == toset(["OWNER_EVENT_SECRET", "OWNER_CLIENT_SECRET", "MCP_OAUTH_CLIENTS", "GITHUB_ISSUES_TOKEN"])
+    condition     = toset(local.unset_secrets) == toset(["OWNER_EVENT_SECRET", "OWNER_CLIENT_SECRET", "MCP_OAUTH_CLIENTS"])
     error_message = "An endpoint without a secret must stay off."
   }
   assert {
@@ -111,17 +111,5 @@ run "with_a_client_secret" {
   assert {
     condition     = length([for binding in local.bindings : binding if binding.name == "OWNER_CLIENT_SECRET"]) == 1
     error_message = "The client secret must reach the Worker."
-  }
-}
-
-run "github_issues_enabled" {
-  expect_failures = [cloudflare_ai_gateway.agent]
-  command         = plan
-  variables {
-    github_issues_token = "test"
-  }
-  assert {
-    condition     = anytrue([for binding in local.bindings : binding.name == "GITHUB_ISSUES_TOKEN" && binding.type == "secret_text"])
-    error_message = "The Worker needs the configured GitHub token as a secret."
   }
 }

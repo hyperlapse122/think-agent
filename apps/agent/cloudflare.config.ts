@@ -71,7 +71,6 @@ export default defineConfig({
 			OWNER_EVENT_SECRET: bindings.secret(),
 			OWNER_CLIENT_SECRET: bindings.secret(),
 			MCP_OAUTH_CLIENTS: bindings.secret(),
-			GITHUB_ISSUES_TOKEN: bindings.secret(),
 		},
 	},
 });
