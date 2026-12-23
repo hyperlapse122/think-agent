@@ -7,7 +7,7 @@ import { meterCalls } from "../src/runs.ts";
 import type { Meter } from "../src/runs.ts";
 
 export const model = {
-	answer: "pong",
+	answer: "pong" as string | Array<string>,
 	prompts: [] as Array<string>,
 	background: [] as Array<{ prompt: string; tools: number; maxOutputTokens?: number }>,
 	tools: [] as Array<Array<string>>,
@@ -75,7 +75,9 @@ function fakeModel() {
 					]
 				: [
 						{ type: "text-start", id: "1" },
-						{ type: "text-delta", id: "1", delta: model.answer },
+						...(typeof model.answer === "string" ? [model.answer] : model.answer).map(
+							(delta): Chunk => ({ type: "text-delta", id: "1", delta }),
+						),
 						{ type: "text-end", id: "1" },
 					];
 			return {
@@ -124,6 +126,7 @@ const ok = (result: unknown) => Response.json({ ok: true, result });
 export function fakeTelegram(
 	web?: (url: URL, request: Request) => Response | Promise<Response>,
 	replyAck?: Promise<void>,
+	drafts: Array<string> = [],
 ) {
 	const sent: Array<string> = [];
 	const handle = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -135,6 +138,10 @@ export function fakeTelegram(
 		switch (url.pathname.split("/").at(-1)) {
 			case "getMe":
 				return ok({ id: 1, is_bot: true, first_name: "Bot", username: "think_agent" });
+			case "sendRichMessageDraft":
+			case "sendMessageDraft":
+				drafts.push(await request.text());
+				return ok(true);
 			case "sendChatAction":
 				return ok(true);
 			default:

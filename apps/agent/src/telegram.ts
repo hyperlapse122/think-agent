@@ -103,9 +103,38 @@ function keepHashes(markdown: string) {
 		.join("\n");
 }
 
-/** Has the messenger's adapter send Markdown with `keepHashes`. Its streams go through these two. */
+type TelegramStream = NonNullable<MessengerDefinition["adapter"]["stream"]>;
+
+// Native drafts bypass postMessage and editMessage. Keep the full prefix for
+// code fences and hold trailing hashes until we know whether they start an issue.
+async function* safeDrafts(chunks: Parameters<TelegramStream>[1]) {
+	let text = "";
+	let emitted = 0;
+	for await (const chunk of chunks) {
+		if (typeof chunk !== "string" && chunk.type !== "markdown_text") {
+			yield chunk;
+			continue;
+		}
+		text += typeof chunk === "string" ? chunk : chunk.text;
+		const safe = safeMarkdown(text).replace(/#+$/u, "");
+		if (safe.length > emitted) {
+			yield safe.slice(emitted);
+			emitted = safe.length;
+		}
+	}
+	const tail = safeMarkdown(text).slice(emitted);
+	if (tail) {
+		yield tail;
+	}
+}
+
 export function withSafeMarkdown(messenger: MessengerDefinition) {
 	const { adapter } = messenger;
+	const stream = adapter.stream?.bind(adapter);
+	if (stream) {
+		adapter.stream = (thread, chunks, options) =>
+			stream(thread, adapter.isDM?.(thread) ? safeDrafts(chunks) : chunks, options);
+	}
 	const post = adapter.postMessage.bind(adapter);
 	const edit = adapter.editMessage.bind(adapter);
 	const kept = (message: Parameters<typeof post>[1]) =>

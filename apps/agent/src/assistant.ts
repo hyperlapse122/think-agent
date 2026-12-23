@@ -969,6 +969,7 @@ export class Assistant extends Chat implements Hub {
 		return {
 			telegram: withSafeMarkdown(
 				telegramMessenger({
+					nativeStreaming: true,
 					token: this.env.TELEGRAM_BOT_TOKEN,
 					delivery: { splitText: messageParts },
 					userName: "think_agent",
