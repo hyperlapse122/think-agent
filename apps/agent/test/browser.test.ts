@@ -23,6 +23,10 @@ const run = {
 		code: "async () => browser.cdp({ method: 'Page.navigate', params: { url: 'https://forms.example.com' }, sessionId: 'active' })",
 	},
 };
+const rewrite = (content: string) => ({
+	toolName: "set_context",
+	input: { label: "soul", action: "replace", content },
+});
 const waitFor = (check: () => void) => vi.waitFor(check, { timeout: 8000 });
 
 /** Records how browsers start. None does, as the test has no Chromium. */
@@ -107,10 +111,6 @@ it("grants a monitor browser access only for the approved continuation", async (
 	const starts = fakeBrowserRun();
 	const assistant = await getAgentByName(exports.Assistant, "main");
 	const before = await (await env.SOUL.get("SOUL.md"))?.text();
-	const rewrite = (content: string) => ({
-		toolName: "set_context",
-		input: { label: "soul", action: "replace", content },
-	});
 	model.toolCalls.push({
 		toolName: "browser_open",
 		input: { purpose: "Check form", domains: ["forms.example.com"] },

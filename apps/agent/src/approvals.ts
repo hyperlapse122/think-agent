@@ -3,13 +3,15 @@ import type { Outgoing } from "./deliveries.ts";
 const EXPIRES_MS = 24 * 60 * 60 * 1000;
 const KEEP_MS = 30 * EXPIRES_MS;
 
+// Legacy value 1 also covered background turns after browser approval.
+const OWNER_STARTED = 2;
+
 type State = "pending" | "approved" | "rejected" | "expired";
 type Row = {
 	id: string;
 	execution: string;
 	conversation: string;
 	action: string;
-	/** 1 if the owner started the turn that paused. */
 	attended: number;
 	state: State;
 	created: number;
@@ -62,7 +64,7 @@ export class Approvals {
 				executionId,
 				conversation,
 				action,
-				Number(isAttended(run)),
+				isAttended(run) ? OWNER_STARTED : 0,
 				now,
 				now + EXPIRES_MS,
 			);
@@ -106,10 +108,14 @@ export class Approvals {
 		return { text: approve ? "Approved." : "Rejected.", row };
 	}
 
-	of(execution: string) {
-		return this.sql
+	continuationAccess(execution: string) {
+		const row = this.sql
 			.exec<Row>("SELECT * FROM approvals WHERE execution = ?", execution)
 			.toArray()[0];
+		if (row?.attended === OWNER_STARTED) {
+			return "owner";
+		}
+		return row?.action === "browser_open" && row.state === "approved" ? "browser" : "none";
 	}
 
 	/** Closes the open requests of a conversation that is being reset. */

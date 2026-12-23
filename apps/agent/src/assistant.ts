@@ -429,7 +429,7 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	async saveSoul(run: string, text: string, etag: string | undefined) {
-		if (!this.isAttended(run)) {
+		if (this.turnAccess(run) !== "owner") {
 			throw new Error("Only a run that the owner started can change SOUL.md.");
 		}
 		const saved = await this.soul.write(text, etag);
@@ -633,16 +633,11 @@ export class Assistant extends Chat implements Hub {
 		}
 	}
 
-	/** Tells whether the owner started a turn. One that goes on after a decision is like the paused one. */
-	private isAttended(run: string) {
-		const paused = run.startsWith(DECISION_PREFIX)
-			? this.approvals.of(run.slice(DECISION_PREFIX.length))
-			: undefined;
-		if (paused) {
-			const isOpened = paused.action === "browser_open" && paused.state === "approved";
-			return paused.attended === 1 || isOpened;
+	private turnAccess(run: string) {
+		if (run.startsWith(DECISION_PREFIX)) {
+			return this.approvals.continuationAccess(run.slice(DECISION_PREFIX.length));
 		}
-		return run.startsWith("messenger:") || originOf(run) === "client";
+		return run.startsWith("messenger:") || originOf(run) === "client" ? "owner" : "none";
 	}
 
 	async askForApprovals(conversation: string, waiting: EndedTurn["waiting"]) {
@@ -655,7 +650,7 @@ export class Assistant extends Chat implements Hub {
 				{ idempotent: true },
 			);
 		}
-		await this.approvals.ask(conversation, waiting, (run) => this.isAttended(run));
+		await this.approvals.ask(conversation, waiting, (run) => this.turnAccess(run) === "owner");
 	}
 
 	async resolveModels() {
@@ -946,7 +941,10 @@ export class Assistant extends Chat implements Hub {
 		// Replaces the `exec` that Think offers for the workspace.
 		const own = {
 			...web,
-			browser: this.browsers.tool(caller.conversation, () => this.isAttended(caller.run())),
+			browser: this.browsers.tool(
+				caller.conversation,
+				() => this.turnAccess(caller.run()) !== "none",
+			),
 			...this.getReminderTools(caller.conversation),
 			checkpoint: new Checkpoints(this.workspace).tool(),
 			delegate: this.delegations.tool(caller),
