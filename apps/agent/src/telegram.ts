@@ -1,3 +1,4 @@
+import type { MessengerDefinition } from "@cloudflare/think/messengers";
 import { routeOwnerMessage } from "@h82/channels";
 import { z } from "zod";
 import commands from "./commands.json";
@@ -82,6 +83,42 @@ export function ownerMessage(update: unknown, ownerId: string) {
 }
 
 export type Buttons = Array<Array<{ text: string; callback_data: string }>>;
+
+/** Escapes a `#62` that starts a line or list item. Telegram takes it for a heading, Markdown doesn't. */
+function keepHashes(markdown: string) {
+	let fence: string | undefined;
+	return markdown
+		.split("\n")
+		.map((line) => {
+			const [, mark] = /^[\s>]*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?!.*`)|~{3,})/u.exec(line) ?? [];
+			if (fence) {
+				if (mark?.startsWith(fence) && line.trimEnd().endsWith(mark)) {
+					fence = undefined;
+				}
+				return line;
+			}
+			fence = mark;
+			return line.replace(
+				/^([\s>]*(?:(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)*)(?=#+[^\s#])/u,
+				"$1\\",
+			);
+		})
+		.join("\n");
+}
+
+/** Has the messenger's adapter send Markdown with `keepHashes`. Its streams go through these two. */
+export function withHashes(messenger: MessengerDefinition) {
+	const { adapter } = messenger;
+	const post = adapter.postMessage.bind(adapter);
+	const edit = adapter.editMessage.bind(adapter);
+	const kept = (message: Parameters<typeof post>[1]) =>
+		typeof message === "object" && "markdown" in message
+			? { ...message, markdown: keepHashes(message.markdown) }
+			: message;
+	adapter.postMessage = (thread, message) => post(thread, kept(message));
+	adapter.editMessage = (thread, id, message) => edit(thread, id, kept(message));
+	return messenger;
+}
 
 /** An answer to a command. */
 export type Reply = string | { text: string; buttons: Buttons };

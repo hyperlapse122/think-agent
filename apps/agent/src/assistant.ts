@@ -40,7 +40,7 @@ import type { ModelUsage, RunOrigin } from "./runs.ts";
 import { readSecondBrain, secondBrainNamespace } from "./second-brain.ts";
 import { Skills } from "./skills.ts";
 import { Soul } from "./soul.ts";
-import { sendDocument } from "./telegram.ts";
+import { sendDocument, withHashes } from "./telegram.ts";
 import type { Reply } from "./telegram.ts";
 import { linksIn, readPage, UrlGrants, webTools } from "./web.ts";
 
@@ -782,17 +782,19 @@ export class Assistant extends Chat implements Hub {
 
 	override getMessengers() {
 		return {
-			telegram: telegramMessenger({
-				token: this.env.TELEGRAM_BOT_TOKEN,
-				userName: "think_agent",
-				secretToken: this.env.TELEGRAM_WEBHOOK_SECRET,
-				conversation: ({ message }) => {
-					const name = this.conversations.route(message?.id);
-					return name === MAIN
-						? { target: "self" }
-						: { target: "subagent", agentClass: Conversation, name };
-				},
-			}),
+			telegram: withHashes(
+				telegramMessenger({
+					token: this.env.TELEGRAM_BOT_TOKEN,
+					userName: "think_agent",
+					secretToken: this.env.TELEGRAM_WEBHOOK_SECRET,
+					conversation: ({ message }) => {
+						const name = this.conversations.route(message?.id);
+						return name === MAIN
+							? { target: "self" }
+							: { target: "subagent", agentClass: Conversation, name };
+					},
+				}),
+			),
 		};
 	}
 }
