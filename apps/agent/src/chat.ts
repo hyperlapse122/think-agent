@@ -460,6 +460,13 @@ export abstract class Chat extends Think<Env> {
 		return changed ? { messages: scanned } : undefined;
 	}
 
+	override beforeToolCall({ toolName, input }: Parameters<Think<Env>["beforeToolCall"]>[0]) {
+		if (toolName === "mcp_ask") {
+			// Think keeps the original input in model history. Give the approval hook its own copy.
+			return { action: "allow" as const, input: mcpCallSchema.parse(input) };
+		}
+	}
+
 	override async afterToolCall({
 		requestId,
 		toolName,
