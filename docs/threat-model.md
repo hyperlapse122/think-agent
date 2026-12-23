@@ -8,6 +8,14 @@ The owner controls the agent through authenticated channels. The Worker checks t
 
 Named conversations share Assistant files, budgets, approvals, schedules and deliveries. A conversation boundary therefore does not itself isolate those shared resources. Delegates run separately with a fixed tool set and share the parent run's budget. Current delegates cannot use MCP. MCP tools are disabled until enabled individually. Trusting an MCP tool permits immediate calls, and changes to its schema or description require renewed permission. Skills from MCP are separately enabled and changed files are refused. These controls do not make a server's output trustworthy.
 
+## Existing execution authority
+
+Scheduled reports and task-mode owner events start normal agent turns. They inherit shared tools, including workspace access and JavaScript execution, MCP tools in auto mode, and the automatic Second Brain operations, including writes and notifications. Other Second Brain operations and MCP tools in ask mode require approval. Ordinary reminders and notify-mode events deliver text instead of starting a turn. Event ingress accepts a configured shared secret, so possession of that secret authorizes task requests. It validates and deduplicates event IDs within a limited window. It is a separate trust boundary from Telegram sender authentication.
+
+The existing workspace `exec` runs JavaScript through the Computer SDK. A container-backed shell is a future power and its isolation must be assessed separately. Browser use requires a grant for the conversation and an attended run. An approved browser opening can make its continuation attended. Saving SOUL.md also requires an attended run. Chat clients are read-only connections for methods, preventing them from approving their own actions.
+
+Think persists and resumes paused actions. The application records a single Telegram decision and a 24-hour deadline. Delegate results are marked as data before a normal-tool continuation combines them, but this instruction does not itself prevent prompt injection.
+
 ## Threats and required controls
 
 | Threat | Required boundary and verification |
