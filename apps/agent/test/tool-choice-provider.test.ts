@@ -100,3 +100,29 @@ it.each([
 		expect(await response.text()).toBe("");
 	},
 );
+
+it("admits the release page and control counts with room for the tool result", async () => {
+	const counts = [10_721, 11_600, 10_715, 10_721, 11_600, 10_715];
+	const outbound = vi.fn(async (url: string) =>
+		url.endsWith("/count_tokens")
+			? Response.json({ input_tokens: counts.shift() })
+			: new Response(null),
+	);
+	vi.stubGlobal("fetch", outbound);
+	const handle = releaseProvider("fixture-only");
+	for (let i = 0; i < 6; i++) {
+		const response = await handle(request({ ...modelRequest, max_tokens: 512 }));
+		expect(response.status).toBe(200);
+	}
+	expect(outbound).toHaveBeenCalledTimes(12);
+	expect(6 * (2.5 * maxInput + 10 * maxOutput)).toBeLessThanOrEqual(210_000);
+});
+
+it("blocks hour-long cache writes even inside prompt blocks", async () => {
+	const outbound = vi.fn();
+	vi.stubGlobal("fetch", outbound);
+	const system = [{ ...modelRequest.system[0], cache_control: { type: "ephemeral", ttl: "1h" } }];
+	const response = await releaseProvider("fixture-only")(request({ ...modelRequest, system }));
+	expect(response.headers.get("x-choice-stage")).toBe("request");
+	expect(outbound).not.toHaveBeenCalled();
+});
