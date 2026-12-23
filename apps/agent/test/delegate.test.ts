@@ -46,9 +46,8 @@ it("finishes once when a restart cuts the children off", { timeout: 60_000 }, as
 	fakeTelegram();
 	model.toolCalls.push(start("Slow task C", "Slow task D"));
 	const gate = Promise.withResolvers<void>();
+	model.hold = (prompt) => (prompt.includes("You do one task") ? gate.promise : undefined);
 	await deliver(update(1002, "Compare again"));
-	await vi.waitFor(() => expect(model.prompts).toHaveLength(1), { timeout: 5000 });
-	model.hold = gate.promise;
 	await vi.waitFor(() => expect(childPrompts().length).toBeGreaterThan(0), { timeout: 8000 });
 	await abortAllDurableObjects();
 	model.hold = undefined;
@@ -76,9 +75,8 @@ it("drops late results after a cancel", async () => {
 	fakeTelegram();
 	model.toolCalls.push(start("Task E", "Task F"));
 	const gate = Promise.withResolvers<void>();
+	model.hold = (prompt) => (prompt.includes("You do one task") ? gate.promise : undefined);
 	await deliver(update(1003, "Compare once more"));
-	await vi.waitFor(() => expect(model.prompts).toHaveLength(1), { timeout: 5000 });
-	model.hold = gate.promise;
 	await vi.waitFor(() => expect(childPrompts()).toHaveLength(2), { timeout: 8000 });
 	const reply = await deliver(update(1004, "/stop"));
 	expect((await reply.json<{ text: string }>()).text).toBe("Stopped, with 2 delegated tasks.");

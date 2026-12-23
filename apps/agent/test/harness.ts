@@ -12,8 +12,8 @@ export const model = {
 	tools: [] as Array<Array<string>>,
 	// The model calls these, one per step, before it answers.
 	toolCalls: [] as Array<{ toolName: string; input: unknown }>,
-	// A test sets this to keep model calls running.
-	hold: undefined as Promise<void> | undefined,
+	// A test sets this to keep model calls running, or only those whose prompt it names.
+	hold: undefined as Promise<void> | ((prompt: string) => Promise<void> | undefined) | undefined,
 	// Input tokens that each call reports.
 	inputTokens: 1,
 };
@@ -48,7 +48,7 @@ function fakeModel() {
 		doStream: async ({ prompt, tools = [] }) => {
 			model.prompts.push(JSON.stringify(prompt));
 			model.tools.push(tools.map((tool) => tool.name).sort());
-			await model.hold;
+			await (typeof model.hold === "function" ? model.hold(JSON.stringify(prompt)) : model.hold);
 			const call = model.toolCalls.shift();
 			const content: Array<Chunk> = call
 				? [
