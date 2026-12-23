@@ -23,6 +23,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cat >"$tmp/pnpm" <<'STUB'
 #!/usr/bin/env bash
+[[ $NO_COLOR == 1 ]] || exit 1
 echo "$TEST_LOG"
 STUB
 chmod +x "$tmp/pnpm"
@@ -39,5 +40,6 @@ check_failure 'private' 'Test runner startup not observed'
 check_failure ' RUN  v5 private' 'Test runner started without reporting scenarios'
 check_failure 'takes the expected path for private' 'Scenarios ran without evidence'
 check_failure 'prefix Tool choice evidence private' 'Unexpected prefix on evidence lines'
+check_failure $'\033[90mTool choice evidence private\033[0m' 'Unexpected prefix on evidence lines'
 check_failure 'Tool choice evidence private' 'Tool choice evidence could not be parsed'
 check_failure 'Tool choice evidence {"scenario":"private"}' 'No evidence matched the release and schema'
