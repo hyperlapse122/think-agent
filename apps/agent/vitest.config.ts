@@ -43,6 +43,7 @@ function worker(
 				MCP_OAUTH_CLIENTS: JSON.stringify({
 					// With a slash that the server's issuer lacks.
 					"https://auth-registered.test/": { client_id: "by-hand", client_secret: "hush" },
+					"https://github.com/login/oauth": { client_id: "app", client_secret: "fake-secret" },
 				}),
 			},
 		},
@@ -82,6 +83,8 @@ export default defineConfig({
 						"test/transcript.test.ts",
 						"test/mcp.test.ts",
 						"test/mcp-oauth.test.ts",
+						"test/mcp-github-oauth.test.ts",
+						"test/menus.test.ts",
 						"test/mcp-skills.test.ts",
 						"test/events.test.ts",
 					],

@@ -56,6 +56,8 @@ export class McpOAuthProvider extends DurableObjectOAuthClientProvider {
 		clientName: string,
 		callbackUrl: string,
 		clients: string | undefined,
+		private missing?: (server: string, issuer: string) => void,
+		private exchanged?: (state: string) => void,
 	) {
 		super(storage, clientName, callbackUrl, {
 			// The document needs https, which local development lacks.
@@ -66,6 +68,25 @@ export class McpOAuthProvider extends DurableObjectOAuthClientProvider {
 		this.registered = readClients(clients);
 	}
 
+	override async runWithCodeVerifierState<T>(state: string, callback: () => Promise<T>) {
+		const result = await super.runWithCodeVerifierState(state, callback);
+		this.exchanged?.(state);
+		return result;
+	}
+	override async saveDiscoveryState(
+		state: Parameters<DurableObjectOAuthClientProvider["saveDiscoveryState"]>[0],
+	) {
+		const metadata = state.authorizationServerMetadata;
+		if (
+			metadata &&
+			!metadata.registration_endpoint &&
+			!metadata.client_id_metadata_document_supported &&
+			!this.registered.has(withoutSlash(metadata.issuer))
+		) {
+			this.missing?.(this.serverId, metadata.issuer);
+		}
+		await super.saveDiscoveryState(state);
+	}
 	override get clientMetadata() {
 		return clientMetadata(this.redirectUrl);
 	}
@@ -78,5 +99,16 @@ export class McpOAuthProvider extends DurableObjectOAuthClientProvider {
 		// The SDK finds the tokens by this ID, and saves no client that names its issuer.
 		this.clientId = client.client_id;
 		return { ...client, issuer: context.issuer };
+	}
+
+	override async redirectToAuthorization(url: URL) {
+		const authorizationUrl = new URL(url);
+		if (
+			authorizationUrl.origin === "https://github.com" &&
+			authorizationUrl.pathname === "/login/oauth/authorize"
+		) {
+			authorizationUrl.searchParams.delete("scope");
+		}
+		return super.redirectToAuthorization(authorizationUrl);
 	}
 }

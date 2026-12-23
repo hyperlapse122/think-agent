@@ -1,6 +1,6 @@
 import type { TaskStep } from "agents/tasks";
 import { z } from "zod";
-import { sendMessage } from "./telegram.ts";
+import { messageParts, sendMessage } from "./telegram.ts";
 import type { Buttons } from "./telegram.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -29,7 +29,7 @@ type Row = {
 export interface Outgoing {
 	/** Names the occurrence. A second message with the same key is dropped. */
 	key: string;
-	kind: "reminder" | "event" | "turn" | "approval" | "alert";
+	kind: "reminder" | "event" | "turn" | "approval" | "alert" | "command";
 	text: string;
 	buttons?: Buttons;
 	notBefore?: number;
@@ -92,7 +92,10 @@ export class Deliveries {
 		}
 	}
 
-	async enqueue({ key, kind, text, buttons, notBefore }: Outgoing) {
+	async enqueue(
+		{ key, kind, text, buttons, notBefore }: Outgoing,
+		initial: "pending" | "failed" | "uncertain" = "pending",
+	) {
 		const now = Date.now();
 		this.storage.sql.exec(
 			`DELETE FROM deliveries
@@ -103,18 +106,19 @@ export class Deliveries {
 		);
 		const [row] = this.storage.sql
 			.exec<{ id: number }>(
-				`INSERT INTO deliveries (key, kind, parts, buttons, not_before, created, updated)
-				VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO NOTHING RETURNING id`,
+				`INSERT INTO deliveries (key, kind, parts, buttons, not_before, created, updated,state)
+				VALUES (?, ?, ?, ?, ?, ?, ?,?) ON CONFLICT (key) DO NOTHING RETURNING id`,
 				key,
 				kind,
-				JSON.stringify(split(text)),
+				JSON.stringify(kind === "turn" || kind === "reminder" ? messageParts(text) : split(text)),
 				buttons ? JSON.stringify(buttons) : null,
 				notBefore ?? null,
 				now,
 				now,
+				initial,
 			)
 			.toArray();
-		if (row) {
+		if (row && initial === "pending") {
 			await this.start(row.id, 1);
 		}
 		return row !== undefined;
@@ -161,7 +165,8 @@ export class Deliveries {
 		this.set(id, "sending");
 		await this.storage.sync();
 		const outcome = await sendMessage(this.env, text, {
-			disablePreview: row.kind === "event" || row.kind === "approval",
+			kind: row.kind,
+			disablePreview: row.kind === "command" || row.kind === "event" || row.kind === "approval",
 			buttons: last ? readButtons(row) : undefined,
 		});
 		if (typeof outcome === "object") {

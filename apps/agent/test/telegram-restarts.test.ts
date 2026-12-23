@@ -93,7 +93,7 @@ it("stops the running turn and the waiting ones, then answers the next message",
 	// Nothing signals that a message joined the queue.
 	await scheduler.wait(500);
 	const reply = await deliver(update(623, "/stop"));
-	expect(await reply.json()).toEqual({ method: "sendMessage", chat_id: "42", text: "Stopped." });
+	expect(await reply.json()).toEqual({ chat_id: "42", text: "Stopped." });
 	model.hold = undefined;
 	gate.resolve();
 	await scheduler.wait(500);

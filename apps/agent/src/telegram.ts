@@ -1,7 +1,6 @@
 import type { MessengerDefinition } from "@cloudflare/think/messengers";
 import { routeOwnerMessage } from "@h82/channels";
 import { z } from "zod";
-import commands from "./commands.json";
 
 export const TELEGRAM_WEBHOOK_PATH = "/messengers/telegram/webhook";
 
@@ -35,7 +34,10 @@ const callbackSchema = z.looseObject({
 		id: z.string(),
 		data: z.string(),
 		from: z.looseObject({ id: z.number() }),
-		message: z.looseObject({ chat: z.looseObject({ type: z.string() }) }),
+		message: z.looseObject({
+			message_id: z.number().optional(),
+			chat: z.looseObject({ type: z.string() }),
+		}),
 	}),
 });
 
@@ -47,14 +49,9 @@ export function ownerPress(update: unknown, ownerId: string) {
 	}
 	const { id, data, from, message } = press.data.callback_query;
 	return from.id.toString() === ownerId && message.chat.type === "private"
-		? { id, data }
+		? { id, data, messageId: message.message_id }
 		: undefined;
 }
-
-const COMMAND = new RegExp(
-	`^/(?:${commands.map(({ command }) => command).join("|")})(?:\\s|$)`,
-	"u",
-);
 
 export function ownerMessage(update: unknown, ownerId: string) {
 	const { message } = updateSchema.parse(update);
@@ -76,9 +73,9 @@ export function ownerMessage(update: unknown, ownerId: string) {
 	const text = message.text?.trim();
 	return {
 		...route,
+		input: text,
 		// As Think's Telegram adapter names it.
 		message: `${message.chat.id}:${message.message_id}`,
-		command: text && COMMAND.test(text) ? text : undefined,
 	};
 }
 
@@ -107,13 +104,13 @@ function keepHashes(markdown: string) {
 }
 
 /** Has the messenger's adapter send Markdown with `keepHashes`. Its streams go through these two. */
-export function withHashes(messenger: MessengerDefinition) {
+export function withSafeMarkdown(messenger: MessengerDefinition) {
 	const { adapter } = messenger;
 	const post = adapter.postMessage.bind(adapter);
 	const edit = adapter.editMessage.bind(adapter);
 	const kept = (message: Parameters<typeof post>[1]) =>
 		typeof message === "object" && "markdown" in message
-			? { ...message, markdown: keepHashes(message.markdown) }
+			? { ...message, markdown: safeMarkdown(message.markdown) }
 			: message;
 	adapter.postMessage = (thread, message) => post(thread, kept(message));
 	adapter.editMessage = (thread, id, message) => edit(thread, id, kept(message));
@@ -127,43 +124,58 @@ export type Reply = string | { text: string; buttons: Buttons };
 export async function sendMessage(
 	env: Env,
 	text: string,
-	{ disablePreview = false, buttons }: { disablePreview?: boolean; buttons?: Buttons } = {},
+	{
+		disablePreview = false,
+		buttons,
+		messageId,
+		kind = "alert",
+	}: { disablePreview?: boolean; buttons?: Buttons; messageId?: number; kind?: string } = {},
 ): Promise<"sent" | "failed" | "uncertain" | { retryAfter: number }> {
-	try {
-		const response = await fetch(
-			`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,
-			{
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify({
-					chat_id: env.TELEGRAM_OWNER_ID,
-					link_preview_options: disablePreview ? { is_disabled: true } : undefined,
-					text,
-					reply_markup: buttons ? { inline_keyboard: buttons } : undefined,
-				}),
-				signal: AbortSignal.timeout(10_000),
-			},
-		);
-		const result = z
-			.object({
-				ok: z.boolean(),
-				error_code: z.number().optional(),
-				parameters: z.object({ retry_after: z.number().int().nonnegative().optional() }).optional(),
-			})
-			.safeParse(await response.json());
-		if (response.ok && result.success && result.data.ok) {
-			return "sent";
+	const send = async (rich: boolean) => {
+		try {
+			const method = messageId ? "editMessageText" : rich ? "sendRichMessage" : "sendMessage";
+			const response = await fetch(
+				`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`,
+				{
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({
+						chat_id: env.TELEGRAM_OWNER_ID,
+						link_preview_options: disablePreview ? { is_disabled: true } : undefined,
+						message_id: messageId,
+						text: !rich ? plainText(text, kind) : undefined,
+						rich_message: rich ? richText(text, kind) : undefined,
+						reply_markup: buttons ? { inline_keyboard: buttons } : undefined,
+					}),
+					signal: AbortSignal.timeout(10_000),
+				},
+			);
+			const result = z
+				.object({
+					ok: z.boolean(),
+					error_code: z.number().optional(),
+					parameters: z
+						.object({ retry_after: z.number().int().nonnegative().optional() })
+						.optional(),
+				})
+				.safeParse(await response.json());
+			if (response.ok && result.success && result.data.ok) {
+				return "sent";
+			}
+			if (result.success && !result.data.ok) {
+				const code = result.data.error_code ?? response.status;
+				if (code < 400 || code >= 500) {
+					return "uncertain";
+				}
+				return code === 429 ? { retryAfter: result.data.parameters?.retry_after ?? 0 } : "failed";
+			}
+		} catch {
+			// The request may have reached Telegram.
 		}
-		if (result.success && !result.data.ok) {
-			const code = result.data.error_code ?? response.status;
-			return code === 429 || code >= 500
-				? { retryAfter: result.data.parameters?.retry_after ?? 0 }
-				: "failed";
-		}
-	} catch {
-		// The request may have reached Telegram.
-	}
-	return "uncertain";
+		return "uncertain";
+	};
+	const outcome = await send(true);
+	return outcome === "failed" ? send(false) : outcome;
 }
 
 /** Sends the owner a text file. */
@@ -180,4 +192,95 @@ export async function sendDocument(env: Env, filename: string, text: string) {
 	} catch {
 		return false;
 	}
+}
+
+/** Telegram accepts media embeds in Markdown. Disable both image syntax and raw HTML. */
+export function safeMarkdown(text: string) {
+	return keepHashes(text).replaceAll("![", "!\u200b[").replaceAll("<", "&lt;");
+}
+
+export function richText(text: string, kind: string) {
+	if (kind === "turn" || kind === "reminder") {
+		return { markdown: safeMarkdown(text) };
+	}
+	const signIn =
+		/^(Sign in to [a-z][a-z0-9-]*, and I will send the result here\.|[a-z][a-z0-9-]* needs a new sign-in to run [^\n]+:)\n(https:\/\/\S+)$/u.exec(
+			text,
+		);
+	if ((kind === "command" || kind === "alert") && signIn) {
+		return {
+			blocks: [
+				{ type: "paragraph", text: signIn[1] },
+				{ type: "paragraph", text: { type: "url", url: signIn[2], text: signIn[2] } },
+			],
+		};
+	}
+	if (kind === "approval") {
+		return { blocks: [{ type: "pre", text }] };
+	}
+	if (kind === "command") {
+		const lines = text.split("\n");
+		if (lines.length < 500) {
+			return {
+				blocks: lines.filter(Boolean).map((line) => ({
+					type: "paragraph",
+					text: line
+						.split(/(\/\w+|[\w-]{8,}|\S+:\/\/\S+)/gu)
+						.map((part, i) => (i % 2 ? { type: "code", text: part } : part))
+						.filter(Boolean),
+				})),
+			};
+		}
+	}
+	return { blocks: [{ type: "paragraph", text }] };
+}
+
+function plainText(text: string, kind: string) {
+	if (kind !== "turn" && kind !== "reminder") {
+		return text;
+	}
+	return text
+		.replaceAll(/^```[^\n]*$/gmu, "")
+		.replaceAll(/\*\*([^*]+)\*\*|`([^`]+)`/gu, "$1$2")
+		.replaceAll(/\*([^*\n]+)\*|~~([^~\n]+)~~|_([^_\n]+)_/gu, "$1$2$3")
+		.replaceAll(/^#{1,6} /gmu, "")
+		.replaceAll(/!?\[([^\]]+)\]\(([^)]+)\)/gu, "$1 ($2)");
+}
+
+/** Keep paragraphs, lists, tables and fenced examples together when they fit. */
+export function messageParts(text: string) {
+	const parts: Array<string> = [];
+	let part = "";
+	const limit = 4000;
+	for (const block of text.match(/^```[^\n]*\n[\s\S]*?^```[^\n]*\n?|(?:[^\n]+\n?)+|\n/gmu) ?? []) {
+		if (part && part.length + block.length > limit) {
+			parts.push(part);
+			part = "";
+		}
+		if (block.length <= limit) {
+			part += block;
+			continue;
+		}
+		const fenced = block.startsWith("```");
+		const header = fenced ? block.slice(0, Math.min(80, block.indexOf("\n") + 1)) : "";
+		let rest = fenced ? block.slice(header.length).replace(/```\s*$/u, "") : block;
+		while (rest) {
+			let end = Math.min(rest.length, limit - header.length - 5);
+			if (end < rest.length) {
+				const newline = rest.lastIndexOf("\n", end - 1);
+				if (newline > 0) {
+					end = newline + 1;
+				}
+				if (/[\uD800-\uDBFF]/u.test(rest.charAt(end - 1))) {
+					end--;
+				}
+			}
+			parts.push(header + rest.slice(0, end) + (fenced ? "\n```" : ""));
+			rest = rest.slice(end);
+		}
+	}
+	if (part.trim()) {
+		parts.push(part);
+	}
+	return parts;
 }

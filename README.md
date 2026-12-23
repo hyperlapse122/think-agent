@@ -30,7 +30,7 @@ Ask in plain words. `/help` lists the commands. `/status` shows what the agent d
 - **Approval.** Deleting notes, using a browser, or calling an MCP tool that you didn't trust, waits for your **Approve** or **Reject** for up to 24 hours.
 - **Checkpoints.** The agent can save its files before a risky change, compare them and put them back.
 - **Search.** It finds exact words in the whole conversation, also in parts that a summary replaced.
-- **Conversations.** `/chat trip` opens a separate conversation, which shares the files, notes and tools with the others. [Operations](docs/operations.md#conversations) lists the commands.
+- **Conversations.** `/new trip` opens a separate conversation, which shares the files, notes and tools with the others. [Operations](docs/operations.md#conversations) lists the commands.
 - **MCP servers and skills.** See [Extensions](docs/extensions.md).
 
 Each reminder, report and finding arrives once or, after a failure at the wrong moment, is listed by `/deliveries` for you to resend. The agent never resends on a guess.

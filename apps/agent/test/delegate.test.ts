@@ -113,7 +113,7 @@ it("stops the children at the budget of the run that started them", async () => 
 	});
 	expect(childPrompts()).toHaveLength(0);
 	// The turn that reports the failed tasks would otherwise answer in the next test.
-	await vi.waitFor(() => expect(sent.join()).toContain('"text":"pong"'), { timeout: 10_000 });
+	await vi.waitFor(() => expect(sent.join()).toContain('"markdown":"pong"'), { timeout: 10_000 });
 });
 
 it(

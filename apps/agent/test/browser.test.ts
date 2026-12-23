@@ -90,7 +90,7 @@ it("uses a browser only in an approved session, in its conversation and on its d
 	expect(await command(`/approvals reject ${wanted}`)).toBe("Rejected.");
 	await waitFor(() => expect(starts.length).toBeGreaterThan(attended));
 
-	await command("/chat other");
+	await command("/new other");
 	const before = starts.length;
 	model.toolCalls.push(run);
 	await deliver(update(id++, "Use it here"));
@@ -99,7 +99,7 @@ it("uses a browser only in an approved session, in its conversation and on its d
 	);
 	expect(starts).toHaveLength(before);
 	expect(await command("/browser")).toContain("for main:");
-	await command("/chat main");
+	await command("/resume main");
 });
 
 it("ends a session on /stop and after its time", async () => {

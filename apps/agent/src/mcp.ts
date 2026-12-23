@@ -7,9 +7,12 @@ import { tool } from "ai";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Outgoing } from "./deliveries.ts";
+import { signInKey } from "./mcp-result.ts";
 import { MCP_CALLBACK_PATH } from "./mcp-oauth.ts";
 import {
 	describeSkills,
+	codeOf,
+	offered as offeredSkills,
 	readSkillFile,
 	showSkill,
 	skillLines,
@@ -101,8 +104,60 @@ export class McpServers {
 		private host: McpHost,
 	) {}
 
+	private rememberSignIn(server: string, authUrl: string) {
+		const state = new URL(authUrl).searchParams.get("state");
+		if (state) {
+			this.kv.put(`mcp-sign-in:${signInKey(state)}`, server);
+		}
+	}
+
+	signIn(id: string) {
+		const key = `mcp-sign-in:${id}`;
+		return this.kv.get<string>(key);
+	}
+
+	forgetSignIn(id: string) {
+		this.kv.delete(`mcp-sign-in:${id}`);
+	}
+	toolsForSignIn(server: string) {
+		return this.toolList(server);
+	}
+	isGitHub(server: string) {
+		return this.entries()[server]?.url.startsWith("https://api.githubcopilot.com/") ?? false;
+	}
+
 	private entries() {
 		return this.kv.get<Record<string, Entry>>(MCP_KEY) ?? {};
+	}
+
+	menu(name: string) {
+		const entries = this.entries();
+		const entry = entries[name];
+		const tools = this.offered(name).map((tool) => ({
+			name: tool.name,
+			mode: this.modeOf(tool),
+			hash: hashOf(tool),
+		}));
+		return {
+			names: Object.keys(entries),
+			entry,
+			tools,
+			version: createHash("sha256")
+				.update(JSON.stringify([entry, tools]))
+				.digest("hex"),
+		};
+	}
+
+	async skillMenu(name: string) {
+		const approved = this.entries()[name]?.skills ?? {};
+		const { found } = await offeredSkills(await this.client(name), approved, CALL_MS);
+		return found.map((skill) => ({
+			name: skill.frontmatter.name,
+			uri: skill.uri,
+			code: codeOf(skill),
+			enabled: !!approved[skill.uri],
+			fixed: skill.resources !== "dynamic",
+		}));
 	}
 
 	private save(name: string, entry: Entry | undefined) {
@@ -159,6 +214,7 @@ export class McpServers {
 				if (!(error instanceof MCPAuthorizationRequiredError)) {
 					throw error instanceof UnauthorizedError ? signInNeeded(server) : error;
 				}
+				this.rememberSignIn(server, error.authUrl);
 				// The link is for the owner alone. It can ask for more than the current sign-in grants,
 				// which a reconnect would not.
 				await this.host.tell({
@@ -349,8 +405,10 @@ export class McpServers {
 		return this.connect(name, url.href, origin);
 	}
 
+	readonly missingClient = new Map<string, string>();
 	private async connect(name: string, url: string, origin: string) {
 		try {
+			this.missingClient.delete(name);
 			const known = this.host.mcp.listServers().find(({ id }) => id === name);
 			// The Worker answers on another domain now. The SDK keeps the old callback, so add it again.
 			const moved = known && known.callback_url !== new URL(MCP_CALLBACK_PATH, origin).href;
@@ -365,10 +423,17 @@ export class McpServers {
 							callbackHost: origin,
 							callbackPath: MCP_CALLBACK_PATH,
 						});
+			if (authUrl) {
+				this.rememberSignIn(name, authUrl);
+			}
 			return authUrl
-				? `Sign in to ${name}, then send /mcp tools ${name}.\n${authUrl}`
+				? `Sign in to ${name}, and I will send the result here.\n${authUrl}`
 				: await this.describeTools(name);
 		} catch (error) {
+			const issuer = this.missingClient.get(name);
+			if (issuer) {
+				return `${name} needs a registered client. The server supports neither dynamic registration nor client metadata documents. Set MCP_OAUTH_CLIENTS for ${issuer}. See https://github.com/hyperlapse122/think-agent/blob/main/docs/extensions.md`;
+			}
 			console.error("MCP server failed to connect", error);
 			return `${name} didn't connect. Try /mcp reconnect ${name}.`;
 		}
@@ -473,6 +538,9 @@ export class McpServers {
 
 	private async describeTools(name: string) {
 		await this.host.mcp.waitForConnections({ timeout: CONNECT_MS });
+		return this.toolList(name);
+	}
+	private toolList(name: string) {
 		return (
 			this.offered(name)
 				.map(

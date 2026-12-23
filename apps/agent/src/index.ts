@@ -3,7 +3,13 @@ import { CLIENT_PATH, clientSocket } from "./client.ts";
 import { EVENT_PATH, eventWebhook } from "./events.ts";
 import { CLIENT_METADATA_PATH, clientMetadataDocument, MCP_CALLBACK_PATH } from "./mcp-oauth.ts";
 import { mediaUpdate } from "./owner-media.ts";
-import { hasWebhookSecret, ownerMessage, ownerPress, TELEGRAM_WEBHOOK_PATH } from "./telegram.ts";
+import {
+	sendMessage,
+	hasWebhookSecret,
+	ownerMessage,
+	ownerPress,
+	TELEGRAM_WEBHOOK_PATH,
+} from "./telegram.ts";
 
 export { ThinkMessengerStateAgent } from "@cloudflare/think/messengers";
 export { Assistant } from "./assistant.ts";
@@ -50,10 +56,26 @@ export default {
 		const press = ownerPress(update, env.TELEGRAM_OWNER_ID);
 		if (press) {
 			const assistant = await getAgentByName(ctx.exports.Assistant, "main");
+			const menu = press.data.startsWith("menu:");
+			const result = menu
+				? await assistant.menuPress(press.data, origin)
+				: await assistant.ownerPress(press.data);
+			const text = typeof result === "string" ? result : result?.text;
+			if (result && press.messageId && (menu || !text?.includes("no longer"))) {
+				const outcome = await sendMessage(env, text ?? "", {
+					messageId: press.messageId,
+					kind: "command",
+					buttons: typeof result === "string" ? [] : result.buttons,
+					disablePreview: true,
+				});
+				if (outcome !== "sent") {
+					await assistant.failedReply(press.id, result, outcome);
+				}
+			}
 			return Response.json({
 				method: "answerCallbackQuery",
 				callback_query_id: press.id,
-				text: await assistant.ownerPress(press.data),
+				text: text?.slice(0, 180).toWellFormed() ?? "This button has expired.",
 			});
 		}
 		const route = ownerMessage(update, env.TELEGRAM_OWNER_ID);
@@ -63,13 +85,20 @@ export default {
 		}
 		const assistant = await getAgentByName(ctx.exports.Assistant, route.session);
 		try {
-			if (route.command) {
-				const reply = await assistant.ownerCommand(route.command, origin);
+			const reply = await assistant.ownerInput(route.input, origin, route.message);
+			if (reply !== undefined) {
 				const { text, buttons } =
 					typeof reply === "string" ? { text: reply, buttons: undefined } : reply;
+				const outcome = await sendMessage(env, text, {
+					buttons,
+					kind: "command",
+					disablePreview: true,
+				});
+				if (outcome !== "sent") {
+					await assistant.failedReply(route.message, reply, outcome);
+				}
 				return Response.json(
 					{
-						method: "sendMessage",
 						chat_id: env.TELEGRAM_OWNER_ID,
 						text,
 						reply_markup: buttons ? { inline_keyboard: buttons } : undefined,

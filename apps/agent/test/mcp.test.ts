@@ -1,4 +1,5 @@
 import "../src/index.ts";
+import { getAgentByName } from "agents";
 import { abortAllDurableObjects } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
@@ -135,4 +136,22 @@ it("answers a sign-in callback that nobody asked for with nothing", async () => 
 	fakeTelegram(serve);
 	const response = await exports.default.fetch("https://agent.test/mcp/callback?code=1&state=2");
 	expect(response.status).toBeGreaterThanOrEqual(400);
+});
+
+it("pins a menu permission to the tools the owner saw", async () => {
+	service.down = false;
+	fakeTelegram(serve);
+	const assistant = await getAgentByName(exports.Assistant, "main");
+	const origin = "https://agent.test";
+	await command("/mcp add menu https://tools-menu.test/mcp");
+	const reply = await assistant.ownerInput("/mcp tools menu", origin, "permission-menu");
+	const data =
+		typeof reply === "object" &&
+		reply.buttons.flat().find((item) => item.text === "find_order · Ask")?.callback_data;
+	if (!data) {
+		throw new Error("Missing permission choice");
+	}
+	await command("/mcp disable menu");
+	expect(await assistant.menuPress(data, origin)).toContain("changed");
+	expect(await assistant.menuPress(data, origin)).toBeUndefined();
 });
