@@ -132,7 +132,8 @@ it("forwards decoded SSE without the upstream compression or framing", async () 
 	const event = 'event: message_stop\ndata: {"type":"message_stop"}\n\n';
 	vi.stubGlobal(
 		"fetch",
-		vi.fn()
+		vi
+			.fn()
 			.mockResolvedValueOnce(Response.json({ input_tokens: 120 }))
 			.mockResolvedValueOnce(
 				new Response(event, {

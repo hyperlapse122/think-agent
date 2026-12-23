@@ -102,7 +102,12 @@ export function releaseProvider(apiKey: string | undefined) {
 				await result.body?.cancel();
 				return report(502);
 			}
-			return report(result.status, result.body, new Headers(result.headers));
+			const responseHeaders = new Headers();
+			const contentType = result.headers.get("content-type");
+			if (contentType) {
+				responseHeaders.set("content-type", contentType);
+			}
+			return report(result.status, result.body, responseHeaders);
 		} catch {
 			return report(502);
 		}
