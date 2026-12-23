@@ -3,6 +3,7 @@ import { getAgentByName } from "agents";
 import { runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
+import commands from "../src/commands.json";
 import { estimateTokens, Runs } from "../src/runs.ts";
 import { ask, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
 
@@ -19,12 +20,36 @@ it.each([
 	{ name: "group", sender: 42, chat: "group", secret: "test-secret", status: 200 },
 	{ name: "wrong secret", sender: 42, chat: "private", secret: "wrong", status: 401 },
 ])("answers no command from a $name", async ({ sender, chat, secret, status }) => {
-	for (const command of ["/status", "/stop", "/deliveries", "/approvals", "/skills pending"]) {
+	for (const command of [
+		"/help",
+		"/status",
+		"/stop",
+		"/deliveries",
+		"/approvals",
+		"/skills pending",
+	]) {
 		const response = await deliver(update(701, command, sender, chat), secret);
 		expect(response.status).toBe(status);
 		expect(await response.text()).toBe("");
 	}
 	expect(model.prompts).toHaveLength(0);
+});
+
+it("lists every command for the owner without a model call", async () => {
+	const { text } = await (await deliver(update(707, "/help"))).json<{ text: string }>();
+	for (const { command, description } of commands) {
+		expect(text).toContain(`/${command}: ${description}`);
+	}
+	expect(model.prompts).toHaveLength(0);
+});
+
+it("keeps the command list within Telegram's limits", () => {
+	expect(commands.length).toBeLessThanOrEqual(100);
+	for (const { command, description } of commands) {
+		expect(command).toMatch(/^[a-z0-9_]{1,32}$/u);
+		expect(description.length).toBeGreaterThan(0);
+		expect(description.length).toBeLessThanOrEqual(256);
+	}
 });
 
 it("reports a run's tools, tokens and missing price without its text", async () => {

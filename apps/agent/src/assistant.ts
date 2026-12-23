@@ -17,6 +17,7 @@ import type { Blocks, EndedTurn, Hub, SharedCall, SharedTools } from "./chat.ts"
 import { Checkpoints } from "./checkpoints.ts";
 import { createCodemodeTool, directTools, namespaceSection } from "./codemode.ts";
 import type { Namespace } from "./codemode.ts";
+import commands from "./commands.json";
 import { Conversation } from "./conversation.ts";
 import { Conversations } from "./conversations.ts";
 import { Delegate, Delegations } from "./delegate.ts";
@@ -338,6 +339,11 @@ export class Assistant extends Chat implements Hub {
 	async ownerCommand(text: string, origin: string): Promise<string> {
 		const [name, action, id] = text.trim().split(/\s+/u);
 		switch (name) {
+			case "/help":
+				return [
+					...commands.map(({ command, description }) => `/${command}: ${description}`),
+					"Anything else is a plain message to the agent.",
+				].join("\n");
 			case "/stop": {
 				this.cancelAllChats();
 				// A conversation that doesn't start must not keep the others running.

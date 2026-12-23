@@ -252,6 +252,25 @@ resource "terraform_data" "telegram_webhook" {
   ]
 }
 
+resource "terraform_data" "telegram_commands" {
+  triggers_replace = [
+    var.telegram_bot_token,
+    filesha256("${path.module}/../scripts/set-telegram-commands.sh"),
+    filesha256("${path.module}/../../apps/agent/src/commands.json"),
+  ]
+
+  provisioner "local-exec" {
+    command     = "${path.module}/../scripts/set-telegram-commands.sh"
+    interpreter = ["bash"]
+    environment = {
+      TELEGRAM_BOT_TOKEN = var.telegram_bot_token
+    }
+  }
+
+  # The menu must not list a command that the deployed release lacks.
+  depends_on = [cloudflare_worker_version.agent]
+}
+
 output "worker_origin" {
   value     = trimsuffix(local.webhook_url, "/messengers/telegram/webhook")
   sensitive = true

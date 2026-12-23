@@ -1,9 +1,10 @@
 # Operations
 
-Send these commands in the bot's private chat. They call no model.
+Send these commands in the bot's private chat. They call no model. A deployment also adds them to Telegram's "/" menu.
 
 | Command | Result |
 | --- | --- |
+| `/help` | Lists the commands |
 | `/status` | Release, waiting and failed deliveries, open approvals, monitors, and recent runs with their tokens, cost, tools and failure |
 | `/stop` | Stops the running answers and the delegated tasks of all conversations |
 | `/chats`, `/chat`, `/reset`, `/export` | See [Conversations](#conversations) |
