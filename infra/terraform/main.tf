@@ -252,11 +252,6 @@ resource "terraform_data" "telegram_webhook" {
   ]
 }
 
-output "webhook_secret" {
-  value     = random_password.telegram_webhook_secret.result
-  sensitive = true
-}
-
 output "worker_origin" {
   value     = trimsuffix(local.webhook_url, "/messengers/telegram/webhook")
   sensitive = true

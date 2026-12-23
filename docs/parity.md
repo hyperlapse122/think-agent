@@ -2,7 +2,7 @@
 
 Parity means one working path for each capability on Cloudflare. It does not mean every provider, channel or option. The source comparisons are in [Hermes](hermes.md) and [OpenClaw](openclaw.md).
 
-"Tested" means that the named suite in `apps/agent/test` passes with fakes. No row has passed a live test on staging yet.
+"Tested" means that the named suite in `apps/agent/test` passes with fakes. No row has passed a live test yet.
 
 | Capability | Status | Acceptance test | Still open |
 | --- | --- | --- | --- |
@@ -11,7 +11,7 @@ Parity means one working path for each capability on Cloudflare. It does not mea
 | Action approval | Tested | `approvals`, `mcp` | |
 | Backup and restore | Tested | `backup` | |
 | Model fallback, usage and cost limits | Tested | `model`, `status` | |
-| Diagnostics and behavior tests | Tested | `status`, `staging-check` | |
+| Diagnostics and behavior tests | Tested | `status` | |
 | Delegated agents and sustained work | Tested | `delegate` | |
 | Monitoring, calendars and event-driven work | Tested | `monitors`, `events` | |
 | Transcript search | Tested | `transcript` | |

@@ -2,7 +2,7 @@ import "../src/index.ts";
 import { getAgentByName } from "agents";
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
-import { expect, it, vi } from "vite-plus/test";
+import { beforeEach, expect, it, vi } from "vite-plus/test";
 import { quietUntil } from "../src/monitors.ts";
 import { ask, fakeTelegram, model, resetFakes } from "./harness.ts";
 
@@ -11,6 +11,12 @@ vi.mock("../src/model.ts", async () => ({
 }));
 
 resetFakes();
+// A monitor of an earlier test would start turns whose answers reach a later one.
+beforeEach(async () => {
+	await runInDurableObject(await getAgentByName(exports.Assistant, "main"), (_, { storage }) => {
+		storage.sql.exec("DELETE FROM monitors");
+	});
+});
 
 const url = "https://example.com/prices";
 
@@ -160,9 +166,6 @@ it.each([
 });
 
 it("follows a calendar, and ignores the time stamp of each download", async () => {
-	await runInDurableObject(await getAgentByName(exports.Assistant, "main"), (_, { storage }) => {
-		storage.sql.exec("DELETE FROM monitors");
-	});
 	let title = "Dentist";
 	let downloads = 0;
 	const event = (name: string) =>

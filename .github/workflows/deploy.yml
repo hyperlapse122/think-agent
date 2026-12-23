@@ -11,41 +11,75 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  CF_SEND_TELEMETRY: "false"
+  MISE_NO_HOOKS: "1"
+
 jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
-  # Set STAGING_ENABLED once the staging environment has its secrets. docs/platform.md lists them.
-  staging:
-    needs: ci
-    if: github.ref == 'refs/heads/main' && vars.STAGING_ENABLED == 'true'
-    uses: ./.github/workflows/deploy-worker.yml
-    with:
-      staging: true
-    secrets: inherit
-
-  production:
-    needs: [ci, staging]
-    if: >-
-      !cancelled() && github.ref == 'refs/heads/main' && needs.ci.result == 'success' &&
-      (needs.staging.result == 'success' || (needs.staging.result == 'skipped' && vars.STAGING_ENABLED != 'true'))
-    uses: ./.github/workflows/deploy-worker.yml
-    secrets: inherit
-
   release:
-    needs: production
-    if: ${{ !cancelled() && needs.production.result == 'success' }}
+    needs: ci
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      # The tag points to the commit that /healthz and /status report.
-      - name: Publish release notes
-        run: |
-          existing=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.target_commitish == \"$GITHUB_SHA\") | .tag_name")
-          if [[ -z $existing ]]; then
-            gh release create "v$(date -u +%Y.%m.%d).$GITHUB_RUN_NUMBER" --target "$GITHUB_SHA" --generate-notes
-          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: node pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Publish the release
+        run: infra/scripts/release.sh "$GITHUB_SHA"
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+
+  production:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
+      OWNER_EVENT_SECRET: ${{ secrets.OWNER_EVENT_SECRET }}
+      OWNER_BACKUP_SECRET: ${{ secrets.OWNER_BACKUP_SECRET }}
+      OWNER_CLIENT_SECRET: ${{ secrets.OWNER_CLIENT_SECRET }}
+      ASSISTANT_MODEL: ${{ vars.ASSISTANT_MODEL }}
+      ASSISTANT_EFFORT: ${{ vars.ASSISTANT_EFFORT }}
+      ASSISTANT_FALLBACK_MODEL: ${{ vars.ASSISTANT_FALLBACK_MODEL }}
+      ASSISTANT_FALLBACK_TOOLS: ${{ vars.ASSISTANT_FALLBACK_TOOLS }}
+      ASSISTANT_MAX_OUTPUT_TOKENS: ${{ vars.ASSISTANT_MAX_OUTPUT_TOKENS }}
+      RUN_TOKEN_BUDGET: ${{ vars.RUN_TOKEN_BUDGET }}
+      DAILY_TOKEN_BUDGET: ${{ vars.DAILY_TOKEN_BUDGET }}
+      MODEL_PRICES: ${{ vars.MODEL_PRICES }}
+      OWNER_TIME_ZONE: ${{ vars.OWNER_TIME_ZONE }}
+      OWNER_QUIET_HOURS: ${{ vars.OWNER_QUIET_HOURS }}
+      CONVERSATION_RETENTION_DAYS: ${{ vars.CONVERSATION_RETENTION_DAYS }}
+      WEB_SEARCH_FALLBACK: ${{ vars.WEB_SEARCH_FALLBACK }}
+      TELEGRAM_OWNER_MEDIA: ${{ vars.TELEGRAM_OWNER_MEDIA }}
+      MEMORY_ENABLED: ${{ vars.MEMORY_ENABLED }}
+      SECOND_BRAIN_WORKER: ${{ vars.SECOND_BRAIN_WORKER }}
+      SECOND_BRAIN_CONTEXT_WORKSPACE: ${{ vars.SECOND_BRAIN_CONTEXT_WORKSPACE }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: node pnpm terraform
+      - run: pnpm install --frozen-lockfile
+      - name: Deploy
+        run: infra/deploy.sh apply -auto-approve
+        env:
+          WORKER_NAME: ${{ vars.WORKER_NAME || 'think-agent' }}
+          AI_GATEWAY_ID: ${{ vars.AI_GATEWAY_ID || 'think-agent' }}
