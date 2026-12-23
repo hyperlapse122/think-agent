@@ -173,8 +173,20 @@ export function deliver(body: unknown, secret = "test-secret", origin = "https:/
 /** Sends the owner's message and waits for the answer. */
 export async function ask(id: number, text: string, sent: Array<string>) {
 	const before = sent.length;
-	expect((await deliver(update(id, text))).status).toBe(200);
-	await vi.waitFor(() => expect(sent.slice(before).join()).toContain("pong"), { timeout: 10_000 });
+	// An interrupted reply can still arrive after a restart. Give this turn its own answer.
+	const answer = model.answer;
+	const expected = answer === "pong" ? `pong ${id}.` : "pong";
+	if (answer === "pong") {
+		model.answer = expected;
+	}
+	try {
+		expect((await deliver(update(id, text))).status).toBe(200);
+		await vi.waitFor(() => expect(sent.slice(before).join()).toContain(expected), {
+			timeout: 10_000,
+		});
+	} finally {
+		model.answer = answer;
+	}
 }
 
 /** Sends a command of the owner and returns the reply. */
