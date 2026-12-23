@@ -24,6 +24,36 @@ it("answers the owner once, even when Telegram delivers the update twice", async
 	expect(model.prompts[0]).toContain("ping");
 });
 
+it("keeps an issue number that starts a line or list item from becoming a heading", async () => {
+	const sent = fakeTelegram();
+	model.answer = [
+		"# Issues, pong",
+		"```inline``` code",
+		"#7 first",
+		"- #62 (API), #64",
+		"  1. [ ] #5",
+		"> ##8",
+		"```sh",
+		"#!/bin/sh",
+		"```",
+		"#hashtag",
+	].join("\n");
+	await ask(119, "Which issues are open?", sent);
+	const lines = [
+		"# Issues, pong",
+		"```inline``` code",
+		String.raw`\#7 first`,
+		String.raw`- \#62 (API), #64`,
+		String.raw`  1. [ ] \#5`,
+		String.raw`> \##8`,
+		"```sh",
+		"#!/bin/sh",
+		"```",
+		String.raw`\#hashtag`,
+	];
+	await vi.waitFor(() => expect(sent.at(-1)).toContain(JSON.stringify(lines.join("\n"))));
+});
+
 it("searches with the second provider when the first one fails", async () => {
 	const sent = fakeTelegram();
 	const providers: Array<string | undefined> = [];
