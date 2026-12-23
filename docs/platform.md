@@ -160,3 +160,13 @@ The smoke checks do not exercise live inference, memory or Telegram delivery.
 ### Releases
 
 After production deploys, `deploy.yml` creates a tag and a release whose notes list the merged pull requests. The tag points to the commit that `/status` and `/healthz` report.
+
+Versions follow [Semantic Versioning](https://semver.org). `infra/scripts/release.sh` picks the next one from the pull requests merged since the last release, and the highest rule wins:
+
+| Pull request | Version |
+|---|---|
+| Has the label `major` | Major. Use it for a change that needs work from the owner, or that a rollback can't undo |
+| Comes from a `feat/` branch | Minor |
+| Any other | Patch |
+
+A commit that is deployed again keeps its version.

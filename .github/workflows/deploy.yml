@@ -69,14 +69,14 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pull-requests: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # The tag points to the commit that /healthz and /status report.
       - name: Publish release notes
-        run: |
-          existing=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.target_commitish == \"$GITHUB_SHA\") | .tag_name")
-          if [[ -z $existing ]]; then
-            gh release create "v$(date -u +%Y.%m.%d).$GITHUB_RUN_NUMBER" --target "$GITHUB_SHA" --generate-notes
-          fi
+        run: infra/scripts/release.sh "$GITHUB_SHA"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
