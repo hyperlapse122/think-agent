@@ -31,10 +31,10 @@ async function requestForget(messageId: number, content: string, sent: Array<str
 		timeout: 8000,
 	});
 	const request: {
-		text: string;
+		rich_message: { blocks: Array<{ text: string }> };
 		reply_markup: { inline_keyboard: Array<Array<{ callback_data: string }>> };
 	} = JSON.parse(sent.slice(before).find((body) => body.includes("Approval needed")) ?? "{}");
-	expect(request.text).toContain(`"id": "${note}"`);
+	expect(request.rich_message.blocks[0]?.text).toContain(`"id": "${note}"`);
 	const [approve = "", reject = ""] = (request.reply_markup.inline_keyboard[0] ?? []).map(
 		(button) => button.callback_data,
 	);

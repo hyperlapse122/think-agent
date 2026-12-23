@@ -30,7 +30,7 @@ function pinned({ uri, frontmatter, resources }: Skill): Skill {
 }
 
 /** Names what the owner reviewed, so that `/mcp use` can refuse an entry that changed since. */
-function codeOf(skill: Skill) {
+export function codeOf(skill: Skill) {
 	return createHash("sha256")
 		.update(JSON.stringify(pinned(skill)))
 		.digest("hex")
@@ -76,7 +76,7 @@ export function skillLines(server: string, approved: ApprovedSkills) {
 }
 
 /** The server's listed skills, and the approved ones that it serves without listing. */
-async function offered(client: Client, approved: ApprovedSkills, timeout: number) {
+export async function offered(client: Client, approved: ApprovedSkills, timeout: number) {
 	const skills = new SkillsClient(client, { skipInvalid: true });
 	const { skills: all, invalid } = await skills.list({}, { timeout });
 	const listed = all.filter(({ uri }) => PLAIN_URI.test(uri));

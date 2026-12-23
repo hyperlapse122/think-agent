@@ -395,7 +395,7 @@ it("delivers a reminder from a real alarm, retrying a Telegram rejection", async
 	const times: Array<number> = [];
 	vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
 		const request = new Request(input, init);
-		if (request.url.endsWith("/sendMessage")) {
+		if (request.url.endsWith("/sendRichMessage")) {
 			const body: unknown = await request.clone().json();
 			if (JSON.stringify(body).includes("Take a break")) {
 				attempts.push(body);
@@ -422,8 +422,8 @@ it("delivers a reminder from a real alarm, retrying a Telegram rejection", async
 	await vi.waitFor(() => expect(sent.join()).toContain("Take a break"), { timeout: 10_000 });
 	expect(times[1] - times[0]).toBeGreaterThanOrEqual(3000);
 	expect(attempts).toEqual([
-		{ chat_id: "42", text: "Take a break" },
-		{ chat_id: "42", text: "Take a break" },
+		{ chat_id: "42", rich_message: { markdown: "Take a break" } },
+		{ chat_id: "42", rich_message: { markdown: "Take a break" } },
 	]);
 	expect(model.prompts).toHaveLength(2);
 });

@@ -1,4 +1,5 @@
 import "../src/index.ts";
+import { getAgentByName } from "agents";
 import { abortAllDurableObjects } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { createHash } from "node:crypto";
@@ -30,25 +31,29 @@ beforeEach(() => {
  * doesn't advertise Client ID Metadata Documents.
  */
 async function serve(url: URL, request: Request) {
-	const name = url.hostname.replaceAll(/^auth-|\.test$/gu, "");
-	const issuer = `https://auth-${name}.test`;
+	const name =
+		url.hostname === "github.com" ? "gh" : url.hostname.replaceAll(/^auth-|\.test$/gu, "");
+	const github = name === "gh";
+	const issuer = github ? "https://github.com/login/oauth" : `https://auth-${name}.test`;
+	const path = github ? url.pathname.replace("/login/oauth", "") : url.pathname;
 	if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
 		return Response.json({
 			resource: `https://${name}.test/mcp`,
 			authorization_servers: [issuer],
+			scopes_supported: ["repo", "write:packages"],
 		});
 	}
-	switch (`${url.origin === issuer ? "auth" : "api"} ${url.pathname}`) {
+	switch (`${url.origin === issuer || url.hostname === "github.com" ? "auth" : "api"} ${path}`) {
 		case "auth /.well-known/oauth-authorization-server":
 			return Response.json({
 				issuer,
 				authorization_endpoint: `${issuer}/authorize`,
 				token_endpoint: `${issuer}/token`,
-				registration_endpoint: `${issuer}/register`,
+				registration_endpoint: name === "manual" ? undefined : `${issuer}/register`,
 				response_types_supported: ["code"],
 				code_challenge_methods_supported: ["S256"],
-				token_endpoint_auth_methods_supported: ["none", "client_secret_basic"],
-				client_id_metadata_document_supported: name !== "dcr",
+				token_endpoint_auth_methods_supported: github ? undefined : ["none", "client_secret_basic"],
+				client_id_metadata_document_supported: name !== "dcr" && name !== "manual",
 			});
 		case "auth /register": {
 			const metadata = await request.json<object>();
@@ -179,4 +184,57 @@ it("uses the client that the owner registered, and follows a new domain", async 
 	expect(moved.searchParams.get("redirect_uri")).toBe("https://think.example.com/mcp/callback");
 	await signIn(moved);
 	expect(await command("/mcp tools registered", "https://think.example.com")).toContain("whoami");
+});
+
+it("names the issuer when an administrator must register a client", async () => {
+	fakeTelegram(serve);
+	expect(await command("/mcp add manual https://manual.test/mcp")).toContain(
+		"MCP_OAUTH_CLIENTS for https://auth-manual.test",
+	);
+});
+it("reports one successful sign-in after a restart", async () => {
+	const sent = fakeTelegram(serve);
+	const link = linkIn(await command("/mcp add again https://again.test/mcp"));
+	await abortAllDurableObjects();
+	await signIn(link);
+	await vi.waitFor(() => expect(sent.join()).toContain("Signed in to again."));
+	const redirect = new URL(link.searchParams.get("redirect_uri") ?? "");
+	redirect.searchParams.set("state", link.searchParams.get("state") ?? "");
+	redirect.searchParams.set("code", "code");
+	await exports.default.fetch(redirect);
+	expect(sent.filter((body) => body.includes("Signed in to again."))).toHaveLength(1);
+});
+it("reports a refusal without disclosing the provider error", async () => {
+	const sent = fakeTelegram(serve);
+	const link = linkIn(await command("/mcp add refusal https://refusal.test/mcp"));
+	const redirect = new URL(link.searchParams.get("redirect_uri") ?? "");
+	redirect.searchParams.set("error", "access_denied");
+	redirect.searchParams.set("error_description", "PRIVATE");
+	redirect.searchParams.set("state", link.searchParams.get("state") ?? "");
+	expect(await (await exports.default.fetch(redirect)).text()).not.toContain("PRIVATE");
+	await vi.waitFor(() => expect(sent.join()).toContain("/mcp reconnect refusal"));
+	expect(sent.join()).not.toContain("PRIVATE");
+});
+
+it("uses one rotating GitHub credential for concurrent expired calls", async () => {
+	fakeTelegram(serve);
+	const link = linkIn(await command("/mcp add gh https://gh.test/mcp"));
+	expect(link.searchParams.has("scope")).toBe(false);
+	await signIn(link);
+	await command("/mcp trust gh whoami");
+	await abortAllDurableObjects();
+	const assistant = await getAgentByName(exports.Assistant, "main");
+	const call = () => assistant.callMcp({ server: "gh", tool: "whoami", input: {} });
+	expect(await call()).toBe("the owner");
+	issued.accessTokens.clear();
+	expect(await Promise.all([call(), call()])).toEqual(["the owner", "the owner"]);
+	expect(issued.tokenRequests.map((r) => r.params.get("grant_type"))).toEqual([
+		"authorization_code",
+		"refresh_token",
+	]);
+	for (const request of issued.tokenRequests) {
+		expect(request.authorization).toBe("Basic " + btoa("app:fake-secret"));
+		expect(request.params.has("client_secret")).toBe(false);
+		expect(request.params.get("scope")).toBeNull();
+	}
 });

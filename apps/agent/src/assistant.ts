@@ -26,8 +26,10 @@ import type { Outgoing } from "./deliveries.ts";
 import { EventLog } from "./events.ts";
 import type { OwnerEvent } from "./events.ts";
 import { createExecTool } from "./exec.ts";
+import { Menus } from "./menus.ts";
 import { migrate } from "./migrate.ts";
-import { McpOAuthProvider } from "./mcp-oauth.ts";
+import { MCP_CALLBACK_PATH, McpOAuthProvider } from "./mcp-oauth.ts";
+import { SignInResults, SIGN_IN_FAILURE, SIGN_IN_SUCCESS } from "./mcp-result.ts";
 import { McpServers } from "./mcp.ts";
 import type { McpCall } from "./mcp.ts";
 import { Monitors, quietUntil } from "./monitors.ts";
@@ -40,7 +42,7 @@ import type { ModelUsage, RunOrigin } from "./runs.ts";
 import { readSecondBrain, secondBrainNamespace } from "./second-brain.ts";
 import { Skills } from "./skills.ts";
 import { Soul } from "./soul.ts";
-import { sendDocument, withHashes } from "./telegram.ts";
+import { messageParts, sendDocument, withSafeMarkdown } from "./telegram.ts";
 import type { Reply } from "./telegram.ts";
 import { linksIn, readPage, UrlGrants, webTools } from "./web.ts";
 
@@ -61,6 +63,26 @@ function originOf(requestId: string): RunOrigin {
 /** Holds the main conversation, and everything that all conversations share. */
 export class Assistant extends Chat implements Hub {
 	readonly conversation = MAIN;
+
+	override async fetch(request: Request): Promise<Response> {
+		const url = new URL(request.url);
+		if (url.pathname !== MCP_CALLBACK_PATH) {
+			return super.fetch(request);
+		}
+		const state = url.searchParams.get("state");
+		if (!state) {
+			return new Response(null, { status: 404 });
+		}
+		const id = this.signIns.begin(state);
+		const response = await super.fetch(request);
+		const success = (await response.text()) === SIGN_IN_SUCCESS;
+		if (success) {
+			this.signIns.exchanged(state);
+		}
+		await this.signIns.finish(id, true);
+		const result = success ? SIGN_IN_SUCCESS : SIGN_IN_FAILURE;
+		return new Response(result, { status: response.status });
+	}
 
 	/** Lets a client chat, but not call methods. Think would also let it approve its own actions. */
 	override shouldConnectionBeReadonly() {
@@ -88,6 +110,9 @@ export class Assistant extends Chat implements Hub {
 	);
 	private readonly browsers = new BrowserSessions(this.ctx.storage.kv, this.env);
 	private readonly servers = new McpServers(this.ctx.storage.kv, this);
+	private readonly signIns = new SignInResults(this.ctx.storage.sql, this.servers, (message) =>
+		this.tell(message),
+	);
 	private readonly approvals = new Approvals(this.ctx.storage.sql, (conversation, message) =>
 		this.say(conversation, message),
 	);
@@ -155,6 +180,8 @@ export class Assistant extends Chat implements Hub {
 			this.name,
 			callbackUrl,
 			this.env.MCP_OAUTH_CLIENTS,
+			(server, issuer) => this.servers.missingClient.set(server, issuer),
+			(state) => this.signIns.exchanged(state),
 		);
 	}
 
@@ -291,6 +318,8 @@ export class Assistant extends Chat implements Hub {
 			this.delegations,
 			this.monitors,
 			this.conversations,
+			this.menus,
+			this.signIns,
 		]) {
 			part.setUp();
 		}
@@ -303,13 +332,10 @@ export class Assistant extends Chat implements Hub {
 		}
 		this.mcp.configureOAuthCallback({
 			customHandler: ({ authSuccess }) =>
-				new Response(
-					authSuccess
-						? "Signed in. Send /mcp in Telegram to see the server."
-						: "The sign-in failed. Send /mcp reconnect NAME in Telegram for a new link.",
-				),
+				new Response(authSuccess ? SIGN_IN_SUCCESS : SIGN_IN_FAILURE),
 		});
 		await this.deliveries.resume();
+		await this.signIns.resume();
 		// A child calls back into this object, which answers nobody until onStart() ends.
 		this.ctx.waitUntil(
 			this.delegations
@@ -318,8 +344,45 @@ export class Assistant extends Chat implements Hub {
 		);
 	}
 
-	/** Runs a command from the owner's chat without a model call, and resolves with the reply. */
-	async ownerCommand(text: string, origin: string): Promise<Reply> {
+	private readonly menus = new Menus(this.ctx.storage.sql, {
+		servers: this.servers,
+		skills: this.skills,
+		conversations: this.conversations,
+		soul: this.soul,
+		browsers: this.browsers,
+		approvals: this.approvals,
+		run: (text, origin, message) => this.ownerCommand(text, origin, message),
+	});
+	async ownerInput(text: string | undefined, origin: string, message: string) {
+		const reply = await this.menus.input(text, origin, message);
+		if (reply === undefined && text) {
+			this.conversations.title(message, text);
+		}
+		return reply;
+	}
+	async failedReply(
+		key: string,
+		reply: Reply,
+		outcome: "failed" | "uncertain" | { retryAfter: number },
+	) {
+		const message = typeof reply === "string" ? { text: reply } : reply;
+		return this.deliveries.enqueue(
+			{
+				...message,
+				kind: "command",
+				key: "command:" + key,
+				notBefore:
+					typeof outcome === "object"
+						? Date.now() + Math.max(1, outcome.retryAfter) * 1000
+						: undefined,
+			},
+			typeof outcome === "object" ? "pending" : outcome,
+		);
+	}
+	async menuPress(data: string, origin: string) {
+		return this.menus.press(data, origin);
+	}
+	async ownerCommand(text: string, origin: string, message?: string): Promise<Reply> {
 		const [name, action, id] = text.trim().split(/\s+/u);
 		switch (name) {
 			case "/help":
@@ -343,11 +406,13 @@ export class Assistant extends Chat implements Hub {
 			}
 			case "/deliveries":
 				return this.deliveries.ownerCommand(text);
+			case "/new":
+			case "/resume":
 			case "/chats":
 			case "/chat":
 			case "/reset":
 			case "/export":
-				return this.conversations.ownerCommand(text);
+				return this.conversations.ownerCommand(text, message);
 			case "/browser":
 				return this.browsers.ownerCommand(text);
 			case "/skills": {
@@ -782,9 +847,10 @@ export class Assistant extends Chat implements Hub {
 
 	override getMessengers() {
 		return {
-			telegram: withHashes(
+			telegram: withSafeMarkdown(
 				telegramMessenger({
 					token: this.env.TELEGRAM_BOT_TOKEN,
+					delivery: { splitText: messageParts },
 					userName: "think_agent",
 					secretToken: this.env.TELEGRAM_WEBHOOK_SECRET,
 					conversation: ({ message }) => {

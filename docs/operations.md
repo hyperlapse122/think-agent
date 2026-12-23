@@ -7,7 +7,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/help` | Lists the commands |
 | `/status` | Release, waiting and failed deliveries, open approvals, monitors, and recent runs with their tokens, cost, tools and failure |
 | `/stop` | Stops the running answers and the delegated tasks of all conversations |
-| `/chats`, `/chat`, `/reset`, `/export` | See [Conversations](#conversations) |
+| `/resume`, `/new`, `/reset`, `/export` | See [Conversations](#conversations) |
 | `/deliveries` | Lists failed and uncertain messages. Add `resend ID` or `dismiss ID` |
 | `/approvals` | Lists open approvals. Add `approve ID` or `reject ID` |
 | `/browser` | See [Browser sessions](#browser-sessions) |
@@ -20,12 +20,14 @@ The agent starts in the conversation `main`. Each conversation has its own messa
 
 | Command | Result |
 | --- | --- |
-| `/chats` | Lists the conversations and when you last used each |
-| `/chat NAME` | Opens a conversation, or starts it. A name is one word |
+| `/resume` | Lists the conversations and when you last used each |
+| `/new [NAME]` | Starts a new conversation. Use `/resume NAME` to reopen one. A name is one word |
 | `/reset [NAME]` | Says what a reset deletes, with a button that deletes the messages and drops unfinished work |
 | `/export [NAME]` | Sends the messages as a Markdown file |
 
-`/reset` and `/export` work on the open conversation when you leave out the name. The reset button works once, for 10 minutes, and only on the newest warning. `/reset NAME confirm` resets without a button.
+`/reset` and `/export` let you choose a conversation when you leave out the name. The open one is marked. The reset button works once, for 10 minutes, and only on the newest warning. `/reset NAME confirm` resets without a button.
+
+An unnamed conversation gets a title from its first message. Use `/resume` to switch without typing a name. At 50 conversations, reuse one with `/reset`. Menus and input prompts expire after ten minutes. Send `/cancel` to dismiss a prompt.
 
 A scheduled report, a monitor or a delegated task answers in the conversation that you asked in. When another one is open, the message starts with the name in brackets.
 

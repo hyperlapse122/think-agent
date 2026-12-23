@@ -38,6 +38,10 @@ To register a client by hand, create an application at the provider with the red
 
 `client_secret` is optional. Never send a client secret in Telegram. A value that isn't of this form is logged and ignored.
 
+For GitHub's remote MCP server, register a [GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) with the callback URL above. Choose only the repository permissions the tools need, and install the app on the account or organization and repositories you intend to use. An organization may require approval before it can be used. Put the app's client ID and client secret in the Worker secret under the issuer `https://github.com/login/oauth`. A GitHub OAuth App is an alternative, but its scopes grant broader access. Do not paste either secret into Telegram.
+
+The full server is `https://api.githubcopilot.com/mcp/`. GitHub also offers narrower endpoints, including `https://api.githubcopilot.com/mcp/readonly` and `https://api.githubcopilot.com/mcp/x/issues/readonly`. See [GitHub's remote server guide](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md) for the available endpoints.
+
 A sign-in belongs to the host name it was made on. After you [change the domain](../README.md#configuration), send `/mcp reconnect NAME` and sign in again, and give an application that you registered by hand the new redirect URI.
 
 ### Skills of a server

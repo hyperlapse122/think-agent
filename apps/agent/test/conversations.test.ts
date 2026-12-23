@@ -21,8 +21,8 @@ async function command(text: string) {
 }
 
 /** Asks for a reset, and resolves with what its button sends. */
-async function resetButton() {
-	const response = await deliver(update(id(), "/reset"));
+async function resetButton(name: string) {
+	const response = await deliver(update(id(), "/reset " + name));
 	const { reply_markup } = await response.json<{
 		reply_markup?: { inline_keyboard: Array<Array<{ callback_data: string }>> };
 	}>();
@@ -72,7 +72,7 @@ async function idle(name: string) {
 it("keeps conversations apart, and finds the right messages after a switch and a restart", async () => {
 	const sent = fakeTelegram();
 	await talk("The main secret is Mirabel", sent);
-	expect(await command("/chat 여행")).toBe("You are in 여행, which is new.");
+	expect(await command("/new 여행")).toBe("You are in 여행, which is new.");
 	const before = sent.length;
 	await talk("부산에서 숙소를 예약하자", sent);
 	await idle("여행");
@@ -89,18 +89,18 @@ it("keeps conversations apart, and finds the right messages after a switch and a
 	await talk("And the other one?", sent);
 	expect(model.prompts.at(-1)).not.toContain("main secret");
 
-	expect(await command("/chat main")).toBe("You are in main.");
+	expect(await command("/resume main")).toBe("You are in main.");
 	model.toolCalls.push(search("main secret"));
 	await talk("What was it?", sent);
 	expect(model.prompts.at(-1)).toContain("Mirabel");
 	expect(model.prompts.at(-1)).not.toContain("부산에서");
-	expect(await command("/chats")).toMatch(/^main, used .* \(open\)\n여행, used /u);
-	expect(await command("/chat two words")).toContain("one word");
+	expect(await command("/resume")).toMatch(/main, used .* \(open\)\n여행, used /u);
+	expect(await command("/new two words")).toContain("one word");
 });
 
 it("shares files, tools, memory and the budget, and refuses bad tool input", async () => {
 	const sent = fakeTelegram();
-	await command("/chat work");
+	await command("/new work");
 	model.toolCalls.push({ toolName: "write", input: { path: "/workspace/a.txt", content: "Ohm" } });
 	await talk("Write it", sent);
 	model.toolCalls.push({ toolName: "exec", input: { command: "cat /workspace/a.txt" } });
@@ -144,7 +144,7 @@ it("asks for an approval in a named conversation, and goes on there from another
 	const note = /n_\d+/u.exec(
 		(await env.SECOND_BRAIN?.call("remember", { content: "old plan" }))?.text ?? "",
 	)?.[0];
-	await command("/chat cleanup");
+	await command("/new cleanup");
 	model.toolCalls.push({
 		toolName: "memory_admin",
 		input: { operation: "forget", input: { id: note } },
@@ -153,7 +153,7 @@ it("asks for an approval in a named conversation, and goes on there from another
 	await waitFor(() => expect(sent.join()).toContain("Approval needed"));
 	await idle("cleanup");
 	const approval = (await command("/approvals")).split(" ")[0];
-	await command("/chat main");
+	await command("/resume main");
 	await abortAllDurableObjects();
 	model.answer = "It is gone";
 	expect(await command(`/approvals approve ${approval}`)).toBe("Approved.");
@@ -166,7 +166,7 @@ it("asks for an approval in a named conversation, and goes on there from another
 
 it("combines delegated work in the conversation that asked for it", async () => {
 	const sent = fakeTelegram();
-	await command("/chat hosts");
+	await command("/new hosts");
 	model.toolCalls.push({
 		toolName: "delegate",
 		input: { request: { operation: "start", goal: "Compare", tasks: ["Check host Q"] } },
@@ -174,7 +174,7 @@ it("combines delegated work in the conversation that asked for it", async () => 
 	model.hold = (prompt) => (prompt.includes("You do one task") ? gate.promise : undefined);
 	const gate = Promise.withResolvers<void>();
 	await talk("Compare the hosts", sent);
-	await command("/chat main");
+	await command("/resume main");
 	model.answer = "Host Q wins";
 	gate.resolve();
 	await waitFor(() => expect(sent.join()).toContain("[hosts] Host Q wins"));
@@ -190,9 +190,9 @@ it("combines delegated work in the conversation that asked for it", async () => 
 
 it("warns before a reset, then empties only that conversation and its work", async () => {
 	const sent = fakeTelegram();
-	await command("/chat main");
+	await command("/resume main");
 	await talk("Main keeps Juniper", sent);
-	await command("/chat draft");
+	await command("/new draft");
 	await talk("Draft holds Saffron", sent);
 	await runInDurableObject(await main(), async ({ workspace }) => {
 		await workspace.fs.mkdir("/workspace", { recursive: true });
@@ -211,7 +211,7 @@ it("warns before a reset, then empties only that conversation and its work", asy
 	await deliver(update(id(), "Long work"));
 	await waitFor(() => expect(model.prompts.length).toBeGreaterThan(running));
 
-	const warning = await command("/reset");
+	const warning = await command("/reset draft");
 	expect(warning).toMatch(/deletes the \d+ messages of draft .* unfinished work: 2\./u);
 	expect(await command("/reset nowhere")).toContain("no conversation nowhere");
 	expect(await command("/reset draft confirm")).toBe("draft is empty now.");
@@ -222,7 +222,7 @@ it("warns before a reset, then empties only that conversation and its work", asy
 	expect(model.prompts.at(-1)).not.toContain("Saffron");
 	expect(await command("/approvals")).toBe("Nothing is waiting for approval.");
 
-	await command("/chat main");
+	await command("/resume main");
 	await talk("Still there?", sent);
 	expect(model.prompts.at(-1)).toContain("Juniper");
 	await runInDurableObject(await main(), async (instance) => {
@@ -234,18 +234,18 @@ it("resets from a button, once, and only from the newest warning", async () => {
 	const sent = fakeTelegram();
 	// Longer in bytes than the 64 that Telegram allows a button to carry.
 	const name = "기록".repeat(20);
-	await command(`/chat ${name}`);
+	await command(`/new ${name}`);
 	await talk("This holds Paprika", sent);
 	await idle(name);
-	const older = await resetButton();
-	const newest = await resetButton();
+	const older = await resetButton(name);
+	const newest = await resetButton(name);
 	expect(new TextEncoder().encode(newest).length).toBeLessThanOrEqual(64);
 
 	expect(await press(older)).toContain("Send /reset again");
-	await command("/chat main");
+	await command("/resume main");
 	const presses = await Promise.all([press(newest), press(newest)]);
 	expect(presses.filter((text) => text === `${name} is empty now.`)).toHaveLength(1);
-	await command(`/chat ${name}`);
+	await command(`/resume ${name}`);
 	await talk("This holds Cardamom", sent);
 	expect(model.prompts.at(-1)).not.toContain("Paprika");
 
@@ -256,10 +256,10 @@ it("resets from a button, once, and only from the newest warning", async () => {
 
 it("refuses a reset button after ten minutes", async () => {
 	const sent = fakeTelegram();
-	await command("/chat late");
+	await command("/new late");
 	await talk("This holds Sumac", sent);
 	await idle("late");
-	const button = await resetButton();
+	const button = await resetButton("late");
 	const now = Date.now();
 	vi.spyOn(Date, "now").mockReturnValue(now + 10 * 60 * 1000);
 	expect(await press(button)).toContain("Send /reset again");
@@ -270,24 +270,24 @@ it("refuses a reset button after ten minutes", async () => {
 
 it("exports a conversation as a file", async () => {
 	const sent = fakeTelegram();
-	await command("/chat 기록");
-	expect(await command("/export")).toBe("기록 is empty.");
+	await command("/new 기록");
+	expect(await command("/export 기록")).toBe("기록 is empty.");
 	await talk("Keep this sentence", sent);
 	await idle("기록");
-	expect(await command("/export")).toBe("Exported 기록.");
-	const file = sent.at(-1) ?? "";
+	expect(await command("/export 기록")).toBe("Exported 기록.");
+	const file = sent.find((body) => body.includes('name="document"')) ?? "";
 	expect(file).toMatch(/## user, \d{4}-.*\n\nKeep this sentence\n\n## assistant, .*\n\npong/u);
 	expect(file).toContain('name="chat_id"');
 });
 
 it("answers a message once in its own conversation after a restart, though the owner left", async () => {
 	const sent = fakeTelegram();
-	await command("/chat slow");
+	await command("/new slow");
 	const gate = Promise.withResolvers<void>();
 	model.hold = gate.promise;
 	await deliver(update(id(), "Slow question"));
 	await waitFor(() => expect(model.prompts.join()).toContain("Slow question"));
-	await command("/chat main");
+	await command("/resume main");
 	await abortAllDurableObjects();
 	model.hold = undefined;
 	model.answer = "late answer";
@@ -306,7 +306,7 @@ it("answers a message once in its own conversation after a restart, though the o
 
 it("sends the answer of a turn that ended while nobody listened", async () => {
 	fakeTelegram();
-	await command("/chat quiet");
+	await command("/new quiet");
 	const events: Array<string> = [];
 	await runInDurableObject(await main(), async (instance) => {
 		const chat = await instance.dynamicAgents.get(Conversation, "quiet");
@@ -356,7 +356,7 @@ async function hasFile(name: string) {
 
 it("stops a turn and its tool in every conversation", async () => {
 	const sent = fakeTelegram();
-	await command("/chat busy");
+	await command("/new busy");
 	model.toolCalls.push({
 		toolName: "exec",
 		input: {
@@ -370,7 +370,7 @@ it("stops a turn and its tool in every conversation", async () => {
 	});
 	await deliver(update(id(), "Take your time"));
 	await vi.waitFor(async () => expect(await hasFile("started")).toBe(true), { timeout: 8000 });
-	await command("/chat main");
+	await command("/resume main");
 	expect(await command("/stop")).toContain("Stopped.");
 	await idle("busy");
 	// The tool would write the second file by now.
@@ -391,7 +391,7 @@ it("marks web pages as untrusted in every conversation", async () => {
 	);
 	const results = [];
 	for (const name of ["main", "web"]) {
-		await command(`/chat ${name}`);
+		await command(`/new ${name}`);
 		const url = "https://example.com/page";
 		model.toolCalls.push({ toolName: "web_fetch", input: { url } });
 		await talk(`Read ${url}`, sent);
@@ -405,7 +405,7 @@ it("marks web pages as untrusted in every conversation", async () => {
 
 it("keeps answering when another conversation can't start", async () => {
 	const sent = fakeTelegram();
-	await command("/chat broken");
+	await command("/new broken");
 	await talk("Works at first", sent);
 	await abortAllDurableObjects();
 	const start = vi.spyOn(Conversation.prototype, "configureSession").mockImplementation(() => {
@@ -413,11 +413,11 @@ it("keeps answering when another conversation can't start", async () => {
 	});
 	await deliver(update(id(), "Now it fails"));
 	// The message stays in the conversation that was open when it came.
-	expect(await command("/chat main")).toBe("You are in main.");
+	expect(await command("/resume main")).toBe("You are in main.");
 	await talk("Main still works", sent);
 	expect(await command("/stop")).toContain("Stopped.");
 	start.mockRestore();
-	await command("/chat broken");
+	await command("/resume broken");
 	await talk("Back again", sent);
 	expect(model.prompts.at(-1)).toContain("Works at first");
 	expect(
@@ -428,7 +428,7 @@ it("keeps answering when another conversation can't start", async () => {
 it("deletes old conversations, but not the open one or one with work", async () => {
 	const sent = fakeTelegram();
 	for (const name of ["stale", "opened", "stuck", "waiting", "current"]) {
-		await command(`/chat ${name}`);
+		await command(`/new ${name}`);
 		await talk(`Hello ${name}`, sent);
 	}
 	await runInDurableObject(await main(), async (instance, { storage }) => {
@@ -447,7 +447,7 @@ it("deletes old conversations, but not the open one or one with work", async () 
 					throw new Error("It doesn't start");
 				}
 				if (name === "opened") {
-					await instance.ownerCommand("/chat opened", "");
+					await instance.ownerCommand("/resume opened", "");
 				}
 				return get(type, name, ...rest);
 			});
@@ -455,14 +455,14 @@ it("deletes old conversations, but not the open one or one with work", async () 
 		starts.mockRestore();
 		storage.sql.exec("DELETE FROM approvals WHERE id = 'w'");
 	});
-	const list = await command("/chats");
+	const list = await command("/resume");
 	expect(list).not.toContain("stale");
 	expect(list).toContain("opened");
 	expect(list).toContain("stuck");
 	expect(list).toContain("waiting");
 	expect(list).toContain("current");
 	await waitFor(() => expect(sent.join()).toContain("for 30 days: stale"));
-	expect(await command("/chat stale")).toContain("which is new");
+	expect(await command("/new stale")).toContain("which is new");
 	await talk("Anything left?", sent);
 	expect(model.prompts.at(-1)).not.toContain("Hello stale");
 });

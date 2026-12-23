@@ -5,8 +5,8 @@
 		"description": "Shows the release, waiting work, monitors and recent runs"
 	},
 	{ "command": "stop", "description": "Stops running answers, delegated tasks and the browser" },
-	{ "command": "chats", "description": "Lists the conversations" },
-	{ "command": "chat", "description": "Opens or starts a conversation. Add NAME" },
+	{ "command": "resume", "description": "Choose a conversation or open NAME" },
+	{ "command": "new", "description": "Start a conversation, optionally with NAME" },
 	{
 		"command": "reset",
 		"description": "Empties the open conversation, after you confirm. Add NAME for another one"

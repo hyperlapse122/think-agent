@@ -1,3 +1,4 @@
+import { sendMessage } from "./telegram.ts";
 import { z } from "zod";
 import { hear, speak } from "./speech.ts";
 
@@ -66,8 +67,9 @@ function telegram(env: Env, path: string, body: FormData | URLSearchParams) {
 	});
 }
 
-export function mediaNotice(text: string, env: Env) {
-	return Response.json({ method: "sendMessage", chat_id: env.TELEGRAM_OWNER_ID, text });
+export async function mediaNotice(text: string, env: Env) {
+	await sendMessage(env, text);
+	return Response.json({ text });
 }
 
 export async function boundedBody(response: Response, limit: number) {
@@ -134,7 +136,9 @@ export async function prepareMedia(
 		if (text && /^\/speak(?:\s|$)/u.test(text)) {
 			const speech = text.slice("/speak".length).trim();
 			if (!speech || Array.from(speech).length > MAX_SPEECH_CHARS) {
-				return { response: mediaNotice("Use /speak followed by up to 1,000 characters.", env) };
+				return {
+					response: await mediaNotice("Use /speak followed by up to 1,000 characters.", env),
+				};
 			}
 			const bytes = await speak(env, speech);
 			const form = new FormData();
@@ -151,14 +155,14 @@ export async function prepareMedia(
 		const sound = voice ?? audio;
 		if (sound) {
 			if (sound.duration > VOICE_SECONDS || sound.duration === 0) {
-				return { response: mediaNotice("Send a recording of up to 10 minutes.", env) };
+				return { response: await mediaNotice("Send a recording of up to 10 minutes.", env) };
 			}
 			const bytes = await download(env, sound, VOICE_BYTES);
 			const speech = Array.from(await hear(env, bytes))
 				.slice(0, TRANSCRIPT_CHARS)
 				.join("");
 			if (!speech) {
-				return { response: mediaNotice("I couldn't hear speech in that recording.", env) };
+				return { response: await mediaNotice("I couldn't hear speech in that recording.", env) };
 			}
 			content = [caption, speech].filter(Boolean).join("\n\n");
 		} else if (photo?.length || isViewable(document?.mime_type)) {
@@ -166,12 +170,12 @@ export async function prepareMedia(
 			const attachment =
 				document ?? photo?.findLast(({ file_size = 0 }) => file_size <= VIEWABLE_BYTES);
 			if (!attachment || (attachment.file_size ?? 0) > VIEWABLE_BYTES) {
-				return { response: mediaNotice("Send a photo or PDF of up to 3.5 MB.", env) };
+				return { response: await mediaNotice("Send a photo or PDF of up to 3.5 MB.", env) };
 			}
 			const bytes = await download(env, attachment, VIEWABLE_BYTES);
 			const { extension, magic } = VIEWABLE[type];
 			if (magic.some((byte, index) => bytes[index] !== byte)) {
-				return { response: mediaNotice(`That file isn't a valid ${extension} file.`, env) };
+				return { response: await mediaNotice(`That file isn't a valid ${extension} file.`, env) };
 			}
 			const path = `/workspace/inbox/${update.update_id}.${extension}`;
 			await save(path, bytes);
@@ -204,7 +208,7 @@ export async function prepareMedia(
 		};
 	} catch {
 		return {
-			response: mediaNotice(
+			response: await mediaNotice(
 				"I couldn't process that media. Try a shorter recording or a smaller file.",
 				env,
 			),

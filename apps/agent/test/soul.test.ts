@@ -62,11 +62,11 @@ it("reads the file that the owner put in the bucket, in every conversation and a
 	await say("Hello again", sent);
 	expect(newestMessage()).not.toContain("You are a gardener.");
 
-	await command("/chat garden");
+	await command("/new garden");
 	rewrite("You are a florist.");
 	await say("Be a florist", sent);
 	expect(await saved()).toBe("You are a florist.");
-	await command("/chat main");
+	await command("/resume main");
 	await abortAllDurableObjects();
 	await say("Who are you?", sent);
 	// The restart can also run the garden's last turn again.

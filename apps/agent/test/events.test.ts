@@ -34,7 +34,7 @@ it("rejects Telegram credentials, oversized bodies, and unsupported event fields
 	);
 });
 
-it("deduplicates concurrent submissions and sends plain text only to the owner", async () => {
+it("deduplicates concurrent submissions and sends literal text only to the owner", async () => {
 	const sent = fakeTelegram();
 	const body = JSON.stringify({ id: "job-1", text: "/status https://example.com" });
 	const responses = await Promise.all([submit(body), submit(body)]);
@@ -42,7 +42,7 @@ it("deduplicates concurrent submissions and sends plain text only to the owner",
 	await vi.waitFor(() => expect(sent).toHaveLength(1), { timeout: 5000 });
 	expect(JSON.parse(sent[0])).toEqual({
 		chat_id: "42",
-		text: "Event: /status https://example.com",
+		rich_message: { blocks: [{ type: "paragraph", text: "Event: /status https://example.com" }] },
 		link_preview_options: { is_disabled: true },
 	});
 	expect((await submit(body)).status).toBe(200);

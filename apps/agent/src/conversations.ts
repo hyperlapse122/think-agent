@@ -8,10 +8,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const NAME = /^[\p{L}\p{N}][\p{L}\p{M}\p{N}_-]{0,39}$/u;
 const NAME_RULE = "A name is one word of up to 40 letters, digits, - or _.";
 
-type Row = { name: string; opened: number; used: number };
+type Row = { name: string; title: string | null; opened: number; used: number };
 
-function describeRow({ name, used }: Row) {
-	return `${name}, used ${new Date(used).toISOString().slice(0, 10)}`;
+function describeRow({ name, title, used }: Row) {
+	return `${title ? title + " · " : ""}${name}, used ${new Date(used).toISOString().slice(0, 10)}`;
 }
 
 /** One conversation, wherever its messages are. */
@@ -42,6 +42,16 @@ export class Conversations {
 			opened INTEGER NOT NULL,
 			used INTEGER NOT NULL
 		)`);
+		if (
+			!this.sql
+				.exec("SELECT 1 FROM pragma_table_info('conversations') WHERE name = 'title'")
+				.toArray().length
+		) {
+			this.sql.exec("ALTER TABLE conversations ADD COLUMN title TEXT");
+		}
+		this.sql.exec(
+			"CREATE TABLE IF NOT EXISTS conversation_starts (message TEXT PRIMARY KEY, name TEXT NOT NULL)",
+		);
 		this.sql.exec(
 			"INSERT OR IGNORE INTO conversations (name, opened, used) VALUES (?, 1, ?)",
 			MAIN,
@@ -107,17 +117,71 @@ export class Conversations {
 			.one().conversation;
 	}
 
-	async ownerCommand(command: string): Promise<Reply> {
+	title(message: string, text: string) {
+		const title = text.replaceAll(/\s+/gu, " ").trim().slice(0, 40).toWellFormed();
+		if (title) {
+			this.sql.exec(
+				"UPDATE conversations SET title = ? WHERE name = ? AND title = ''",
+				title,
+				this.route(message),
+			);
+		}
+	}
+
+	choices() {
+		const active = this.active();
+		return this.rows()
+			.sort((a, b) => b.used - a.used)
+			.map((row) => ({
+				name: row.name,
+				label: describeRow(row) + (row.name === active ? " (open)" : ""),
+			}));
+	}
+
+	async ownerCommand(command: string, message?: string): Promise<Reply> {
 		const [verb, given, extra, more] = command.trim().split(/\s+/u);
 		const name = given?.normalize("NFC") ?? this.active();
-		if (verb === "/chats" || (verb === "/chat" && !given)) {
-			return this.describe();
+		if (verb === "/chat" || verb === "/chats") {
+			return "Use /new to start or /resume to open a conversation.";
 		}
-		if (verb === "/chat") {
-			return extra === undefined && NAME.test(name) ? this.open(name) : NAME_RULE;
+		if (verb === "/new") {
+			if (message) {
+				const [prior] = this.sql
+					.exec<{ name: string }>("SELECT name FROM conversation_starts WHERE message=?", message)
+					.toArray();
+				if (prior) {
+					return `Already started ${prior.name}. Use /resume.`;
+				}
+			}
+			const key = given ? name : "chat-" + crypto.randomUUID().slice(0, 8);
+			if (extra || !NAME.test(key)) {
+				return NAME_RULE;
+			}
+			if (this.has(key)) {
+				return `${key} already exists. Use /resume ${key}.`;
+			}
+			if (this.names().length >= MAX_CONVERSATIONS) {
+				return "At most 50 conversations are allowed. Use /resume, then /reset to reuse one.";
+			}
+			if (message) {
+				this.sql.exec("INSERT INTO conversation_starts VALUES (?,?)", message, key);
+			}
+			return this.open(key, !given);
+		}
+		if (verb === "/resume") {
+			if (given && !extra && this.has(name)) {
+				return this.open(name);
+			}
+			return (
+				(given ? "No such conversation. " : "") +
+				"Choose a conversation:\n" +
+				this.choices()
+					.map((row) => row.label)
+					.join("\n")
+			);
 		}
 		if (!this.has(name)) {
-			return `There is no conversation ${name}. See /chats.`;
+			return `There is no conversation ${name}. See /resume.`;
 		}
 		if (verb === "/export") {
 			const text = await (await this.host.open(name)).exportText();
@@ -134,29 +198,17 @@ export class Conversations {
 		return extra === "confirm" && more === undefined ? this.reset(name) : "Use /reset NAME.";
 	}
 
-	private open(name: string) {
+	private open(name: string, automatic = false) {
 		const known = this.has(name);
-		if (!known && this.names().length >= MAX_CONVERSATIONS) {
-			return `At most ${MAX_CONVERSATIONS} conversations are allowed.`;
-		}
 		this.sql.exec(
-			`INSERT INTO conversations (name, opened, used)
-			VALUES (?, (SELECT MAX(opened) + 1 FROM conversations), ?)
-			ON CONFLICT (name) DO UPDATE SET opened = excluded.opened`,
+			`INSERT INTO conversations (name, opened, used,title)
+			VALUES (?, (SELECT MAX(opened) + 1 FROM conversations), ?,?)
+			ON CONFLICT (name) DO UPDATE SET opened = excluded.opened,used=excluded.used`,
 			name,
 			Date.now(),
+			automatic ? "" : null,
 		);
 		return known ? `You are in ${name}.` : `You are in ${name}, which is new.`;
-	}
-
-	private describe() {
-		const [active, ...others] = this.rows();
-		return [
-			...(active ? [`${describeRow(active)} (open)`] : []),
-			...others.map(describeRow),
-			"",
-			"/chat NAME opens one, or starts it. /reset and /export work on the open one.",
-		].join("\n");
 	}
 
 	private async warnOfReset(name: string): Promise<Reply> {

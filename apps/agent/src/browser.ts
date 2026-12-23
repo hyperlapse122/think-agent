@@ -64,7 +64,7 @@ export class BrowserSessions {
 		});
 	}
 
-	private grant() {
+	grant() {
 		const grant = this.kv.get<Grant>(GRANT_KEY);
 		return grant && grant.until > Date.now() ? grant : undefined;
 	}

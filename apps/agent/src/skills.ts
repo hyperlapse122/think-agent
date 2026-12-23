@@ -30,6 +30,9 @@ export class Skills {
 		return this.kv.get<State>(KEY) ?? { revisions: [], pending: [] };
 	}
 
+	menu() {
+		return { pending: this.state().pending, active: this.active() };
+	}
 	private active() {
 		const latest = new Map(this.state().revisions.map((revision) => [revision.name, revision]));
 		return Array.from(latest.values()).flatMap(({ draft, id }) =>

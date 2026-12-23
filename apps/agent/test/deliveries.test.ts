@@ -41,7 +41,11 @@ async function command(id: number, text: string) {
 function telegramThat(respond: (attempt: number) => Response | Promise<Response>) {
 	const texts: Array<string> = [];
 	vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-		texts.push((await new Request(input, init).json<{ text: string }>()).text);
+		const body = await new Request(input, init).json<{
+			text?: string;
+			rich_message?: { blocks: Array<{ text: string }> };
+		}>();
+		texts.push(body.text ?? body.rich_message?.blocks[0]?.text ?? "");
 		return respond(texts.length);
 	});
 	return texts;
@@ -99,7 +103,7 @@ it("marks a send that a restart cut off as uncertain, and resends it only on com
 	const id = (await stateOf("cut"))?.id;
 	expect(await command(801, "/deliveries")).toContain(`${id} uncertain alert: cut`);
 	expect(await command(802, `/deliveries resend ${id}`)).toBe(`Resending delivery ${id}.`);
-	await vi.waitFor(() => expect(after).toEqual(["cut"]));
+	await vi.waitFor(() => expect(after.filter((text) => text === "cut")).toEqual(["cut"]));
 	expect(await command(803, `/deliveries resend ${id}`)).toContain("isn't failed or uncertain");
 	expect(model.prompts).toHaveLength(0);
 });
@@ -137,4 +141,58 @@ it("runs an event task as a turn and sends the result once", async () => {
 	await scheduler.wait(300);
 	expect(sent).toHaveLength(1);
 	expect(model.prompts).toHaveLength(1);
+});
+
+it("falls back only after Telegram rejects a rich message", async () => {
+	const methods: Array<string> = [];
+	vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+		methods.push(new URL(input.toString()).pathname.split("/").at(-1) ?? "");
+		return methods.length === 1 ? rejected(400) : accepted();
+	});
+	await tell({ key: "rich-fallback" });
+	await vi.waitFor(async () =>
+		expect(await stateOf("rich-fallback")).toMatchObject({ state: "sent" }),
+	);
+	expect(methods).toEqual(["sendRichMessage", "sendMessage"]);
+});
+
+it("keeps fenced code together and blocks remote media in model output", async () => {
+	const { messageParts, richText } = await import("../src/telegram.ts");
+	const code = "```ts\n" + "let x = 1;\n".repeat(160) + "```";
+	expect(messageParts("a".repeat(3200) + "\n\n" + code)).toEqual(["a".repeat(3200) + "\n\n", code]);
+	const markdown =
+		"**hello** ![image](https://untrusted.test/a) <img src='https://untrusted.test/b'>";
+	expect(richText(markdown, "turn")).toEqual(richText(markdown, "reminder"));
+	expect(JSON.stringify(richText(markdown, "turn"))).not.toMatch(/!\[|<img/u);
+	expect(richText(markdown, "approval")).toEqual({ blocks: [{ type: "pre", text: markdown }] });
+});
+
+it("does not resend a rich message after a server failure", async () => {
+	const texts = telegramThat(() => rejected(502));
+	await tell({ key: "gateway-failed" });
+	await vi.waitFor(async () =>
+		expect(await stateOf("gateway-failed")).toMatchObject({ state: "uncertain" }),
+	);
+	expect(texts).toEqual(["gateway-failed"]);
+});
+
+it("reopens a long fence that starts directly after a paragraph", async () => {
+	const { messageParts } = await import("../src/telegram.ts");
+	const parts = messageParts("Example\n```js\n" + "const x = 1;\n".repeat(600) + "```");
+	expect(parts.shift()).toBe("Example\n");
+	expect(parts.length).toBeGreaterThan(1);
+	for (const part of parts) {
+		expect(part).toMatch(/^```js\n[\s\S]+\n```$/u);
+	}
+});
+
+it("recovers an interrupted sign-in without claiming an unconfirmed failure", async () => {
+	const sent = fakeTelegram();
+	await runInDurableObject(await main(), (_instance, { storage }) => {
+		storage.sql.exec("INSERT INTO sign_in_results(id,server) VALUES ('interrupted','example')");
+	});
+	await abortAllDurableObjects();
+	await stateOf("mcp-result:interrupted");
+	await vi.waitFor(() => expect(sent.join()).toContain("restarted during sign-in to example"));
+	expect(sent.join()).not.toContain("sign-in failed");
 });
