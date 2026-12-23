@@ -15,14 +15,15 @@ env:
   CF_SEND_TELEMETRY: "false"
   MISE_NO_HOOKS: "1"
 
+defaults:
+  run:
+    working-directory: apps/agent
+
 jobs:
-  ci:
-    name: Format, lint, test, build, validate
+  check:
+    name: Format, lint, build, validate
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: apps/agent
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,13 +48,6 @@ jobs:
       - name: Workspaces, format, lint and types
         working-directory: .
         run: pnpm run check
-      - name: Test
-        if: ${{ !cancelled() }}
-        # Fresh Vitest processes keep the Worker pool from sending oversized WebSocket messages.
-        run: |
-          for suite in test/*.test.ts; do
-            pnpm exec vp test --run "$suite"
-          done
       - name: Build
         if: ${{ !cancelled() }}
         run: pnpm exec cf build
@@ -69,3 +63,57 @@ jobs:
           terraform init -backend=false -input=false -lockfile=readonly
           terraform validate
           terraform test
+
+  suites:
+    name: List the test suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      names: ${{ steps.list.outputs.names }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: list
+        working-directory: apps/agent/test
+        run: |
+          names=$(printf '%s\n' *.test.ts | jq -Rnc '[inputs | rtrimstr(".test.ts")]')
+          echo "names=$names" >>"$GITHUB_OUTPUT"
+
+  test:
+    name: Test ${{ matrix.suite }}
+    needs: suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      # One job for each suite. A Vitest process with several of them sends the Worker pool
+      # WebSocket messages that are too large.
+      matrix:
+        suite: ${{ fromJSON(needs.suites.outputs.names) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: node pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run test "test/$SUITE.test.ts"
+        env:
+          SUITE: ${{ matrix.suite }}
+
+  # The ruleset of main requires this check by its name. GitHub counts a skipped job as passed, so
+  # this one always runs and fails unless every other job succeeded.
+  required:
+    name: Format, lint, test, build, validate
+    needs: [check, suites, test]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job succeeded
+        working-directory: .
+        run: jq -e 'all(.[]; .result == "success")' <<<"$NEEDS"
+        env:
+          NEEDS: ${{ toJSON(needs) }}

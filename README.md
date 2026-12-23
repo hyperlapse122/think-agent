@@ -118,7 +118,7 @@ issuing the write again.
 
 ## Continuous integration
 
-- `ci.yml` runs on every pull request. It checks formatting, lint, types, and the Terraform configuration, runs the tests, and builds the Worker.
+- `ci.yml` runs on every pull request. It checks formatting, lint, types, and the Terraform configuration, runs the tests, and builds the Worker. Each test suite has its own job, and they run in parallel. `main` requires the check `Format, lint, test, build, validate`, which passes only when every job succeeded.
 - `deploy.yml` runs the same checks on every push to `main`, then publishes a [release](docs/platform.md#releases) and deploys. It needs these repository secrets: `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `ANTHROPIC_API_KEY`, `EXA_API_KEY`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_OWNER_ID`.
 
 ## Local development
