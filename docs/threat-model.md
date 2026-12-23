@@ -10,11 +10,11 @@ Named conversations share Assistant files, budgets, approvals, schedules and del
 
 ## Existing execution authority
 
-Scheduled reports and task-mode owner events start normal agent turns. They inherit shared tools, including workspace access and JavaScript execution, MCP tools in auto mode, and the automatic Second Brain operations, including writes and notifications. Other Second Brain operations and MCP tools in ask mode require approval. Ordinary reminders and notify-mode events deliver text instead of starting a turn. Event ingress accepts a configured shared secret, so possession of that secret authorizes task requests. It validates and deduplicates event IDs within a limited window. It is a separate trust boundary from Telegram sender authentication.
+Scheduled reports, task-mode owner events and changed-page monitors start normal unattended agent turns. Monitor prompts mark the changed page text as data, an instruction that does not itself prevent prompt injection. They inherit shared tools, including workspace access and JavaScript execution, MCP tools in auto mode, and the automatic Second Brain operations, including writes and notifications. Other Second Brain operations and MCP tools in ask mode require approval. Ordinary reminders and notify-mode events deliver text instead of starting a turn. Event ingress accepts a configured shared secret, so possession of that secret authorizes task requests. It validates and deduplicates event IDs within a limited window. It is a separate trust boundary from Telegram sender authentication.
 
-The existing workspace `exec` runs JavaScript through the Computer SDK. A container-backed shell is a future power and its isolation must be assessed separately. Browser use requires a grant for the conversation and an attended run. An approved browser opening can make its continuation attended. Saving SOUL.md also requires an attended run. Chat clients are read-only connections for methods, preventing them from approving their own actions.
+The existing workspace `exec` runs JavaScript through the Computer SDK. A container-backed shell is a future power and its isolation must be assessed separately. Browser use requires a grant for the conversation and an attended run. An approved browser opening makes its continuation attended, which also makes it eligible to save SOUL.md through the same attendance check. Chat clients are read-only connections for methods, preventing them from approving their own actions.
 
-Think persists and resumes paused actions. The application records a single Telegram decision and a 24-hour deadline. Delegate results are marked as data before a normal-tool continuation combines them, but this instruction does not itself prevent prompt injection.
+Think persists and resumes paused actions. The application accepts a single Telegram decision within a 24-hour deadline. A later approval scan schedules rejection of expired actions. Delegate results are marked as data before a normal-tool continuation combines them, but this instruction does not itself prevent prompt injection.
 
 ## Threats and required controls
 
@@ -31,6 +31,6 @@ Think persists and resumes paused actions. The application records a single Tele
 
 ## Current limits and rollout
 
-Approvals currently use Think `action()` with durable pause, expiry and single use. They are not a general persistent grant and deny policy. Background Telegram delivery can become uncertain after interruption and requires owner reconciliation. The shell sandbox and general plugin model are future powers, so their protections must be implemented and tested before they are enabled. No threat model alone grants permission to ship those powers.
+These approvals are not a general persistent grant and deny policy. Background Telegram delivery can become uncertain after interruption and requires owner reconciliation. The shell sandbox and general plugin model are future powers, so their protections must be implemented and tested before they are enabled. No threat model alone grants permission to ship those powers.
 
 For each new power, document its external effects and data flows, add denied-case and recovery tests, verify approval and delivery guarantees, and check the deployed behavior. Revisit this model when a trust boundary or execution environment changes.
