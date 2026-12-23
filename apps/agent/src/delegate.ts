@@ -4,6 +4,7 @@ import type { ToolSet } from "ai";
 import { z } from "zod";
 import { Assistant } from "./assistant.ts";
 import { createModel } from "./model.ts";
+import { modelOptions } from "./model-settings.ts";
 import type { Meter } from "./runs.ts";
 import { readSecondBrain, secondBrainReads } from "./second-brain.ts";
 import { UrlGrants, webTools } from "./web.ts";
@@ -94,8 +95,14 @@ export class Delegate extends Think<Env> {
 		};
 	}
 
-	override beforeTurn() {
-		return { maxOutputTokens: 8000, maxSteps: MAX_STEPS };
+	override async beforeTurn() {
+		const selection = await (await this.parentAgent(Assistant)).resolveModels();
+		return {
+			model: createModel(this.env, this.meter(), selection),
+			maxOutputTokens: 8000,
+			maxSteps: MAX_STEPS,
+			...modelOptions(selection),
+		};
 	}
 }
 

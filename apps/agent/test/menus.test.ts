@@ -1,13 +1,31 @@
 import "../src/index.ts";
 import { getAgentByName } from "agents";
 import { abortAllDurableObjects } from "cloudflare:test";
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
+import type { ModelSelection } from "../src/model-settings.ts";
+import type { Meter } from "../src/runs.ts";
 import type { Reply } from "../src/telegram.ts";
-import { deliver, fakeTelegram, resetFakes, update } from "./harness.ts";
-vi.mock("../src/model.ts", async () => ({
-	createModel: (await import("./harness.ts")).createModel,
-}));
+import { ask, deliver, fakeTelegram, model, resetFakes, spyOnGateway, update } from "./harness.ts";
+const usedModels = vi.hoisted(() => new Array<{ id?: string; effort: unknown }>());
+vi.mock("../src/model.ts", async () => {
+	const { createModel } = await import("./harness.ts");
+	return {
+		createModel: (env: Env, meter: Meter, selection?: ModelSelection) => {
+			const fake = createModel(env, meter);
+			return {
+				...fake,
+				doStream(options: Parameters<typeof fake.doStream>[0]) {
+					usedModels.push({
+						id: selection?.primary,
+						effort: options.providerOptions?.anthropic?.effort,
+					});
+					return fake.doStream(options);
+				},
+			};
+		},
+	};
+});
 resetFakes();
 const main = () => getAgentByName(exports.Assistant, "main");
 let id = 1;
@@ -81,4 +99,152 @@ it("offers a choice before a reset and expires unanswered prompts", async () => 
 	} finally {
 		clock.mockRestore();
 	}
+});
+
+function claude(id: string, display_name: string, effort: object) {
+	return { id, display_name, capabilities: { effort } };
+}
+
+it("changes runtime models and effort for the owner, survives a restart and restores defaults", async () => {
+	const sent = fakeTelegram();
+	const defaultModel = env.ASSISTANT_MODEL;
+	const choiceId = "claude-test-new";
+	const fallbackId = "@cf/openai/test-model";
+	const ai = spyOnGateway().mockImplementation((input, init) => {
+		const url = new URL(String(input));
+		expect(url.pathname).toContain("/anthropic/v1/models");
+		expect(init?.method).toBe("GET");
+		return Promise.resolve(
+			Response.json(
+				url.searchParams.has("after_id")
+					? {
+							data: [
+								claude(choiceId, "Claude Test", {
+									supported: true,
+									high: { supported: true },
+									max: { supported: false },
+								}),
+							],
+							has_more: false,
+						}
+					: {
+							data: [claude(defaultModel, "Deployment Claude", { supported: false })],
+							has_more: true,
+							last_id: defaultModel,
+						},
+			),
+		);
+	});
+	vi.spyOn(env.AI, "models").mockResolvedValue([
+		{
+			name: fallbackId,
+			id: "test",
+			source: 1,
+			description: "",
+			task: { id: "text", name: "Text Generation", description: "" },
+			tags: [],
+			properties: [{ property_id: "function_calling", value: "true" }],
+		},
+	]);
+	const openModel = () => input("/model");
+	const root = await openModel();
+	const select = button(await press(button(root, "Choose model")), "Claude Test");
+	const event = (sender: number) => ({
+		callback_query: {
+			id: "model-select",
+			from: { id: sender },
+			message: update(123, "models", sender).message,
+			data: select,
+		},
+	});
+	await deliver(event(43));
+	expect(sent).toHaveLength(0);
+	expect((await (await main()).resolveModels()).primary).toBe(defaultModel);
+	await deliver(event(42));
+	expect((await (await main()).resolveModels()).primary).toBe(choiceId);
+	expect(await press(select)).toBeUndefined();
+
+	const effort = await press(button(await openModel(), "Choose effort"));
+	expect(JSON.stringify(effort)).not.toContain('"text":"max"');
+	await press(button(effort, "high"));
+	await press(button(await press(button(await openModel(), "Choose fallback")), fallbackId));
+	expect(await (await main()).resolveModels()).toMatchObject({
+		primary: choiceId,
+		fallback: { id: fallbackId, tools: true },
+		effort: "high",
+	});
+	expect(model.prompts).toHaveLength(0);
+	expect(model.background).toHaveLength(0);
+
+	await abortAllDurableObjects();
+	expect(await (await main()).resolveModels()).toMatchObject({
+		primary: choiceId,
+		fallback: { id: fallbackId, tools: true },
+		effort: "high",
+	});
+	expect(await input("/status")).toContain(choiceId + " (price unavailable)");
+
+	ai.mockImplementation(() => Promise.resolve(Response.json({ data: [], has_more: false })));
+	await abortAllDurableObjects();
+	expect(await (await main()).resolveModels()).toMatchObject({
+		primary: defaultModel,
+		warnings: [expect.stringContaining("no longer available")],
+	});
+	await ask(1234, "reply with the deployment model", sent);
+	await vi.waitFor(() => expect(sent.join()).toContain("no longer available"));
+	ai.mockRejectedValue(new Error("catalog outage"));
+	await abortAllDurableObjects();
+	expect(await (await main()).resolveModels()).toMatchObject({
+		primary: defaultModel,
+		warnings: [expect.stringContaining("Can't reach the Anthropic model list")],
+	});
+	await press(button(await openModel(), "Restore deployment defaults"));
+	expect(await (await main()).resolveModels()).toMatchObject({
+		primary: defaultModel,
+		fallback: undefined,
+		effort: env.ASSISTANT_EFFORT,
+		warnings: [],
+	});
+});
+
+it("keeps the model and effort across tool steps and picks up changes on the next turn", async () => {
+	await abortAllDurableObjects();
+	const sent = fakeTelegram();
+	usedModels.length = 0;
+	const chosen = "claude-snapshot";
+	const pending = Promise.withResolvers<void>();
+	const selected = Promise.withResolvers<void>();
+	spyOnGateway().mockImplementation(() =>
+		Promise.resolve(
+			Response.json({
+				data: [
+					{ id: chosen, display_name: chosen, capabilities: { effort: { supported: false } } },
+				],
+				has_more: false,
+			}),
+		),
+	);
+	vi.spyOn(env.AI, "models").mockResolvedValue([]);
+	await input("/resume main");
+	model.toolCalls.push({ toolName: "ls", input: { path: "/workspace" } });
+	model.hold = () => {
+		selected.resolve();
+		return pending.promise;
+	};
+	const turn = ask(456, "use a tool", sent);
+	try {
+		await selected.promise;
+		const menu = await input("/model primary");
+		await press(button(menu, chosen));
+	} finally {
+		pending.resolve();
+	}
+	await turn;
+	expect(usedModels).toEqual([
+		{ id: env.ASSISTANT_MODEL, effort: env.ASSISTANT_EFFORT },
+		{ id: env.ASSISTANT_MODEL, effort: env.ASSISTANT_EFFORT },
+	]);
+	await input("/new named");
+	await ask(457, "try the next turn", sent);
+	expect(usedModels.at(-1)).toEqual({ id: chosen, effort: undefined });
 });

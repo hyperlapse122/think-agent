@@ -4,6 +4,7 @@
 		"command": "status",
 		"description": "Shows the release, waiting work, monitors and recent runs"
 	},
+	{ "command": "model", "description": "Choose the model, fallback and effort" },
 	{ "command": "stop", "description": "Stops running answers, delegated tasks and the browser" },
 	{ "command": "resume", "description": "Choose a conversation or open NAME" },
 	{ "command": "new", "description": "Start a conversation, optionally with NAME" },

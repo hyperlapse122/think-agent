@@ -5,6 +5,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | Command | Result |
 | --- | --- |
 | `/help` | Lists the commands |
+| `/model` | Choose the primary model, fallback and effort or restore the deployment defaults |
 | `/status` | Release, waiting and failed deliveries, open approvals, monitors, and recent runs with their tokens, cost, tools and failure |
 | `/stop` | Stops the running answers and the delegated tasks of all conversations |
 | `/resume`, `/new`, `/reset`, `/export` | See [Conversations](#conversations) |
@@ -13,6 +14,14 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/browser` | See [Browser sessions](#browser-sessions) |
 | `/soul` | See [Character](#character) |
 | `/skills`, `/mcp` | See [Extensions](extensions.md) |
+
+## Model settings
+
+Send `/model` to see the current settings. Choose an Anthropic model, a Workers AI fallback or an effort level. The buttons show the effort levels the primary model supports. Changes apply to all conversations from the next turn and survive deployments.
+
+If a saved model disappears or its provider cannot confirm availability, the agent alerts you and uses the deployment default. Your saved choice stays in place so it can work again when the provider recovers.
+
+Restore the defaults to use `ASSISTANT_MODEL`, `ASSISTANT_FALLBACK_MODEL` and `ASSISTANT_EFFORT` again. If `/status` shows an unknown cost, add the model ID to `MODEL_PRICES`. Token budgets still apply.
 
 ## Conversations
 

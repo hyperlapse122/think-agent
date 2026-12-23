@@ -234,7 +234,7 @@ export class Runs {
 	}
 
 	private record(id: string, { model, input, cached, output }: ModelUsage) {
-		const price = this.prices[model];
+		const price = Object.hasOwn(this.prices, model) ? this.prices[model] : undefined;
 		const cost = price
 			? ((input - cached) * price.input + cached * price.cached + output * price.output) / 1_000_000
 			: 0;

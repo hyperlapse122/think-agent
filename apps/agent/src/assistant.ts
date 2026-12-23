@@ -37,6 +37,7 @@ import { SignInResults, SIGN_IN_FAILURE, SIGN_IN_SUCCESS } from "./mcp-result.ts
 import { McpServers, signInMessage } from "./mcp.ts";
 import type { McpCall } from "./mcp.ts";
 import { createModel } from "./model.ts";
+import { ModelSettings } from "./model-settings.ts";
 import { Monitors, quietUntil } from "./monitors.ts";
 import { MEDIA_DAILY_LIMIT, mediaNotice, prepareMedia } from "./owner-media.ts";
 import type { MediaUpdate } from "./owner-media.ts";
@@ -106,6 +107,7 @@ export class Assistant extends Chat implements Hub {
 		string,
 		{ expires: number; input?: string; url?: string }
 	>();
+	private readonly models = new ModelSettings(this.ctx.storage.kv, this.env);
 	private readonly grants = new UrlGrants(this.ctx.storage.sql);
 	private readonly events = new EventLog(this.ctx.storage.sql);
 	private readonly recurring = new RecurringReminders(
@@ -480,6 +482,7 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	private readonly menus = new Menus(this.ctx.storage.sql, {
+		models: this.models,
 		servers: this.servers,
 		skills: this.skills,
 		conversations: this.conversations,
@@ -655,13 +658,18 @@ export class Assistant extends Chat implements Hub {
 		await this.approvals.ask(conversation, waiting, (run) => this.isAttended(run));
 	}
 
-	private ownerStatus() {
+	async resolveModels() {
+		return this.models.resolve();
+	}
+
+	private async ownerStatus() {
 		const { waiting, failed, uncertain, oldestWaitS } = this.deliveries.summary();
 		const delegated = this.delegations.status().filter(({ state }) => state === "running").length;
 		const monitors = this.monitors.list();
 		return [
 			`Release ${this.env.RELEASE_SHA.slice(0, 12)}`,
 			`Conversation: ${this.conversations.active()}, of ${this.conversations.names().length}`,
+			this.models.describe(await this.resolveModels()),
 			`Deliveries: ${waiting} waiting (oldest ${oldestWaitS}s), ${failed} failed, ${uncertain} uncertain`,
 			`Approvals waiting: ${this.approvals.pending().length}`,
 			`Delegated tasks running: ${delegated}`,
@@ -847,7 +855,10 @@ export class Assistant extends Chat implements Hub {
 			if (entry.input) {
 				const input = entry.input;
 				delete entry.input;
-				const gap = await classifyCapabilityGap(createModel(this.env, this.runs.meter(run)), input);
+				const gap = await classifyCapabilityGap(
+					createModel(this.env, this.runs.meter(run), await this.resolveModels()),
+					input,
+				);
 				if (gap) {
 					entry.url = await fileCapabilityIssue(
 						(tool, input) => this.servers.callGitHub(server, tool, input),
