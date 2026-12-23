@@ -1,6 +1,6 @@
 # Architecture and development
 
-One Worker serves one owner. It checks the Telegram secret and the sender, answers the owner's commands itself, and passes other messages to one `Assistant` Durable Object named `main`. Think runs the conversation, and Second Brain is the only long-term memory.
+One Worker serves one owner. It checks the Telegram secret and the sender, answers the owner's commands itself, and passes other messages to one `Assistant` Durable Object named `main`. Think runs the conversation, and Second Brain is the only long-term memory. To add a command, put it in `apps/agent/src/commands.json` and handle it in `Assistant.ownerCommand()`.
 
 A named conversation is a `Conversation` facet of `main`. It owns its messages. `Assistant` holds the first conversation and everything that all of them share: files, tools, budgets, approvals, schedules and deliveries.
 

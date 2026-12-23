@@ -1,0 +1,35 @@
+[
+	{ "command": "help", "description": "Lists the commands" },
+	{
+		"command": "status",
+		"description": "Shows the release, waiting work, monitors and recent runs"
+	},
+	{ "command": "stop", "description": "Stops running answers, delegated tasks and the browser" },
+	{ "command": "chats", "description": "Lists the conversations" },
+	{ "command": "chat", "description": "Opens or starts a conversation. Add NAME" },
+	{
+		"command": "reset",
+		"description": "Says what a reset deletes. Add NAME confirm to delete the messages"
+	},
+	{
+		"command": "export",
+		"description": "Sends a conversation as a Markdown file. Add NAME for another one"
+	},
+	{ "command": "approvals", "description": "Lists open approvals. Add approve ID or reject ID" },
+	{
+		"command": "deliveries",
+		"description": "Lists failed and uncertain messages. Add resend ID or dismiss ID"
+	},
+	{
+		"command": "browser",
+		"description": "Links to the open browser pages. Add close to end the session"
+	},
+	{
+		"command": "skills",
+		"description": "Manages skills with pending, add URL, review ID, approve ID, reject ID or undo REVISION"
+	},
+	{
+		"command": "mcp",
+		"description": "Lists MCP servers. Connect one with add NAME URL, tools NAME and allow NAME TOOL"
+	}
+]

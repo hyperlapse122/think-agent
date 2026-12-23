@@ -1,5 +1,6 @@
 import { routeOwnerMessage } from "@h82/channels";
 import { z } from "zod";
+import commands from "./commands.json";
 
 export const TELEGRAM_WEBHOOK_PATH = "/messengers/telegram/webhook";
 
@@ -49,8 +50,10 @@ export function ownerPress(update: unknown, ownerId: string) {
 		: undefined;
 }
 
-const COMMAND =
-	/^\/(?:stop|status|chats|chat|reset|export|skills|mcp|deliveries|approvals|browser)(?:\s|$)/u;
+const COMMAND = new RegExp(
+	`^/(?:${commands.map(({ command }) => command).join("|")})(?:\\s|$)`,
+	"u",
+);
 
 export function ownerMessage(update: unknown, ownerId: string) {
 	const { message } = updateSchema.parse(update);
