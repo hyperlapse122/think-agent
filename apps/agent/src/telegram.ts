@@ -252,7 +252,7 @@ export function plainText(text: string, kind: string) {
 /** Keep paragraphs, lists, tables and fenced examples together when they fit. */
 export function messageParts(text: string) {
 	if (!text.trim()) {
-		return ["The run finished without a text result."];
+		return [];
 	}
 	const parts: Array<string> = [];
 	let part = "";

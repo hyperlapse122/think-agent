@@ -158,7 +158,7 @@ it("falls back only after Telegram rejects a rich message", async () => {
 
 it("keeps fenced code together and blocks remote media in model output", async () => {
 	const { messageParts, richText } = await import("../src/telegram.ts");
-	expect(messageParts(" \n")).toEqual(["The run finished without a text result."]);
+	expect(messageParts(" \n")).toEqual([]);
 	const code = "```ts\n" + "let x = 1;\n".repeat(160) + "```";
 	expect(messageParts("a".repeat(3200) + "\n\n" + code)).toEqual(["a".repeat(3200) + "\n\n", code]);
 	const markdown =
@@ -222,4 +222,14 @@ it("keeps table headers, command lists, sign-in links and plain channel text rea
 		),
 	).toMatchObject({ blocks: [{ type: "paragraph" }, { text: { type: "url" } }] });
 	expect(plainText("**Ready** `ok`", "turn")).toBe("Ready ok");
+});
+
+it("sends a fallback for a queued turn with no text", async () => {
+	const sent = fakeTelegram();
+	await tell({ key: "empty-turn", kind: "turn", text: " \n" });
+	await vi.waitFor(async () =>
+		expect(await stateOf("empty-turn")).toMatchObject({ state: "sent" }),
+	);
+	expect(sent).toHaveLength(1);
+	expect(sent[0]).toContain("The run finished without a text result.");
 });
