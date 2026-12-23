@@ -18,11 +18,10 @@ locals {
     TELEGRAM_OWNER_ID       = var.telegram_owner_id
     TELEGRAM_WEBHOOK_SECRET = random_password.telegram_webhook_secret.result
     OWNER_EVENT_SECRET      = var.owner_event_secret
-    OWNER_BACKUP_SECRET     = var.owner_backup_secret
     OWNER_CLIENT_SECRET     = var.owner_client_secret
   }
   # An endpoint whose secret is empty stays off.
-  unset_secrets = nonsensitive([for name in ["OWNER_EVENT_SECRET", "OWNER_BACKUP_SECRET", "OWNER_CLIENT_SECRET"] : name if local.secrets[name] == ""])
+  unset_secrets = nonsensitive([for name in ["OWNER_EVENT_SECRET", "OWNER_CLIENT_SECRET"] : name if local.secrets[name] == ""])
   binding_types = {
     ai            = "ai"
     browser       = "browser"

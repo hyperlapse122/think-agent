@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 
 export const MCP_CALLBACK_PATH = "/mcp/callback";
-export const MCP_KEY = "mcp:v1";
+const MCP_KEY = "mcp:v1";
 const CONNECT_MS = 5000;
 const CALL_MS = 60_000;
 const MAX_INPUT_CHARS = 6000;

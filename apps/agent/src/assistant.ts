@@ -9,7 +9,6 @@ import type { TaskStep } from "agents/tasks";
 import { asSchema } from "ai";
 import type { ToolSet } from "ai";
 import { Approvals } from "./approvals.ts";
-import { exportBackup, RECOVERY_PREFIX, restoreBackup } from "./backup.ts";
 import { BrowserSessions } from "./browser.ts";
 import type { BrowserRequest } from "./browser.ts";
 import { Chat, MAIN } from "./chat.ts";
@@ -145,51 +144,6 @@ export class Assistant extends Chat implements Hub {
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
 		this.lifecycle.use(this.browsers.browser);
-	}
-
-	/** A restored copy must not act on its own, so its schedules wait for `/deliveries enable`. */
-	override async alarm() {
-		if (!this.deliveries.disabled) {
-			await super.alarm();
-		}
-	}
-
-	async backupExport() {
-		if (this.name.startsWith(RECOVERY_PREFIX) && !this.deliveries.disabled) {
-			return null;
-		}
-		const config = {
-			release: this.env.RELEASE_SHA,
-			model: this.env.ASSISTANT_MODEL,
-			fallbackModel: this.env.ASSISTANT_FALLBACK_MODEL,
-			timeZone: this.env.OWNER_TIME_ZONE,
-			memoryWorkspace: this.env.SECOND_BRAIN_CONTEXT_WORKSPACE,
-		};
-		const conversations = await Promise.all(
-			this.facetNames().map(async (name) => ({
-				name,
-				archive: await (await this.dynamicAgents.get(Conversation, name)).archive(),
-			})),
-		);
-		return exportBackup(this.ctx.storage, config, conversations);
-	}
-
-	/** Loads a backup into this object if it is empty. Resolves with the reason if it can't. */
-	async backupRestore(body: ReadableStream<Uint8Array>) {
-		if (this.messages.length > 0 || this.runs.any() || this.deliveries.disabled) {
-			await body.cancel();
-			return "This agent already has a conversation. Restore into an empty one.";
-		}
-		const problem = await restoreBackup(this.ctx.storage, body, async (name, archive) => {
-			const chat = await this.dynamicAgents.get(Conversation, name);
-			return chat.restoreArchive(archive);
-		});
-		if (problem !== null) {
-			return problem;
-		}
-		// Think still holds the empty conversation in memory. The next request starts it again.
-		this.ctx.waitUntil(scheduler.wait(100).then(() => this.ctx.abort("Restored from a backup")));
-		return null;
 	}
 
 	/** Sends the owner a message that doesn't answer one of theirs. */
@@ -358,15 +312,8 @@ export class Assistant extends Chat implements Hub {
 				const delegated = await this.delegations.cancel();
 				return delegated ? `Stopped, with ${delegated} delegated tasks.` : "Stopped.";
 			}
-			case "/deliveries": {
-				const paused = this.deliveries.disabled;
-				const reply = await this.deliveries.ownerCommand(text);
-				if (paused && !this.deliveries.disabled) {
-					// Runs what is due, and sets the next alarm.
-					await super.alarm();
-				}
-				return reply;
-			}
+			case "/deliveries":
+				return this.deliveries.ownerCommand(text);
 			case "/chats":
 			case "/chat":
 			case "/reset":

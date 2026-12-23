@@ -41,7 +41,7 @@ function message(id: string, text: string) {
 it("refuses a client without the secret, and a plain request", async () => {
 	expect((await connect({ upgrade: "websocket" })).status).toBe(401);
 	expect(
-		(await connect({ upgrade: "websocket", authorization: "Bearer backup-secret" })).status,
+		(await connect({ upgrade: "websocket", authorization: "Bearer wrong-secret" })).status,
 	).toBe(401);
 	expect((await connect({ authorization })).status).toBe(404);
 });

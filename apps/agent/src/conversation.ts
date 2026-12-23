@@ -2,7 +2,6 @@ import { getWorkspace } from "@cloudflare/computer";
 import { jsonSchema, tool } from "ai";
 import type { ToolSet, UIMessage } from "ai";
 import { Assistant } from "./assistant.ts";
-import { exportBackup, restoreArchive } from "./backup.ts";
 import { BrowserSessions } from "./browser.ts";
 import { Chat, finalText } from "./chat.ts";
 import type { Blocks, SharedTools } from "./chat.ts";
@@ -108,13 +107,5 @@ export class Conversation extends Chat {
 		);
 		const value: unknown = JSON.parse(result);
 		return value;
-	}
-
-	archive() {
-		return exportBackup(this.ctx.storage, {}, []);
-	}
-
-	restoreArchive(body: ReadableStream<Uint8Array>) {
-		return restoreArchive(this.ctx.storage, body);
 	}
 }

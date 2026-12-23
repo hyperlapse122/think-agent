@@ -31,7 +31,6 @@ graph TD
 | MCP | `addMcpServer()` and OAuth | `mcp.ts`: permission for each tool |
 | Usage and budgets | AI SDK usage | `runs.ts`: one row for each run |
 | Checkpoints | Git in `@cloudflare/computer` | `checkpoints.ts` |
-| Backup | Nothing | `backup.ts` |
 
 Background messages are sent at least zero times and at most once. Telegram accepts no idempotency key, so a send that a restart interrupts becomes `uncertain`, and the owner decides whether to resend it.
 
@@ -45,15 +44,12 @@ Use the SDK's feature when it has one. Write code only for a gap that you can na
 
 ### Upgrade an SDK package
 
-`agents`, `@cloudflare/think`, `@cloudflare/computer`, `ai`, `chat` adapters and the Cloudflare plugins have exact versions. Their storage formats have no way back, so a rollback needs a backup.
+`agents`, `@cloudflare/think`, `@cloudflare/computer`, `ai`, `chat` adapters and the Cloudflare plugins have exact versions. Their storage formats have no way back, and there is no backup. Once the new version has written its format, a revert can't roll the upgrade back.
 
-1. Export a backup and restore it into a recovery object, as [Operations](operations.md#back-up-and-restore) describes.
-2. Change the version in `apps/agent/package.json` and `packages/*/package.json`, then run `pnpm install`.
-3. Run `pnpm run check`, and in `apps/agent` run `pnpm test`.
-4. Run these suites on their own. They cover what an upgrade breaks first: `pnpm test test/telegram-restarts.test.ts`, `pnpm test test/deliveries.test.ts`, `pnpm test test/delegate.test.ts` and `pnpm test test/backup.test.ts`.
-5. Merge. Production gets the commit after CI passes. Then send the agent a message that needs a tool.
-
-A backup from the old release can fail to load into the new one with `This release stores … in another form`. Then restore it with the old release.
+1. Change the version in `apps/agent/package.json` and `packages/*/package.json`, then run `pnpm install`.
+2. Run `pnpm run check`, and in `apps/agent` run `pnpm test`.
+3. Run these suites on their own. They cover what an upgrade breaks first: `pnpm test test/telegram-restarts.test.ts`, `pnpm test test/deliveries.test.ts` and `pnpm test test/delegate.test.ts`.
+4. Merge. Production gets the commit after CI passes. Then send the agent a message that needs a tool.
 
 ## Packages
 

@@ -17,7 +17,7 @@ run "without_optional_secrets" {
   expect_failures = [cloudflare_ai_gateway.agent]
 
   assert {
-    condition     = toset(local.unset_secrets) == toset(["OWNER_EVENT_SECRET", "OWNER_BACKUP_SECRET", "OWNER_CLIENT_SECRET"])
+    condition     = toset(local.unset_secrets) == toset(["OWNER_EVENT_SECRET", "OWNER_CLIENT_SECRET"])
     error_message = "An endpoint without a secret must stay off."
   }
   assert {
@@ -26,16 +26,16 @@ run "without_optional_secrets" {
   }
 }
 
-run "with_a_backup_secret" {
+run "with_a_client_secret" {
   command = plan
   # A mock can't give a list of Secrets Stores.
   expect_failures = [cloudflare_ai_gateway.agent]
 
   variables {
-    owner_backup_secret = "test"
+    owner_client_secret = "test"
   }
   assert {
-    condition     = length([for binding in local.bindings : binding if binding.name == "OWNER_BACKUP_SECRET"]) == 1
-    error_message = "The backup secret must reach the Worker."
+    condition     = length([for binding in local.bindings : binding if binding.name == "OWNER_CLIENT_SECRET"]) == 1
+    error_message = "The client secret must reach the Worker."
   }
 }

@@ -6,7 +6,7 @@ A personal agent on Cloudflare Workers, built with [`@cloudflare/think`](https:/
 
 ## How it works
 
-- Telegram sends each message to `POST /messengers/telegram/webhook` on the Worker. `GET /healthz` returns the release. `/mcp/callback` finishes a sign-in to an MCP server. `/events/webhook`, `/owner/backup` and `/owner/chat` work once they have a secret. Other routes return 404.
+- Telegram sends each message to `POST /messengers/telegram/webhook` on the Worker. `GET /healthz` returns the release. `/mcp/callback` finishes a sign-in to an MCP server. `/events/webhook` and `/owner/chat` work once they have a secret. Other routes return 404.
 - The Worker checks the webhook secret, then passes the message to the `Assistant` Durable Object.
 - Only private messages and button presses from `TELEGRAM_OWNER_ID` reach the agent. All other messages are dropped.
 - The default model is Claude Sonnet 5.6, called through AI Gateway. The gateway holds the Anthropic API key.
