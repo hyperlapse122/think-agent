@@ -79,7 +79,7 @@ export class Assistant extends Chat implements Hub {
 		if (success) {
 			this.signIns.exchanged(state);
 		}
-		await this.signIns.finish(id);
+		await this.signIns.finish(id, true);
 		const result = success ? SIGN_IN_SUCCESS : SIGN_IN_FAILURE;
 		return new Response(result, { status: response.status });
 	}

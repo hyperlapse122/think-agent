@@ -175,3 +175,24 @@ it("does not resend a rich message after a server failure", async () => {
 	);
 	expect(texts).toEqual(["gateway-failed"]);
 });
+
+it("reopens a long fence that starts directly after a paragraph", async () => {
+	const { messageParts } = await import("../src/telegram.ts");
+	const parts = messageParts("Example\n```js\n" + "const x = 1;\n".repeat(600) + "```");
+	expect(parts.shift()).toBe("Example\n");
+	expect(parts.length).toBeGreaterThan(1);
+	for (const part of parts) {
+		expect(part).toMatch(/^```js\n[\s\S]+\n```$/u);
+	}
+});
+
+it("recovers an interrupted sign-in without claiming an unconfirmed failure", async () => {
+	const sent = fakeTelegram();
+	await runInDurableObject(await main(), (_instance, { storage }) => {
+		storage.sql.exec("INSERT INTO sign_in_results(id,server) VALUES ('interrupted','example')");
+	});
+	await abortAllDurableObjects();
+	await stateOf("mcp-result:interrupted");
+	await vi.waitFor(() => expect(sent.join()).toContain("restarted during sign-in to example"));
+	expect(sent.join()).not.toContain("sign-in failed");
+});

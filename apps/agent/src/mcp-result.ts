@@ -9,7 +9,7 @@ export function signInKey(state: string) {
 	return createHash("sha256").update(state).digest("hex");
 }
 
-type Result = { id: string; server: string; success: number };
+type Result = { id: string; server: string; success: number | null };
 
 /** Keep the result until the delivery queue has accepted the same key. */
 export class SignInResults {
@@ -20,7 +20,7 @@ export class SignInResults {
 	) {}
 	setUp() {
 		this.sql.exec(
-			"CREATE TABLE IF NOT EXISTS sign_in_results (id TEXT PRIMARY KEY, server TEXT NOT NULL, success INTEGER NOT NULL DEFAULT 0)",
+			"CREATE TABLE IF NOT EXISTS sign_in_results (id TEXT PRIMARY KEY, server TEXT NOT NULL, success INTEGER)",
 		);
 	}
 	begin(state: string) {
@@ -41,14 +41,20 @@ export class SignInResults {
 			await this.finish(id);
 		}
 	}
-	async finish(id: string) {
+	async finish(id: string, completed = false) {
+		if (completed) {
+			this.sql.exec("UPDATE sign_in_results SET success=0 WHERE id=? AND success IS NULL", id);
+		}
 		const [row] = this.sql.exec<Result>("SELECT * FROM sign_in_results WHERE id=?", id).toArray();
 		if (!row) {
 			return;
 		}
 		const { server, success } = row;
 		let text = `${server} sign-in failed. Send /mcp reconnect ${server} for a new link.`;
-		if (!success && this.servers.isGitHub(server)) {
+		if (success === null) {
+			text = `The agent restarted during sign-in to ${server}. Check /mcp tools ${server} before signing in again.`;
+		}
+		if (success === 0 && this.servers.isGitHub(server)) {
 			text += " Check that the GitHub App is installed and your organization has approved it.";
 		}
 		if (success) {

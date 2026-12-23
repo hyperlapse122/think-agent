@@ -252,7 +252,9 @@ export function messageParts(text: string) {
 	const parts: Array<string> = [];
 	let part = "";
 	const limit = 4000;
-	for (const block of text.match(/^```[^\n]*\n[\s\S]*?^```[^\n]*\n?|(?:[^\n]+\n?)+|\n/gmu) ?? []) {
+	for (const block of text.match(
+		/^```[^\n]*\n[\s\S]*?^```[^\n]*\n?|(?:(?!^```)[^\n]+\n?)+|[^\n]+\n?|\n/gmu,
+	) ?? []) {
 		if (part && part.length + block.length > limit) {
 			parts.push(part);
 			part = "";
