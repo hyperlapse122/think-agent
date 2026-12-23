@@ -3,7 +3,7 @@ import { getAgentByName } from "agents";
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
-import { ask, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
+import { ask, deliver, fakeTelegram, model, resetFakes, spyOnGateway, update } from "./harness.ts";
 
 vi.mock("../src/model.ts", async () => ({
 	createModel: (await import("./harness.ts")).createModel,
@@ -476,7 +476,7 @@ it("runs a scheduled report as a turn with tools and sends its result once", asy
 
 it("keeps /speak on the normal text route with owner media disabled", async () => {
 	const sent = fakeTelegram();
-	const ai = vi.spyOn(env.AI, "run");
+	const ai = spyOnGateway();
 	await deliver(update(111, "/speak hello"));
 	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
 	expect(model.prompts[0]).toContain("/speak hello");

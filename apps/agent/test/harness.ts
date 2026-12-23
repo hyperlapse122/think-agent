@@ -1,4 +1,4 @@
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { routeModel } from "@h82/models";
 import { MockLanguageModelV4, simulateReadableStream } from "ai/test";
 import { afterEach, beforeEach, expect, vi } from "vite-plus/test";
@@ -22,6 +22,19 @@ type Chunk =
 	Awaited<ReturnType<MockLanguageModelV4["doStream"]>>["stream"] extends ReadableStream<infer T>
 		? T
 		: never;
+
+function hasFetch(binding: object): binding is Pick<Fetcher, "fetch"> {
+	return "fetch" in binding;
+}
+
+/** Requests to a provider's own API go through the AI binding's `fetch`, which its type leaves out. */
+export function spyOnGateway() {
+	const binding: object = env.AI;
+	if (!hasFetch(binding)) {
+		throw new Error("The AI binding has no fetch");
+	}
+	return vi.spyOn(binding, "fetch");
+}
 
 export function createModel(_env: Env, meter: Meter) {
 	return routeModel(fakeModel(), { meter: meterCalls(meter) });

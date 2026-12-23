@@ -3,7 +3,7 @@ import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
-import { ask, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
+import { ask, deliver, fakeTelegram, model, resetFakes, spyOnGateway, update } from "./harness.ts";
 
 vi.mock("../src/model.ts", async () => ({
 	createModel: (await import("./harness.ts")).createModel,
@@ -36,6 +36,19 @@ function fakeMedia(content: string | Uint8Array<ArrayBuffer> = "notes") {
 	return { sent, download, sendVoice };
 }
 
+/** ElevenLabs behind the gateway: transcribes every recording as `text`, and speaks MP3. */
+function fakeElevenLabs(text = "voice question") {
+	const requests: Array<{ url: string; headers: Headers; body: string }> = [];
+	const spy = spyOnGateway().mockImplementation(async (input, init) => {
+		const request = new Request(input, init);
+		requests.push({ url: request.url, headers: request.headers, body: await request.text() });
+		return request.url.includes("/speech-to-text")
+			? Response.json({ language_code: "en", language_probability: 1, text })
+			: new Response("mp3", { headers: { "content-type": "audio/mpeg" } });
+	});
+	return { spy, requests };
+}
+
 function voice(id: number, duration = 10, sender = 42, chat = "private") {
 	const {
 		message: { text: _text, ...message },
@@ -46,26 +59,35 @@ function voice(id: number, duration = 10, sender = 42, chat = "private") {
 
 it("transcribes the owner's voice once and shares the existing text session", async () => {
 	const { sent, download } = fakeMedia();
-	const ai = vi.spyOn(env.AI, "run").mockResolvedValue({ text: "voice question" });
+	const { spy, requests } = fakeElevenLabs();
 	await deliver(voice(100));
 	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
 	await deliver(voice(100));
 	await ask(101, "follow-up", sent);
 	expect(model.prompts).toHaveLength(2);
 	expect(model.prompts[1]).toContain("voice question");
-	expect(ai).toHaveBeenCalledTimes(1);
+	expect(spy).toHaveBeenCalledTimes(1);
+	expect(requests[0]?.url).toContain("/think-agent/elevenlabs/v1/speech-to-text");
+	expect(requests[0]?.body).toContain("scribe_v3");
 	expect(download).toHaveBeenCalledTimes(1);
 });
 
 it("blocks unauthenticated, non-owner, group and overlong voice before download", async () => {
 	const { download } = fakeMedia();
-	const ai = vi.spyOn(env.AI, "run");
+	const { spy } = fakeElevenLabs();
 	expect((await deliver(voice(102), "wrong")).status).toBe(401);
 	await deliver(voice(103, 10, 43));
 	await deliver(voice(104, 10, 42, "group"));
 	expect(await (await deliver(voice(105, 601))).text()).toContain("10 minutes");
 	expect(download).not.toHaveBeenCalled();
-	expect(ai).not.toHaveBeenCalled();
+	expect(spy).not.toHaveBeenCalled();
+});
+
+it("says so when a recording has no speech", async () => {
+	fakeMedia();
+	fakeElevenLabs("");
+	expect(await (await deliver(voice(130))).text()).toContain("couldn't hear speech");
+	expect(model.prompts).toHaveLength(0);
 });
 
 it("adds UTF-8 text with its caption and rejects oversized streamed files", async () => {
@@ -129,14 +151,21 @@ it("explains why it refuses a mislabeled or oversized file", async () => {
 
 it("synthesizes explicit speech and preserves the chat on failure", async () => {
 	const { sendVoice, sent } = fakeMedia();
-	const ai = vi.spyOn(env.AI, "run").mockImplementationOnce(async () => {
-		const audio = new Response("mp3");
-		return { ok: audio.ok, headers: audio.headers, body: audio.body };
-	});
-	ai.mockRejectedValueOnce(new Error("unavailable"));
+	const { spy, requests } = fakeElevenLabs();
 	await deliver(update(108, "/speak hello"));
 	await deliver(update(108, "/speak hello"));
 	expect(sendVoice).toHaveBeenCalledTimes(1);
+	expect(requests).toHaveLength(1);
+	expect(requests[0]?.url).toContain(
+		`/think-agent/elevenlabs/v1/text-to-speech/${env.SPEECH_VOICE}`,
+	);
+	expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
+		text: "hello",
+		model_id: "eleven_v4_turbo",
+	});
+	// The gateway adds its stored key only when this header is absent.
+	expect(requests[0]?.headers.has("xi-api-key")).toBe(false);
+	spy.mockResolvedValueOnce(new Response("unavailable", { status: 400 }));
 	expect(await (await deliver(update(109, "/speak hello"))).text()).toContain("couldn't process");
 	await deliver(update(110, "ping"));
 	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
@@ -146,7 +175,7 @@ it("synthesizes explicit speech and preserves the chat on failure", async () => 
 it("transcribes a long recording, also when it is an audio file", async () => {
 	const { sent } = fakeMedia();
 	const words = "word ".repeat(1500);
-	vi.spyOn(env.AI, "run").mockResolvedValue({ text: `${words}the end` });
+	fakeElevenLabs(`${words}the end`);
 	const { message, ...body } = voice(190, 590);
 	const { voice: audio, ...rest } = message;
 	await deliver({ ...body, message: { ...rest, audio } });
@@ -156,18 +185,18 @@ it("transcribes a long recording, also when it is an audio file", async () => {
 
 it("caps owner media attempts before any further provider calls", async () => {
 	const { download } = fakeMedia();
-	const ai = vi.spyOn(env.AI, "run");
+	const { spy } = fakeElevenLabs();
 	for (let id = 200; id < 220; id++) {
 		await deliver(voice(id, 601));
 	}
 	expect(await (await deliver(voice(220))).text()).toContain("media limit");
 	expect(download).not.toHaveBeenCalled();
-	expect(ai).not.toHaveBeenCalled();
+	expect(spy).not.toHaveBeenCalled();
 });
 
 it("retries failed forwarding and suppresses only successful media deliveries", async () => {
 	fakeMedia();
-	const ai = vi.spyOn(env.AI, "run").mockResolvedValue({ text: "retry me" });
+	const { spy } = fakeElevenLabs("retry me");
 	const assistant = await getAgentByName(exports.Assistant, "media-retry");
 	await runInDurableObject(assistant, async (instance) => {
 		const forward = vi
@@ -185,6 +214,6 @@ it("retries failed forwarding and suppresses only successful media deliveries", 
 		expect((await submit()).ok).toBe(true);
 		expect((await submit()).ok).toBe(true);
 		expect(forward).toHaveBeenCalledTimes(3);
-		expect(ai).toHaveBeenCalledTimes(3);
+		expect(spy).toHaveBeenCalledTimes(3);
 	});
 });

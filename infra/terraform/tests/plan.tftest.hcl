@@ -24,6 +24,24 @@ run "without_optional_secrets" {
     condition     = length([for binding in local.bindings : binding if binding.name == "MODEL_PRICES" && binding.json != null]) == 1
     error_message = "MODEL_PRICES must be a JSON binding."
   }
+  assert {
+    condition     = local.provider_slugs == toset(["anthropic", "exa"])
+    error_message = "The gateway must get no entry for a key that is empty."
+  }
+}
+
+run "with_an_elevenlabs_key" {
+  command = plan
+  # A mock can't give a list of Secrets Stores.
+  expect_failures = [cloudflare_ai_gateway.agent]
+
+  variables {
+    elevenlabs_api_key = "test"
+  }
+  assert {
+    condition     = contains(local.provider_slugs, "elevenlabs")
+    error_message = "The ElevenLabs key must reach the gateway."
+  }
 }
 
 run "with_a_backup_secret" {
