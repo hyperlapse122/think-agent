@@ -39,15 +39,19 @@ export function readPage(env: Env, url: string) {
 	return pageSource(env).fetch({ url }, { signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
 }
 
-export function webTools(env: Env, grants: UrlGrants) {
-	const fetchPage = webFetchTool({ source: pageSource(env) });
-	const search = webSearchTool({
+export function primarySearch(env: Env) {
+	return webSearchTool({
 		binding: env.AI,
 		gateway: env.AI_GATEWAY_ID,
 		provider: "exa",
 		// Naming the alias makes a missing key fail, instead of billing AI Gateway credits.
 		byokAlias: "default",
 	});
+}
+
+export function webTools(env: Env, grants: UrlGrants) {
+	const fetchPage = webFetchTool({ source: pageSource(env) });
+	const search = primarySearch(env);
 	const provider = env.WEB_SEARCH_FALLBACK;
 	const second =
 		provider === "ceramic" || provider === "linkup"
