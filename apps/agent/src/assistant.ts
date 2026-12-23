@@ -421,8 +421,12 @@ export class Assistant extends Chat implements Hub {
 		this.runs.countTool(run, name);
 	}
 
-	async callMcp(call: McpCall) {
-		return this.servers.callApproved(call);
+	async mcpTarget(call: McpCall) {
+		return this.servers.approvalTarget(call);
+	}
+
+	async callMcp(call: McpCall, target: string) {
+		return this.servers.callApproved(call, target);
 	}
 
 	async openBrowser(conversation: string, request: BrowserRequest) {

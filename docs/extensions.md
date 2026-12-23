@@ -18,7 +18,9 @@ A server's tools stay off until you turn on each one.
 | `/mcp revert NAME` | Goes back to the earlier URL and its permissions |
 | `/mcp remove NAME` | Forgets the server |
 
-A tool whose description or input changes is off until you allow it again. Scripts follow the same permissions, and delegated agents can't use MCP. A server that takes only a fixed key isn't supported, because the key would stay in the Telegram chat.
+A tool whose description or input changes is off until you allow it again. A pending approval applies only to the original server, tool definition, grant and input. If you replace or disable the server, revoke the tool or change its definition, request a fresh approval. Approvals created before the agent recorded these details also need a fresh request.
+
+Scripts follow the same permissions, and delegated agents can't use MCP. A server that takes only a fixed key isn't supported, because the key would stay in the Telegram chat.
 
 ### Sign in with OAuth
 

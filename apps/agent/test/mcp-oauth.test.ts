@@ -232,7 +232,9 @@ it("uses one rotating GitHub credential for concurrent expired calls", async () 
 	await command("/mcp trust gh whoami");
 	await abortAllDurableObjects();
 	const assistant = await getAgentByName(exports.Assistant, "main");
-	const call = () => assistant.callMcp({ server: "gh", tool: "whoami", input: {} });
+	const request = { server: "gh", tool: "whoami", input: {} };
+	const target = await assistant.mcpTarget(request);
+	const call = () => assistant.callMcp(request, target);
 	expect(await call()).toBe("the owner");
 	issued.accessTokens.clear();
 	expect(await Promise.all([call(), call()])).toEqual(["the owner", "the owner"]);
@@ -354,9 +356,11 @@ it("schedules an unknown lifetime within a day and shares a refresh with a 401",
 		expect(state.due - state.issued).toBeLessThanOrEqual(86_400_000);
 		const before = issued.tokenRequests.length;
 		issued.accessTokens.clear();
+		const request = { server: "idle", tool: "whoami", input: {} };
+		const target = await instance.mcpTarget(request);
 		const [, reply] = await Promise.all([
 			instance.refreshMcp({ server: "idle", due: state.due }),
-			instance.callMcp({ server: "idle", tool: "whoami", input: {} }),
+			instance.callMcp(request, target),
 		]);
 		expect(reply).toBe("the owner");
 		expect(issued.tokenRequests).toHaveLength(before + 1);
