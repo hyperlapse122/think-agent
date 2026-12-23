@@ -12,6 +12,8 @@ import type { Outgoing } from "./deliveries.ts";
 import { mcpAskAction } from "./mcp.ts";
 import type { McpCall } from "./mcp.ts";
 import { createModel } from "./model.ts";
+import { modelOptions } from "./model-settings.ts";
+import type { ModelSelection } from "./model-settings.ts";
 import type { Meter, ModelUsage } from "./runs.ts";
 import { Memory, memoryAdminAction } from "./second-brain.ts";
 import { Soul, soulBlock } from "./soul.ts";
@@ -54,6 +56,7 @@ export interface SharedCall {
 
 /** What a conversation needs from the object that owns everything the conversations share. */
 export interface Hub {
+	resolveModels(): Promise<ModelSelection>;
 	/** Records the turn. Resolves with the reason if its budget is spent. */
 	beginRun(conversation: string, run?: string): Promise<string | undefined>;
 	admitRun(run: string, estimate: number): Promise<void>;
@@ -123,6 +126,7 @@ export abstract class Chat extends Think<Env> {
 	private hasStarted = false;
 	private memory: Memory | undefined;
 	private capabilitySource: string | undefined;
+	private turnModels: { id: string | undefined; selection: ModelSelection } | undefined;
 	protected readonly transcript = new Transcript(this.ctx.storage.sql);
 
 	/** Charges each model call to the turn it runs for. */
@@ -214,15 +218,21 @@ export abstract class Chat extends Think<Env> {
 		return session
 			.onCompaction(
 				createCompactFunction({
-					summarize: async (prompt) =>
-						(
+					summarize: async (prompt) => {
+						const run = this.currentRun();
+						const selection =
+							run && this.turnModels?.id === run
+								? this.turnModels.selection
+								: await (await this.hub()).resolveModels();
+						return (
 							await generateText({
-								model: this.getModel(),
+								model: createModel(this.env, this.meter, selection),
 								prompt,
 								maxOutputTokens: 16_000,
-								maxRetries: this.env.ASSISTANT_FALLBACK_MODEL ? 0 : undefined,
+								...modelOptions(selection),
 							})
-						).text,
+						).text;
+					},
 				}),
 			)
 			.compactAfter(COMPACT_AFTER_TOKENS);
@@ -280,13 +290,24 @@ export abstract class Chat extends Think<Env> {
 			});
 			throw new Error("Second Brain is unavailable");
 		}
+		const selection = await hub.resolveModels();
+		this.turnModels = { id: requestId, selection };
+		if (selection.warnings.length) {
+			this.ctx.waitUntil(
+				hub
+					.tell({
+						key: `model-settings:${this.conversation}:${requestId ?? crypto.randomUUID()}`,
+						kind: "alert",
+						text: selection.warnings.join("\n"),
+					})
+					.catch((error: unknown) => console.error("Model settings alert failed", error)),
+			);
+		}
 		return {
+			model: createModel(this.env, this.meter, selection),
 			maxOutputTokens: 16_000,
 			maxSteps: MAX_STEPS,
-			maxRetries: this.env.ASSISTANT_FALLBACK_MODEL ? 0 : undefined,
-			providerOptions: {
-				anthropic: { effort: this.env.ASSISTANT_EFFORT, cacheControl: { type: "ephemeral" } },
-			},
+			...modelOptions(selection),
 		};
 	}
 

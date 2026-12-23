@@ -1,0 +1,330 @@
+import { z } from "zod";
+
+const efforts = ["low", "medium", "high", "xhigh", "max"] as const;
+const effortSchema = z.enum(efforts);
+type Effort = z.infer<typeof effortSchema>;
+const modelId = z.string().regex(/^[\w./@:-]+$/u);
+const preferencesSchema = z.object({
+	primary: modelId.optional(),
+	fallback: modelId.nullable().optional(),
+	effort: effortSchema.nullable().optional(),
+});
+type Preferences = z.infer<typeof preferencesSchema>;
+export type ModelSelection = {
+	primary: string;
+	fallback?: { id: string; tools: boolean };
+	effort?: Effort;
+	warnings: Array<string>;
+};
+
+type Provider = "primary" | "fallback";
+type CatalogModel = { id: string; label: string; efforts?: Array<Effort>; tools?: boolean };
+type Catalog = { models: Array<CatalogModel>; unavailable: boolean };
+const storageKey = "owner-model-settings";
+const support = z.object({ supported: z.boolean() }).nullish();
+const claudeModel = z.object({
+	id: modelId,
+	display_name: z.string(),
+	lifecycle: z.string().optional(),
+	capabilities: z
+		.object({
+			effort: z
+				.object({
+					supported: z.boolean(),
+					low: support,
+					medium: support,
+					high: support,
+					xhigh: support,
+					max: support,
+				})
+				.nullish(),
+		})
+		.nullish(),
+});
+const claudePage = z.object({
+	data: z.array(claudeModel),
+	has_more: z.boolean(),
+	last_id: z.string().nullish(),
+});
+const workerPage = z.array(
+	z.object({
+		name: modelId,
+		task: z.object({ name: z.string() }),
+		tags: z.array(z.string()).optional(),
+		properties: z.array(z.object({ property_id: z.string(), value: z.unknown() })).optional(),
+	}),
+);
+
+// Agents also uses the AI binding's fetch transport, which Workers types omit.
+function hasFetch(binding: object): binding is Pick<Fetcher, "fetch"> {
+	return "fetch" in binding && typeof binding.fetch === "function";
+}
+
+function fromClaude(model: z.infer<typeof claudeModel>): CatalogModel {
+	const effort = model.capabilities?.effort;
+	return {
+		id: model.id,
+		label: model.display_name,
+		efforts: effort?.supported ? efforts.filter((level) => effort[level]?.supported) : [],
+	};
+}
+
+export function deploymentModels(env: Env): ModelSelection {
+	return {
+		primary: env.ASSISTANT_MODEL,
+		fallback: env.ASSISTANT_FALLBACK_MODEL
+			? { id: env.ASSISTANT_FALLBACK_MODEL, tools: env.ASSISTANT_FALLBACK_TOOLS === "true" }
+			: undefined,
+		effort: effortSchema.parse(env.ASSISTANT_EFFORT),
+		warnings: [],
+	};
+}
+
+export class ModelSettings {
+	private readonly cache = new Map<Provider, { until: number; result: Promise<Catalog> }>();
+
+	constructor(
+		private kv: SyncKvStorage,
+		private env: Env,
+	) {}
+
+	private preferences(): Preferences {
+		return preferencesSchema.catch({}).parse(this.kv.get(storageKey));
+	}
+
+	private async anthropic(path: string, params?: URLSearchParams) {
+		const url = new URL(
+			`https://workers-binding.ai/ai-gateway/gateways/${encodeURIComponent(this.env.AI_GATEWAY_ID)}/anthropic/v1/models${path}`,
+		);
+		if (params) {
+			url.search = params.toString();
+		}
+		const binding = this.env.AI;
+		if (!hasFetch(binding)) {
+			throw new Error("The AI binding cannot fetch the Anthropic catalog");
+		}
+		const response = await binding.fetch(url.toString(), {
+			method: "GET",
+			headers: { "anthropic-version": "2023-06-01" },
+			signal: AbortSignal.timeout(5000),
+		});
+		if (!response.ok) {
+			throw new Error(`Anthropic model catalog returned ${response.status}`);
+		}
+		return response.json();
+	}
+
+	private async claudeCatalog() {
+		const models = new Map<string, CatalogModel>();
+		const params = new URLSearchParams({ limit: "100" });
+		for (let page = 0; page < 20; page++) {
+			const data = claudePage.parse(await this.anthropic("", params));
+			for (const model of data.data) {
+				if (model.lifecycle !== "retired") {
+					models.set(model.id, fromClaude(model));
+				}
+			}
+			if (!data.has_more) {
+				return [...models.values()];
+			}
+			if (!data.last_id || params.get("after_id") === data.last_id) {
+				break;
+			}
+			params.set("after_id", data.last_id);
+		}
+		throw new Error("Anthropic model catalog pagination did not complete");
+	}
+
+	private async workersCatalog() {
+		const models = new Map<string, CatalogModel>();
+		const perPage = 50;
+		for (let page = 1; page <= 20; page++) {
+			const data = workerPage.parse(
+				await this.env.AI.models({ task: "Text Generation", page, per_page: perPage }),
+			);
+			const previous = models.size;
+			for (const model of data) {
+				if (model.task.name === "Text Generation" && /^@(cf|hf)\//u.test(model.name)) {
+					models.set(model.name, {
+						id: model.name,
+						label: model.name,
+						tools: model.properties?.some(
+							({ property_id, value }) =>
+								property_id === "function_calling" && (value === "true" || value === true),
+						),
+					});
+				}
+			}
+			if (data.length < perPage) {
+				return [...models.values()];
+			}
+			if (models.size === previous) {
+				break;
+			}
+		}
+		throw new Error("Workers AI model catalog pagination did not complete");
+	}
+
+	catalog(provider: Provider) {
+		const cached = this.cache.get(provider);
+		if (cached && cached.until > Date.now()) {
+			return cached.result;
+		}
+		const request = provider === "primary" ? this.claudeCatalog() : this.workersCatalog();
+		const entry = {
+			until: Date.now() + 5 * 60_000,
+			result: request.then(
+				(models): Catalog => ({ models, unavailable: false }),
+				(): Catalog => {
+					entry.until = Date.now() + 30_000;
+					return { models: [], unavailable: true };
+				},
+			),
+		};
+		this.cache.set(provider, entry);
+		return entry.result;
+	}
+
+	async resolve(prefs = this.preferences()): Promise<ModelSelection> {
+		const selection = deploymentModels(this.env);
+		const [primary, fallback] = await Promise.all([
+			prefs.primary || prefs.effort !== undefined ? this.catalog("primary") : undefined,
+			prefs.fallback ? this.catalog("fallback") : undefined,
+		]);
+		if (prefs.primary) {
+			const model = primary?.models.find(({ id }) => id === prefs.primary);
+			if (model) {
+				selection.primary = model.id;
+				selection.effort =
+					selection.effort && model.efforts?.includes(selection.effort)
+						? selection.effort
+						: undefined;
+			} else {
+				selection.warnings.push(
+					primary?.unavailable
+						? "Can't reach the Anthropic model list. Using the deployment model."
+						: `Model ${prefs.primary} is no longer available. Using the deployment model.`,
+				);
+			}
+		}
+		if (prefs.effort !== undefined && (!prefs.primary || prefs.primary === selection.primary)) {
+			const model = await this.effortModel(selection.primary, primary);
+			if (model) {
+				selection.effort =
+					prefs.effort && model.efforts?.includes(prefs.effort) ? prefs.effort : undefined;
+			} else {
+				selection.warnings.push("Can't verify the saved effort. Using deployment effort.");
+			}
+		}
+		if (prefs.fallback === null) {
+			selection.fallback = undefined;
+		} else if (prefs.fallback) {
+			const model = fallback?.models.find(({ id }) => id === prefs.fallback);
+			if (model) {
+				selection.fallback = { id: model.id, tools: model.tools ?? false };
+			} else {
+				selection.warnings.push(
+					fallback?.unavailable
+						? "Can't reach the Workers AI model list. Using the deployment fallback."
+						: `Fallback ${prefs.fallback} is no longer available. Using the deployment fallback.`,
+				);
+			}
+		}
+		return selection;
+	}
+
+	private async effortModel(id: string, catalog?: Catalog) {
+		if (!catalog || catalog.unavailable) {
+			return;
+		}
+		const listed = catalog.models.find((model) => model.id === id);
+		if (listed) {
+			return listed;
+		}
+		// The deployment ID can be an alias absent from the paginated model list.
+		try {
+			return fromClaude(claudeModel.parse(await this.anthropic("/" + encodeURIComponent(id))));
+		} catch {
+			return undefined;
+		}
+	}
+
+	async effortOptions(selection: ModelSelection) {
+		return this.effortModel(selection.primary, await this.catalog("primary"));
+	}
+
+	async change(action: string, value: string, primaryId?: string): Promise<string | undefined> {
+		if (action === "reset") {
+			this.kv.delete(storageKey);
+			return;
+		}
+		if ((action === "primary" || action === "fallback") && value === "default") {
+			const { [action]: _, ...prefs } = this.preferences();
+			if (action === "primary") {
+				delete prefs.effort;
+			}
+			this.kv.put(storageKey, prefs);
+			return;
+		}
+		if (action === "fallback" && value === "off") {
+			this.kv.put(storageKey, { ...this.preferences(), fallback: null });
+			return;
+		}
+		if (action === "primary" || action === "fallback") {
+			const { models, unavailable } = await this.catalog(action);
+			if (unavailable || !models.some(({ id }) => id === value)) {
+				return "That model is unavailable. Open /model to choose again.";
+			}
+			const prefs = { ...this.preferences(), [action]: value };
+			if (action === "primary") {
+				delete prefs.effort;
+			}
+			this.kv.put(storageKey, prefs);
+			return;
+		}
+		if (action === "effort") {
+			const before = this.preferences();
+			const selection = await this.resolve(before);
+			const model = await this.effortOptions(selection);
+			const level = effortSchema.safeParse(value);
+			const current = this.preferences();
+			if (
+				before.primary !== current.primary ||
+				selection.primary !== primaryId ||
+				(before.primary !== undefined && before.primary !== selection.primary) ||
+				!model ||
+				(value !== "auto" && (!level.success || !model.efforts?.includes(level.data)))
+			) {
+				return "That effort is unavailable. Open /model to choose again.";
+			}
+			this.kv.put(storageKey, { ...current, effort: level.success ? level.data : null });
+			return;
+		}
+		return "Open /model to change model settings.";
+	}
+
+	priceLabel(id: string) {
+		return Object.hasOwn(this.env.MODEL_PRICES, id) ? id : `${id} (price unavailable)`;
+	}
+
+	describe(selection: ModelSelection) {
+		return [
+			`Model: ${this.priceLabel(selection.primary)}`,
+			`Fallback: ${selection.fallback ? this.priceLabel(selection.fallback.id) : "Off"}`,
+			`Effort: ${selection.effort ?? "Model default"}`,
+			...selection.warnings,
+		].join("\n");
+	}
+}
+
+export function modelOptions(selection: ModelSelection) {
+	return {
+		maxRetries: selection.fallback ? 0 : undefined,
+		providerOptions: {
+			anthropic: {
+				...(selection.effort !== undefined && { effort: selection.effort }),
+				cacheControl: { type: "ephemeral" },
+			},
+		},
+	};
+}

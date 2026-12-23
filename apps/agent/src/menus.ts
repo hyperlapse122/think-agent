@@ -7,6 +7,7 @@ import type { Skills } from "./skills.ts";
 import type { Approvals } from "./approvals.ts";
 import type { BrowserSessions } from "./browser.ts";
 import type { Soul } from "./soul.ts";
+import type { ModelSettings } from "./model-settings.ts";
 
 const actionSchema = z.object({
 	command: z.string(),
@@ -28,6 +29,7 @@ export class Menus {
 		private sql: SqlStorage,
 		private host: {
 			servers: McpServers;
+			models: ModelSettings;
 			conversations: Conversations;
 			skills: Skills;
 			approvals: Approvals;
@@ -139,11 +141,96 @@ export class Menus {
 		}
 		return this.open(action, origin, data);
 	}
+	private async modelMenu(action: Action, pressed: boolean): Promise<Reply> {
+		const [, sub, field, value = "", primary] = action.command.split(/\s+/u);
+		const { models } = this.host;
+		if (sub === "set" && pressed && field) {
+			const error = await models.change(field, value, primary);
+			if (error) {
+				return this.render(error, [], action, "/model");
+			}
+			return this.modelMenu({ command: "/model" }, false);
+		}
+		const selection = await models.resolve();
+		const summary = models.describe(selection);
+		if (sub === "primary" || sub === "fallback") {
+			const catalog = await models.catalog(sub);
+			const controls = [choice("Use deployment default", `/model set ${sub} default`)];
+			if (sub === "fallback") {
+				controls.push(choice("Turn fallback off", "/model set fallback off"));
+			}
+			const note = catalog.unavailable
+				? "Can't reach the model list. Try again shortly."
+				: catalog.models.length
+					? sub === "primary"
+						? "Choose an Anthropic model."
+						: "Choose a Workers AI fallback."
+					: "The provider returned no available models.";
+			return this.render(
+				summary + "\n\n" + note,
+				[
+					...controls,
+					...catalog.models.map(({ id, label }) => {
+						const current = (sub === "primary" ? selection.primary : selection.fallback?.id) === id;
+						return choice(
+							((current ? "✓ " : "") + label).slice(0, 100).toWellFormed(),
+							`/model set ${sub} ${id}`,
+						);
+					}),
+				],
+				action,
+				"/model",
+			);
+		}
+		if (sub === "effort") {
+			const model = await models.effortOptions(selection);
+			const choices = model
+				? [
+						choice("Model default", `/model set effort auto ${selection.primary}`),
+						...(model.efforts ?? []).map((level) =>
+							choice(
+								(selection.effort === level ? "✓ " : "") + level,
+								`/model set effort ${level} ${selection.primary}`,
+							),
+						),
+					]
+				: [];
+			const note = !model
+				? "Can't verify which effort levels this model supports."
+				: !model.efforts?.length
+					? "This model has no configurable effort levels."
+					: "Choose an effort level.";
+			return this.render(summary + "\n\n" + note, choices, action, "/model");
+		}
+		const [anthropic, workers] = await Promise.all([
+			models.catalog("primary"),
+			models.catalog("fallback"),
+		]);
+		return this.render(
+			[
+				summary,
+				"These settings apply to all conversations from the next turn.",
+				...(anthropic.unavailable ? ["Anthropic model list is unavailable."] : []),
+				...(workers.unavailable ? ["Workers AI model list is unavailable."] : []),
+			].join("\n"),
+			[
+				choice("Choose model", "/model primary"),
+				choice("Choose fallback", "/model fallback"),
+				choice("Choose effort", "/model effort"),
+				choice("Restore deployment defaults", "/model set reset"),
+			],
+			{ command: "/model" },
+			"/help",
+		);
+	}
 	private async open(action: Action, origin: string, message?: string): Promise<Reply> {
 		const { command, version, ask, confirm } = action;
 		const [verb, sub, name = "", ref] = command.split(/\s+/u);
 		const { servers, skills, conversations, approvals, browsers, soul, run } = this.host;
 		const root = verb ?? "/help";
+		if (root === "/model") {
+			return this.modelMenu(action, message?.startsWith("menu:") === true);
+		}
 		if (
 			message?.startsWith("menu:") &&
 			sub &&
