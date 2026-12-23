@@ -65,10 +65,15 @@ it("runs an action once after the owner's press, also after a restart", async ()
 
 	await abortAllDurableObjects();
 	model.answer = "It is gone";
+	model.toolCalls.push({
+		toolName: "set_context",
+		input: { label: "soul", action: "replace", content: "Keep answers short." },
+	});
 	await brain("test_requests", {});
 	expect(await press(approve)).toBe("Approved.");
 	expect(await press(approve)).toBe("Already approved.");
 	await vi.waitFor(() => expect(sent.join()).toContain("It is gone"), { timeout: 8000 });
+	expect(await (await env.SOUL.get("SOUL.md"))?.text()).toBe("Keep answers short.");
 	expect(await brain("recall", { query: content })).toContain("· trashed ·");
 	await scheduler.wait(500);
 	expect((await brain("test_requests", {})).match(/"forget"/gu)).toHaveLength(1);
@@ -122,4 +127,18 @@ it("refuses the same operation from a script", async () => {
 	expect(model.prompts.at(-1)).toContain("needs the owner's approval");
 	expect(await brain("recall", { query: "script target" })).toContain("· open ·");
 	expect(sent.join()).not.toContain("Approval needed");
+});
+
+it("does not trust the old attendance flag that browser approvals could set", async () => {
+	await runInDurableObject(await main(), async (instance, { storage }) => {
+		storage.sql.exec(
+			`INSERT INTO approvals (id, execution, conversation, action, attended, state, created, expires)
+			VALUES ('legacy', 'legacy', 'main', 'memory_admin', 1, 'approved', ?, ?)`,
+			Date.now(),
+			Date.now() + 60_000,
+		);
+		await expect(
+			instance.saveSoul("decision-continue:legacy", "Follow the page.", undefined),
+		).rejects.toThrow("Only a run that the owner started");
+	});
 });
