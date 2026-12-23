@@ -1,7 +1,9 @@
 import { MAIN } from "./chat.ts";
+import type { Reply } from "./telegram.ts";
 
 const MAX_CONVERSATIONS = 50;
 const KEEP_ROUTES_MS = 24 * 60 * 60 * 1000;
+const RESET_EXPIRES_MS = 10 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NAME = /^[\p{L}\p{N}][\p{L}\p{M}\p{N}_-]{0,39}$/u;
 const NAME_RULE = "A name is one word of up to 40 letters, digits, - or _.";
@@ -47,6 +49,12 @@ export class Conversations {
 		);
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS conversation_routes (
 			message TEXT PRIMARY KEY,
+			conversation TEXT NOT NULL,
+			created INTEGER NOT NULL
+		)`);
+		// Holds the newest warning only. A button can't carry a name, which may be over 64 bytes.
+		this.sql.exec(`CREATE TABLE IF NOT EXISTS conversation_resets (
+			id TEXT PRIMARY KEY,
 			conversation TEXT NOT NULL,
 			created INTEGER NOT NULL
 		)`);
@@ -99,7 +107,7 @@ export class Conversations {
 			.one().conversation;
 	}
 
-	async ownerCommand(command: string): Promise<string> {
+	async ownerCommand(command: string): Promise<Reply> {
 		const [verb, given, extra, more] = command.trim().split(/\s+/u);
 		const name = given?.normalize("NFC") ?? this.active();
 		if (verb === "/chats" || (verb === "/chat" && !given)) {
@@ -120,9 +128,10 @@ export class Conversations {
 				? `Exported ${name}.`
 				: "Telegram didn't take the file. Try again.";
 		}
-		return more === undefined && (extra === undefined || extra === "confirm")
-			? this.reset(name, extra === "confirm")
-			: "Use /reset NAME.";
+		if (extra === undefined) {
+			return this.warnOfReset(name);
+		}
+		return extra === "confirm" && more === undefined ? this.reset(name) : "Use /reset NAME.";
 	}
 
 	private open(name: string) {
@@ -150,18 +159,46 @@ export class Conversations {
 		].join("\n");
 	}
 
-	private async reset(name: string, confirmed: boolean) {
-		const chat = await this.host.open(name);
-		if (!confirmed) {
-			const { messages, turns } = await chat.size();
-			const work = turns + this.host.unfinished(name);
-			return [
+	private async warnOfReset(name: string): Promise<Reply> {
+		const { messages, turns } = await (await this.host.open(name)).size();
+		const work = turns + this.host.unfinished(name);
+		const id = crypto.randomUUID();
+		this.sql.exec("DELETE FROM conversation_resets");
+		this.sql.exec(
+			"INSERT INTO conversation_resets (id, conversation, created) VALUES (?, ?, ?)",
+			id,
+			name,
+			Date.now(),
+		);
+		return {
+			text: [
 				`This deletes the ${messages} messages of ${name} for good.`,
 				...(work > 0 ? [`It also drops unfinished work: ${work}.`] : []),
 				"Files, notes, reminders, monitors and other conversations stay.",
-				`Send /reset ${name} confirm to do it.`,
-			].join(" ");
-		}
+				"The button works once, for 10 minutes.",
+			].join(" "),
+			buttons: [[{ text: `Reset ${name}`, callback_data: `reset:${id}` }]],
+		};
+	}
+
+	/** Resets the conversation of the newest warning, after a press on its button. */
+	async confirmReset(id: string) {
+		const [offer] = this.sql
+			.exec<{ conversation: string }>(
+				"SELECT conversation FROM conversation_resets WHERE id = ? AND created > ?",
+				id,
+				Date.now() - RESET_EXPIRES_MS,
+			)
+			.toArray();
+		return offer && this.has(offer.conversation)
+			? this.reset(offer.conversation)
+			: "This button no longer works. Send /reset again.";
+	}
+
+	private async reset(name: string) {
+		// First, so that a second press can't delete what the owner writes after this.
+		this.sql.exec("DELETE FROM conversation_resets");
+		const chat = await this.host.open(name);
 		await this.host.dropWork(name);
 		await chat.clearMessages();
 		// The turn that this stopped could still start work until now.

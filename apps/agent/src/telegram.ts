@@ -83,6 +83,9 @@ export function ownerMessage(update: unknown, ownerId: string) {
 
 export type Buttons = Array<Array<{ text: string; callback_data: string }>>;
 
+/** An answer to a command. */
+export type Reply = string | { text: string; buttons: Buttons };
+
 /** Sends one message to the owner. An `uncertain` one may have arrived, so don't repeat it. */
 export async function sendMessage(
 	env: Env,

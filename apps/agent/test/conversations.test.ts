@@ -205,7 +205,7 @@ it("warns before a reset, then empties only that conversation and its work", asy
 	await waitFor(() => expect(model.prompts.length).toBeGreaterThan(running));
 
 	const warning = await command("/reset");
-	expect(warning).toMatch(/deletes the \d+ messages of draft .* unfinished work: 2\..*confirm/u);
+	expect(warning).toMatch(/deletes the \d+ messages of draft .* unfinished work: 2\./u);
 	expect(await command("/reset nowhere")).toContain("no conversation nowhere");
 	expect(await command("/reset draft confirm")).toBe("draft is empty now.");
 	model.hold = undefined;
@@ -236,7 +236,8 @@ it("resets from a button, once, and only from the newest warning", async () => {
 
 	expect(await press(older)).toContain("Send /reset again");
 	await command("/chat main");
-	expect(await press(newest)).toBe(`${name} is empty now.`);
+	const presses = await Promise.all([press(newest), press(newest)]);
+	expect(presses.filter((text) => text === `${name} is empty now.`)).toHaveLength(1);
 	await command(`/chat ${name}`);
 	await talk("This holds Cardamom", sent);
 	expect(model.prompts.at(-1)).not.toContain("Paprika");

@@ -59,9 +59,16 @@ export default {
 		const assistant = await getAgentByName(ctx.exports.Assistant, route.session);
 		try {
 			if (route.command) {
-				const text = await assistant.ownerCommand(route.command, origin);
+				const reply = await assistant.ownerCommand(route.command, origin);
+				const { text, buttons } =
+					typeof reply === "string" ? { text: reply, buttons: undefined } : reply;
 				return Response.json(
-					{ method: "sendMessage", chat_id: env.TELEGRAM_OWNER_ID, text },
+					{
+						method: "sendMessage",
+						chat_id: env.TELEGRAM_OWNER_ID,
+						text,
+						reply_markup: buttons ? { inline_keyboard: buttons } : undefined,
+					},
 					{ headers: { "cache-control": "no-store" } },
 				);
 			}

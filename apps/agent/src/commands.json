@@ -9,7 +9,7 @@
 	{ "command": "chat", "description": "Opens or starts a conversation. Add NAME" },
 	{
 		"command": "reset",
-		"description": "Says what a reset deletes. Add NAME confirm to delete the messages"
+		"description": "Empties the open conversation, after you confirm. Add NAME for another one"
 	},
 	{
 		"command": "export",
