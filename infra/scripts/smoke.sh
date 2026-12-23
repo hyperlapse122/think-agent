@@ -18,10 +18,24 @@ until curl -qfs --max-time 5 "$origin/healthz" |
 done
 echo "Worker release $expected verified. Unauthenticated webhook rejected."
 
-if ! printf 'url = "https://api.telegram.org/bot%s/getWebhookInfo"\n' "$TELEGRAM_BOT_TOKEN" |
-	curl -qfs --max-time 10 --config - |
-	jq -e --arg webhook "$webhook" '.ok == true and .result.url == $webhook' >/dev/null; then
+# Telegram keeps the last error after delivery recovers. Require a recent error and a backlog.
+recent_error_cutoff=$(($(date +%s) - 300))
+if ! telegram=$(
+	printf 'url = "https://api.telegram.org/bot%s/getWebhookInfo"\n' "$TELEGRAM_BOT_TOKEN" |
+		curl -qfs --max-time 10 --config - |
+		jq -er --arg webhook "$webhook" --argjson cutoff "$recent_error_cutoff" '
+			select(.ok == true and .result.url == $webhook) | .result
+			| select((.pending_update_count | type) == "number"
+				and ((.last_error_date // 0) | type) == "number")
+			| if .pending_update_count > 0 and (.last_error_date // 0) >= $cutoff
+				then "delivery-error" else "ok" end
+		' 2>/dev/null
+); then
 	echo "Telegram did not confirm the deployed webhook URL" >&2
+	exit 1
+fi
+if [[ $telegram == delivery-error ]]; then
+	echo "Telegram reports a recent webhook delivery error with pending updates" >&2
 	exit 1
 fi
 echo "Telegram confirmed the deployed webhook URL."

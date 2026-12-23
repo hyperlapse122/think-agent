@@ -17,7 +17,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 
 ## Deployment smoke check
 
-The production workflow verifies the Worker release SHA, the webhook's rejection of unauthenticated requests, and its registered URL in Telegram. It then reads one item through the configured Second Brain binding, requests a short response from the deployment's primary model through AI Gateway, and runs one Exa search. The probe returns only the release and dependency statuses. With `MEMORY_ENABLED=false`, it expects the memory binding to be absent.
+The production workflow verifies the Worker release SHA, the webhook's rejection of unauthenticated requests, and its registered URL in Telegram. It fails if updates are pending and Telegram recorded a delivery error in the past five minutes. It then reads one item through the configured Second Brain binding, requests a short response from the deployment's primary model through AI Gateway, and runs one Exa search. The probe returns only the release and dependency statuses. With `MEMORY_ENABLED=false`, it expects the memory binding to be absent.
 
 To rerun the checks, provide the deployed `OWNER_CLIENT_SECRET` and `TELEGRAM_BOT_TOKEN` in the environment and run `infra/scripts/smoke.sh <https-worker-origin> <release-sha>`. Set `MEMORY_ENABLED=false` for a release with memory disabled. The check sends no chat messages and makes no conversation or memory changes. The model and search requests use the deployment's provider keys.
 
