@@ -1,33 +1,28 @@
-# Agent extensions and skills
+# Extensions
 
-## Register a plugin
+## Connect an MCP server
 
-The `extensions` tool discovers installed actions and their input schemas.
-Call it with `{"request":{"operation":"discover"}}` to list them, then
-`{"request":{"operation":"invoke","action":"research.search","input":{"query":"example"}}}`.
-The research plugin also exposes `research.read`, which inherits the exact URL
-allowlist used by `web_fetch`.
+A server's tools stay off until you turn on each one.
 
-1. Implement or reuse a reviewed host tool with an input schema. Keep its
-   credential and binding access inside the host adapter. Validate resource
-   access there on every call. Honor the abort signal for external operations.
-2. In `Assistant.getTools()`, supply only the individual host tools available
-   to the extension registry. Add a manifest in `src/extensions.ts` with a
-   unique plugin name, description, and action-to-capability map. The host
-   resolves each action against its explicit capability set. Missing tools and
-   tools with approval requirements are filtered out of dispatch and discovery.
-3. Add Worker coverage for a successful call and its denied boundary.
+1. Send `/mcp add NAME URL`, for example `/mcp add docs https://docs.mcp.cloudflare.com/mcp`. The URL must use https and hold no key. If the server needs a sign-in, the reply has an OAuth link.
+2. Send `/mcp tools NAME` to list its tools.
+3. Turn tools on. `/mcp allow NAME TOOL` asks you before each call. `/mcp trust NAME TOOL` lets the agent call the tool at once, so use it only for tools that read. `*` stands for every tool.
 
-A manifest is declarative and ships with the Worker. It receives no Worker
-bindings, credentials, workspace access, or Second Brain access. Installation
-requires a reviewed code change and deployment. The dispatcher validates inputs
-against the host schema and supplies a 20-second cancellation signal. Host
-adapters are responsible for honoring that signal. Existing direct tools
-remain available to the assistant under their existing policy.
+| Command | Result |
+| --- | --- |
+| `/mcp` | Lists the servers and their state |
+| `/mcp revoke NAME TOOL` | Turns a tool off |
+| `/mcp disable NAME`, `/mcp enable NAME` | Turns all its tools off and on |
+| `/mcp reconnect NAME` | Tries a failed server again, or gives a new sign-in link |
+| `/mcp add NAME NEW_URL` | Replaces the server. Its tools start off again |
+| `/mcp revert NAME` | Goes back to the earlier URL and its permissions |
+| `/mcp remove NAME` | Forgets the server |
+
+A tool whose description or input changes is off until you allow it again. Scripts follow the same permissions, and delegated agents can't use MCP. A server that takes only a fixed key isn't supported, because the key would stay in the Telegram chat.
 
 ## Review skill changes in Telegram
 
-The assistant can use `skills` to list active procedures, read one on demand,
+The prompt names the active skills. The assistant can use `skills` to read one on demand,
 or propose a complete replacement with a reason. Ask it to propose an
 improvement after testing a workflow. Store durable user facts, preferences,
 and project knowledge in Second Brain. Skills are short procedural text.

@@ -2,32 +2,33 @@
 
 A personal agent on Cloudflare Workers, built with [`@cloudflare/think`](https://github.com/cloudflare/agents/tree/main/packages/think) and used through Telegram.
 
-[Architecture and recovery](docs/platform.md) · [Plugins and skills](docs/extensions.md) · [Hermes comparison](docs/hermes.md) · [OpenClaw comparison](docs/openclaw.md) · [Turborepo evaluation](docs/adr/0002-turborepo.md)
+[Operations](docs/operations.md) · [Extensions](docs/extensions.md) · [Architecture and development](docs/platform.md) · [Parity with Hermes and OpenClaw](docs/parity.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 ## How it works
 
-- Telegram sends each message to `POST /messengers/telegram/webhook` on the Worker. GET /healthz returns the release identifier. The optional `POST /events/webhook` route queues owner notifications. Other routes return 404.
+- Telegram sends each message to `POST /messengers/telegram/webhook` on the Worker. `GET /healthz` returns the release. `/mcp/callback` finishes a sign-in to an MCP server. `/events/webhook` and `/owner/backup` work once they have a secret. Other routes return 404.
 - The Worker checks the webhook secret, then passes the message to the `Assistant` Durable Object.
-- Only private messages from `TELEGRAM_OWNER_ID` reach the agent. All other messages are dropped.
+- Only private messages and button presses from `TELEGRAM_OWNER_ID` reach the agent. All other messages are dropped.
 - The default model is Claude Sonnet 5.6, called through AI Gateway. The gateway holds the Anthropic API key.
 - The agent searches the web with [Exa](https://exa.ai) through the same gateway. The gateway holds your Exa API key, so Exa bills the searches to your account.
 - The agent opens pages in [Browser Run](https://developers.cloudflare.com/browser-run/), so it can read pages that need JavaScript. PDFs, JSON, and anything the browser can't render are fetched directly.
 - The agent keeps files in its own Durable Object storage. It can read, search, write, edit, and delete them, and they persist between conversations. It can also run JavaScript against them in a [Dynamic Worker](https://developers.cloudflare.com/dynamic-workers/) without network access.
 - The agent's memory is [Second Brain](https://github.com/hyperlapse122/second-brain), another Worker in the same account, reached through a service binding. Your other agents read what it saves, and it reads what they save.
-- The model is offered Second Brain's `recall`, `get`, `remember`, `brief`, and `list_containers` tools. It looks up and calls the rest with `codemode`, a tool that runs JavaScript in a QuickJS sandbox inside the Durable Object. A script can call every other tool the agent has, under the same limits, and has no network access of its own.
+- The model is offered Second Brain's `recall`, `get`, `remember`, `brief`, and `list_containers` tools. It looks up and calls the rest with `codemode`, a tool that runs JavaScript in a QuickJS sandbox inside the Durable Object. A script can use the web, file, memory and MCP tools under the same limits, and has no network access of its own.
 
-## Background work and model limits
+## What it can do
 
-Ask for a background plan with up to six independent drafting or analysis
-tasks. Keep its ID to inspect results, pause, revise, resume or cancel it.
-Tasks run without tools. Use a reminder for scheduled Telegram delivery.
+Ask in plain words. `/status` shows what the agent did and what it cost, and `/stop` stops it. [Operations](docs/operations.md) lists the other commands.
 
-Set `ASSISTANT_MAX_OUTPUT_TOKENS` to a positive integer to cap each model
-call. It does not bound the total cost of a conversation. Set
-`ASSISTANT_FALLBACK_MODEL` to a Workers AI model ID to allow one fallback
-on a transient failure before substantive output. Enable
-`ASSISTANT_FALLBACK_TOOLS=true` only for a fallback that supports tool
-calls. Otherwise requests containing tools stay on the primary provider.
+- **Reminders and reports.** "Remind me tomorrow at 9 to check the invoice" sends that text. "Every weekday at 08:00, summarize the news on X" runs with all tools. Times repeat in `OWNER_TIME_ZONE`, also through summer time. A run that is more than 24 hours late is skipped.
+- **Delegated research.** The agent hands up to four tasks to agents that work in parallel, search the web and read your notes. The combined result arrives as a new message.
+- **Monitors.** "Tell me when this page lists a new release" checks the page every few minutes. The model runs only when the page changed. Findings wait until `OWNER_QUIET_HOURS` end.
+- **Approval.** Deleting notes, or calling an MCP tool that you didn't trust, waits for your **Approve** or **Reject** for up to 24 hours.
+- **Checkpoints.** The agent can save its files before a risky change, compare them and put them back.
+- **Search.** It finds exact words in the whole conversation, also in parts that a summary replaced.
+- **MCP servers and skills.** See [Extensions](docs/extensions.md).
+
+Each message arrives once or, after a failure at the wrong moment, is listed by `/deliveries` for you to resend. The agent never resends on a guess.
 
 ## Set up
 
@@ -71,10 +72,23 @@ These settings are optional. To deploy, set them in `infra/.env` or as GitHub Ac
 | `SECOND_BRAIN_WORKER` | `second-brain` |
 | `SECOND_BRAIN_CONTEXT_WORKSPACE` | Unset |
 | `OWNER_TIME_ZONE` | `UTC` |
+| `OWNER_QUIET_HOURS` | Unset |
+| `RUN_TOKEN_BUDGET` | `1000000` |
+| `DAILY_TOKEN_BUDGET` | `5000000` |
+| `MODEL_PRICES` | Unset |
+| `ASSISTANT_MAX_OUTPUT_TOKENS` | Unset |
+| `ASSISTANT_FALLBACK_MODEL` | Unset |
+| `ASSISTANT_FALLBACK_TOOLS` | `false` |
+| `TELEGRAM_OWNER_MEDIA` | `false` |
 
 - `MEMORY_ENABLED` is `true` or `false`. With `false`, the Worker has no Second Brain binding, and the agent has no memory tools.
 - `SECOND_BRAIN_WORKER` is the name of the Second Brain Worker.
 - `OWNER_TIME_ZONE` is your IANA time zone name, such as `Europe/London`. The agent reads today's date in this zone.
+- `OWNER_QUIET_HOURS` is a range such as `22:00-07:00` in that zone. Findings of monitors wait until it ends.
+- `RUN_TOKEN_BUDGET` and `DAILY_TOKEN_BUDGET` stop a run and all runs of a day. They count fallbacks and delegated agents, and cached input as a tenth. The agent tells you when it stops.
+- `MODEL_PRICES` gives `/status` the cost in US dollars for a million tokens: `{"model-id":{"input":3,"cached":0.3,"output":15}}`.
+- `ASSISTANT_MAX_OUTPUT_TOKENS` limits each model call.
+- `ASSISTANT_FALLBACK_MODEL` is a Workers AI model that takes over once when the main model fails with a retryable error before any output. Set `ASSISTANT_FALLBACK_TOOLS=true` only if it supports tool calls. Otherwise, requests with tools stay on the main model.
 
 Set `SECOND_BRAIN_CONTEXT_WORKSPACE=personal` in `infra/.env` to enable automatic
 Second Brain context for that workspace. Use the workspace slug. For GitHub
@@ -98,7 +112,7 @@ issuing the write again.
 ## Continuous integration
 
 - `ci.yml` runs on every pull request. It checks formatting, lint, types, and the Terraform configuration, runs the tests, and builds the Worker.
-- `deploy.yml` runs the same checks on every push to `main`, then deploys. It needs these repository secrets: `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `ANTHROPIC_API_KEY`, `EXA_API_KEY`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_OWNER_ID`.
+- `deploy.yml` runs the same checks on every push to `main`, then deploys and publishes a release. With [staging](docs/platform.md#staging) on, production waits for a live check. It needs these repository secrets: `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `ANTHROPIC_API_KEY`, `EXA_API_KEY`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_OWNER_ID`.
 
 ## Local development
 
@@ -119,50 +133,20 @@ curl http://localhost:5173/messengers/telegram/webhook \
   -d '{"update_id":1,"message":{"message_id":1,"date":1800000000,"text":"Hello","from":{"id":'$TELEGRAM_OWNER_ID',"is_bot":false,"first_name":"Owner"},"chat":{"id":'$TELEGRAM_OWNER_ID',"type":"private"}}}'
 ```
 
-### Telegram reminders and recurring reports
-
-Ask the bot in your private chat to remind you at a specific time, send a
-message on a recurring schedule, or generate a recurring report. For example,
-“Remind me tomorrow at 9 AM to check the invoice” schedules literal text, and
-“Every Monday at 9 AM, send me a short planning prompt” schedules a recurring
-delivery. Ask “List my reminders” to see schedule IDs and upcoming times, or
-“Cancel reminder <ID>” to remove future runs.
-
-The Assistant interprets dates in `OWNER_TIME_ZONE`. One-time reminders store
-an explicit offset. Recurring schedules use five-field UTC cron, so their
-local time can shift in zones that observe daylight saving time. A generated
-report calls the configured model with the saved prompt and without tools.
-Scheduled Telegram delivery uses the existing bot token and owner ID. Start
-the bot in a private chat before relying on proactive delivery.
-
-Agents persists schedules in the existing Assistant Durable Object. It skips
-runs more than 24 hours overdue and advances recurring jobs to the next
-future occurrence. Explicit temporary Telegram rejections get up to three
-attempts. Each retry respects Telegram’s requested delay up to 120 seconds.
-Longer waits stop the occurrence. Reports regenerate on retry because delivery
-markers store timing and claim status only. The Worker records a claim before sending, so a crash around the
-send or an ambiguous network failure can leave an occurrence undelivered.
-Cancellation stops future attempts and cannot recall a request already sent
-to Telegram.
-
-Recreate existing Hermes or OpenClaw jobs in the bot and confirm their next
-run times before disabling the old jobs.
-
-See [Agent extensions and skills](docs/extensions.md) for tool discovery, plugin registration, and the Telegram skill review workflow.
-
-### Telegram voice and text attachments
+## Voice, photos and documents
 
 Set `TELEGRAM_OWNER_MEDIA=true` in the agent's local `.env`, the deploy environment, or the GitHub Actions repository variables. It defaults to `false`. The Telegram bot token, webhook secret, and owner ID must already be configured. Only the owner's private chat can use the feature.
 
 - Send a voice note up to 60 seconds and 2 MiB. Workers AI transcribes it with [Whisper](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/) and the assistant answers in the existing text conversation.
 - Send a `text/plain` UTF-8 document up to 8 KiB. Its caption and text enter the existing conversation. Links inside the file or a transcript do not grant web-fetch access. Other media types continue through Think's existing Telegram handling.
+- Send a photo, or a PDF, JPEG or PNG document, up to 3.5 MiB. The agent keeps it in `/workspace/inbox` and can open it again later. A file whose content does not match its type is rejected.
 - Send `/speak <text>` to get an MP3 voice message for up to 1,000 characters via [Aura](https://developers.cloudflare.com/workers-ai/models/aura-1/). This command speaks the supplied text and does not add a conversation turn.
 
 The owner gets 20 media attempts per UTC day across these actions. Successful updates are deduplicated within the UTC day. Failed forwarding can retry and consumes another attempt. Voice synthesis responses are capped at 2 MiB. The existing Workers AI binding needs access and quota for both models. Audio goes to Workers AI for transcription, and the transcript or attachment text is stored in the conversation like other chat text.
 
-After enabling on a live bot, send a short Telegram voice note, send `/speak Hello`, and upload a small UTF-8 text file with a caption. Check that the bot replies in the same chat, plays the generated voice message, and can answer a follow-up about the file. The Worker tests use fakes for Telegram and Workers AI.
+After enabling on a live bot, send a short Telegram voice note, send `/speak Hello`, and send a photo with a question. Check that the bot plays the generated voice message, and can answer a follow-up about the photo. The Worker tests use fakes for Telegram and Workers AI.
 
-### Owner event webhook
+## Owner event webhook
 
 Set a dedicated, randomly generated `OWNER_EVENT_SECRET` in `infra/.env` for
 local Terraform deployments or in the GitHub Actions repository secrets for CI
@@ -173,15 +157,14 @@ Send `POST /events/webhook` with the secret in `X-Owner-Event-Secret` and a UTF-
 JSON body such as `{"id":"backup-2026-12-23","text":"Backup completed"}`. Use a
 stable ID across retries. IDs accept 1–80 ASCII letters, digits, underscores,
 or hyphens. The body limit is 4 KiB and the trimmed message limit is 500
-characters. The scheduler sends the text to the configured Telegram owner
-with link previews disabled.
+characters. The text goes to the owner's Telegram chat. With `"mode":"task"` in
+the body, the agent treats the text as a request instead: it works on it with
+all tools and sends the result.
 
 HTTP 202 means queued and 200 means the ID was already accepted within the past
 24 hours. The webhook accepts up to 50 distinct IDs per rolling 24 hours and
-returns 429 at capacity. Retry a 503 with the same ID. Telegram delivery is
-best effort with one attempt per accepted event. An accepted event can be
-dropped if delivery fails, it expires before delivery, or the feature is
-disabled before the scheduler runs.
+returns 429 at capacity. Retry a 503 with the same ID. An accepted event is
+stored before the response, and `/deliveries` lists it if Telegram refuses it.
 
 With `OWNER_EVENT_ORIGIN` and `OWNER_EVENT_SECRET` already set in the command
 environment, use the following commands to submit a JSON file or queue a sample notification.
@@ -190,3 +173,7 @@ environment, use the following commands to submit a JSON file or queue a sample 
 node scripts/owner-event.mjs submit event.json
 node scripts/owner-event.mjs test
 ```
+
+## License
+
+[MIT](LICENSE)
