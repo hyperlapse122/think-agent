@@ -25,6 +25,10 @@ run "without_optional_secrets" {
     error_message = "MODEL_PRICES must be a JSON binding."
   }
   assert {
+    condition     = [for binding in local.bindings : binding.bucket_name if binding.type == "r2_bucket"] == ["think-agent-soul"]
+    error_message = "SOUL must be a binding to the bucket of its own."
+  }
+  assert {
     condition     = local.provider_slugs == toset(["anthropic", "exa"])
     error_message = "The gateway must get no entry for a key that is empty."
   }

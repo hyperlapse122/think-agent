@@ -57,25 +57,41 @@ it("tells the owner that it can't reach Second Brain, instead of answering witho
 	await ask(102, "And now?", sent);
 });
 
-it("tells the model how to use its memory, and offers no other memory", async () => {
+it("tells the model how to use its memory, and offers one way to search and one to save", async () => {
 	const sent = fakeTelegram();
 
 	await ask(103, "Hello", sent);
 
 	expect(model.prompts[0]).toContain("- second_brain: This is the user's second brain");
 	expect(model.prompts[0]).toContain("call recall first.");
-	expect(model.prompts[0]).not.toContain("set_context");
-	expect(model.tools[0]).not.toContain("set_context");
+	expect(model.prompts[0]).toMatch(/MEMORY \(.*\) \[searchable\]/u);
+	expect(model.tools[0]).toContain("search_context");
+	expect(model.tools[0]).toContain("second_brain__remember");
+	expect(model.tools[0]).not.toContain("second_brain__recall");
+});
+
+it("doesn't save to memory through set_context, whose keys lose Korean titles", async () => {
+	const sent = fakeTelegram();
+	model.toolCalls.push({
+		toolName: "set_context",
+		input: { label: "memory", content: "커피를 좋아함", metadata: { title: "커피 선호" } },
+	});
+	await ask(116, "Remember that", sent);
+
+	expect(await otherAgent("recall", { query: "커피를" })).toContain("Nothing found");
 });
 
 it("finds a note that another agent saved", async () => {
 	const sent = fakeTelegram();
 	await otherAgent("remember", { content: "The launch is in May", workspace: "work" });
-	model.toolCalls.push({ toolName: "second_brain__recall", input: { query: "launch" } });
+	model.toolCalls.push({
+		toolName: "search_context",
+		input: { label: "memory", query: "launch" },
+	});
 
 	await ask(104, "When is the launch?", sent);
 
-	expect(toolResults()).toContain("(work, open) The launch is in May");
+	expect(toolResults()).toContain("work/Inbox");
 });
 
 it("saves a task that another agent can find", async () => {
@@ -87,8 +103,8 @@ it("saves a task that another agent can find", async () => {
 
 	await ask(105, "Remind me tomorrow to call the dentist", sent);
 
-	expect(await otherAgent("recall", { query: "dentist" })).toContain(
-		"Call the dentist due 2027-03-02",
+	expect(await otherAgent("recall", { query: "dentist" })).toMatch(
+		/Call the dentist — .* · due 2027-03-02/u,
 	);
 });
 
@@ -107,8 +123,8 @@ it("looks up a tool that the model isn't offered, and calls it from a script", a
 
 	expect(model.tools[0]).not.toContain("second_brain__append");
 	expect(toolResults()).toContain("tools.second_brain__append(args: { id: string; text: string");
-	expect(await otherAgent("recall", { query: "passport" })).toContain(
-		"done) Renew the passport at the city office",
+	expect(await otherAgent("recall", { query: "passport" })).toMatch(
+		/Renew the passport at the city office — .* · done · /u,
 	);
 });
 

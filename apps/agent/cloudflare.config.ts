@@ -31,6 +31,7 @@ export default defineConfig({
 			// Remote in development too, so the model never drives a Chrome on the developer's network.
 			BROWSER: bindings.browser({ dev: { remote: true } }),
 			LOADER: bindings.workerLoader(),
+			SOUL: bindings.r2({ name: `${settings.WORKER_NAME}-soul` }),
 			// Left out when memory is off, and the Worker checks only whether it is there.
 			SECOND_BRAIN:
 				settings.MEMORY_ENABLED &&
@@ -40,7 +41,7 @@ export default defineConfig({
 					dev: { remote: true },
 				}),
 			RELEASE_SHA: bindings.text(process.env.GITHUB_SHA ?? "local"),
-			SECOND_BRAIN_CONTEXT_WORKSPACE: bindings.text(settings.SECOND_BRAIN_CONTEXT_WORKSPACE ?? ""),
+			SECOND_BRAIN_CONTEXT_WORKSPACE: bindings.text(settings.SECOND_BRAIN_CONTEXT_WORKSPACE),
 			AI_GATEWAY_ID: bindings.text(settings.AI_GATEWAY_ID),
 			ASSISTANT_EFFORT: bindings.text(settings.ASSISTANT_EFFORT),
 			ASSISTANT_MODEL: bindings.text(settings.ASSISTANT_MODEL),

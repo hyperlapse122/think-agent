@@ -25,6 +25,10 @@
 		"description": "Links to the open browser pages. Add close to end the session"
 	},
 	{
+		"command": "soul",
+		"description": "Shows SOUL.md, which says who the agent is. Add undo for the one before"
+	},
+	{
 		"command": "skills",
 		"description": "Manages skills with pending, add URL, review ID, approve ID, reject ID or undo REVISION"
 	},

@@ -27,6 +27,7 @@ locals {
     browser       = "browser"
     text          = "plain_text"
     json          = "json"
+    r2            = "r2_bucket"
     secret        = "secret_text"
     worker-loader = "worker_loader"
     worker        = "service"
@@ -43,12 +44,14 @@ locals {
   unsupported_env = [for name, entry in local.config.env : "${name} (${entry.type})" if !contains(keys(local.binding_types), entry.type)]
   missing_secrets = [for name, entry in local.config.env : name if entry.type == "secret" && !contains(keys(local.secrets), name)]
   bindings = [for name, entry in local.config.env : {
-    name       = name
-    type       = lookup(local.binding_types, entry.type, "inherit")
-    text       = entry.type == "secret" ? lookup(local.secrets, name, null) : entry.type == "text" ? try(tostring(entry.value), null) : null
-    json       = entry.type == "json" ? jsonencode(entry.value) : null
-    service    = entry.type == "worker" ? entry.worker : null
-    entrypoint = entry.type == "worker" ? try(entry.exportName, null) : null
+    name = name
+    type = lookup(local.binding_types, entry.type, "inherit")
+    text = entry.type == "secret" ? lookup(local.secrets, name, null) : entry.type == "text" ? try(tostring(entry.value), null) : null
+    json = entry.type == "json" ? jsonencode(entry.value) : null
+    # From the resource, so that the bucket exists before the Worker that uses it.
+    bucket_name = entry.type == "r2" ? cloudflare_r2_bucket.agent[name].name : null
+    service     = entry.type == "worker" ? entry.worker : null
+    entrypoint  = entry.type == "worker" ? try(entry.exportName, null) : null
   } if !contains(local.unset_secrets, name)]
 
   # A partial manifest doesn't list the .js, .mjs and .map files of the bundle, which are modules too.
@@ -98,6 +101,18 @@ resource "cloudflare_worker" "agent" {
       condition     = length(local.unsupported_keys) == 0
       error_message = "main.tf doesn't map these keys of cloudflare.config.ts: ${join(", ", local.unsupported_keys)}"
     }
+  }
+}
+
+resource "cloudflare_r2_bucket" "agent" {
+  for_each = { for name, entry in local.config.env : name => entry.name if entry.type == "r2" }
+
+  account_id = var.account_id
+  name       = each.value
+
+  # SOUL.md has no other copy.
+  lifecycle {
+    prevent_destroy = true
   }
 }
 

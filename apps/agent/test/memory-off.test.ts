@@ -34,6 +34,7 @@ it("answers without memory tools or instructions when memory is off", async () =
 		"read",
 		"schedule_reminder",
 		"search_conversation",
+		"set_context",
 		"skills",
 		"web_fetch",
 		"web_search",
@@ -42,4 +43,6 @@ it("answers without memory tools or instructions when memory is off", async () =
 	expect(model.prompts[0]).toContain("Today is ");
 	expect(model.prompts[0]).not.toContain("second_brain");
 	expect(model.prompts[0]).not.toContain("codemode");
+	expect(model.prompts[0]).not.toContain("MEMORY (");
+	expect(model.prompts[0]).toContain("SOUL (");
 });

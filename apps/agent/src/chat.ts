@@ -1,5 +1,6 @@
 import { Think } from "@cloudflare/think";
 import type { Session, TurnConfig, TurnContext } from "@cloudflare/think";
+import type { ContextConfig } from "agents/context";
 import { createCompactFunction } from "agents/sessions";
 import { generateText } from "ai";
 import type { JSONSchema7 } from "ai";
@@ -11,11 +12,14 @@ import { mcpAskAction } from "./mcp.ts";
 import type { McpCall } from "./mcp.ts";
 import { createModel } from "./model.ts";
 import type { Meter, ModelUsage } from "./runs.ts";
-import { memoryAdminAction, memoryContext } from "./second-brain.ts";
+import { Memory, memoryAdminAction } from "./second-brain.ts";
+import { Soul, soulBlock } from "./soul.ts";
 import { Transcript } from "./transcript.ts";
 
 const COMPACT_AFTER_TOKENS = 60_000;
 const MAX_STEPS = 30;
+// Compaction doesn't count what the blocks added to the messages.
+const MAX_REMINDER_CHARS = 40_000;
 const PROMPT_SHAPE_KEY = "prompt-shape";
 
 /** The conversation that the Assistant holds itself. It always exists. */
@@ -60,6 +64,8 @@ export interface Hub {
 	tell(message: Outgoing): Promise<boolean>;
 	callMcp(call: McpCall): Promise<string>;
 	openBrowser(conversation: string, request: BrowserRequest): Promise<string>;
+	/** Writes SOUL.md over the revision `etag`, if the owner started the run. Resolves with the new etag. */
+	saveSoul(run: string, text: string, etag: string | undefined): Promise<string | undefined>;
 }
 
 /** A block whose changes are appended to the conversation, so the cached prefix stays. */
@@ -72,6 +78,12 @@ function today(timeZone: string) {
 	const date = now.toLocaleDateString("en-CA", { timeZone });
 	const weekday = now.toLocaleDateString("en-US", { timeZone, weekday: "long" });
 	return `Today is ${weekday}, ${date}, in the user's time zone (${timeZone}).`;
+}
+
+function textOf(messages: Array<{ parts: Array<{ type: string; text?: string }> }>) {
+	return messages
+		.flatMap(({ parts }) => parts.flatMap((part) => (part.type === "text" ? [part.text] : [])))
+		.join("\n");
 }
 
 type ChatResponse = Parameters<Think<Env>["onChatResponse"]>[0];
@@ -104,6 +116,9 @@ export abstract class Chat extends Think<Env> {
 	// A repeated call must not run an outside action again after its result was lost.
 	override actionLedgerPendingRetryLeaseMs = false as const;
 
+	/** False while Think reads the blocks at startup, which must not wait for a search. */
+	private hasStarted = false;
+	private memory: Memory | undefined;
 	protected readonly transcript = new Transcript(this.ctx.storage.sql);
 
 	/** Charges each model call to the turn it runs for. */
@@ -127,11 +142,12 @@ export abstract class Chat extends Think<Env> {
 		await super.onStart();
 		// Think keeps the system prompt it recorded with the conversation, so rebuild it once when
 		// its blocks change.
-		const shape = this.env.SECOND_BRAIN ? "second-brain+skills" : "no-memory+skills";
+		const shape = this.env.SECOND_BRAIN ? "soul+memory+skills" : "soul+skills";
 		if (this.ctx.storage.kv.get(PROMPT_SHAPE_KEY) !== shape) {
 			await this.context.refreshSystemPrompt();
 			this.ctx.storage.kv.put(PROMPT_SHAPE_KEY, shape);
 		}
+		this.hasStarted = true;
 		// The Assistant and a named conversation call each other, and neither answers in onStart().
 		this.ctx.waitUntil(
 			this.askAgain().catch((error: unknown) => console.error("Approvals did not resume", error)),
@@ -149,26 +165,41 @@ export abstract class Chat extends Think<Env> {
 
 	override getSystemPrompt() {
 		return [
-			"You are the user's personal assistant. Answer briefly, in the language the user writes in.",
 			"Keep documents, lists, and drafts the user wants to keep in files under /workspace.",
 			"After a task of several steps that will come up again, propose a skill for it, or a change to the one you used.",
 			...(this.env.SECOND_BRAIN
 				? [
-						"When the user corrects you or changes a preference, recall the note it contradicts, remember the new version, and mark the old note deprecated.",
+						"When the user corrects you or changes a preference, search your memory for the note it contradicts, remember the new version, and mark the old note deprecated.",
 					]
 				: []),
 		].join(" ");
 	}
 
-	override configureContext() {
-		// No block calls catalog(): Think reads them all at startup, where a failure would stop the object.
-		const memory = this.env.SECOND_BRAIN
+	override configureContext(): Array<ContextConfig> {
+		// Think reads every block at startup, where a failure would stop the object. So none of them
+		// calls catalog() or throws.
+		const brain = this.env.SECOND_BRAIN;
+		const { kv } = this.ctx.storage;
+		this.memory =
+			brain &&
+			new Memory(
+				brain,
+				this.env.SECOND_BRAIN_CONTEXT_WORKSPACE,
+				kv,
+				() => this.hasStarted && this.messages.findLast(({ role }) => role === "user"),
+				async () => textOf(await this.context.project(await this.session.getHistory())),
+			);
+		const memory = this.memory
 			? [
+					...this.memory.blocks(),
 					remindBlock("codemode", () => this.block("codemode")),
 					remindBlock("second_brain", () => this.block("second_brain")),
 				]
 			: [];
 		return [
+			soulBlock(new Soul(this.env.SOUL), kv, async (text, etag) =>
+				(await this.hub()).saveSoul(this.currentRun(), text, etag),
+			),
 			...memory,
 			remindBlock("skills", () => this.block("skills")),
 			remindBlock("date", () => today(this.env.OWNER_TIME_ZONE)),
@@ -204,14 +235,7 @@ export abstract class Chat extends Think<Env> {
 		};
 	}
 
-	override async beforeTurn({
-		tools,
-		system,
-		messages,
-		continuation,
-		abortSignal,
-		requestId,
-	}: TurnContext): Promise<TurnConfig> {
+	override async beforeTurn({ tools, requestId }: TurnContext): Promise<TurnConfig> {
 		const hub = await this.hub();
 		const refusal = await hub.beginRun(this.conversation, requestId);
 		if (refusal) {
@@ -227,14 +251,7 @@ export abstract class Chat extends Think<Env> {
 			});
 			throw new Error("Second Brain is unavailable");
 		}
-		const workspace = this.env.SECOND_BRAIN_CONTEXT_WORKSPACE;
-		const last = messages.at(-1);
-		const context =
-			this.env.SECOND_BRAIN && workspace && !continuation && last?.role === "user"
-				? await memoryContext(this.env.SECOND_BRAIN, workspace, last.content, abortSignal)
-				: "";
 		return {
-			...(context ? { instructions: `${system}\n\n${context}` } : null),
 			maxOutputTokens: 16_000,
 			maxSteps: MAX_STEPS,
 			maxRetries: this.env.ASSISTANT_FALLBACK_MODEL ? 0 : undefined,
@@ -254,6 +271,7 @@ export abstract class Chat extends Think<Env> {
 	}
 
 	override async onChatResponse({ message, requestId, status, error }: ChatResponse) {
+		const waiting = await this.waiting();
 		await (
 			await this.hub()
 		).endTurn({
@@ -262,8 +280,32 @@ export abstract class Chat extends Think<Env> {
 			status,
 			error,
 			text: finalText(message),
-			waiting: await this.waiting(),
+			waiting,
 		});
+		// A turn that waits for the owner goes on later, and must find its prompt unchanged.
+		if (!waiting.some(({ run }) => run === requestId)) {
+			await this.foldReminders();
+		}
+	}
+
+	/**
+	 * Drops the block changes that the messages carry, once they are long, and starts from a new
+	 * system prompt. That costs the cached prefix once.
+	 */
+	private async foldReminders() {
+		const history = await this.session.getHistory();
+		const sent = await this.context.project(history);
+		if (textOf(sent).length - textOf(history).length > MAX_REMINDER_CHARS) {
+			// The next turn can start during the refresh, and this can run again after a restart.
+			this.memory?.forgetShown();
+			await this.context.refreshSystemPrompt();
+			this.memory?.forgetShown();
+		}
+	}
+
+	override async clearMessages() {
+		await super.clearMessages();
+		this.memory?.forgetShown();
 	}
 
 	/** The actions that wait for the owner. */
