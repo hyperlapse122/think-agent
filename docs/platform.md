@@ -159,14 +159,16 @@ The smoke checks do not exercise live inference, memory or Telegram delivery.
 
 ### Releases
 
-After production deploys, `deploy.yml` creates a tag and a release whose notes list the merged pull requests. The tag points to the commit that `/status` and `/healthz` report.
+[Changesets](https://changesets.dev) decides the version of `@h82/agent`, which is the version of the product. It follows [Semantic Versioning](https://semver.org).
 
-Versions follow [Semantic Versioning](https://semver.org). `infra/scripts/release.sh` picks the next one from the pull requests merged since the last release, and the highest rule wins:
+1. In a pull request that changes the agent, run `pnpm changeset`, choose the bump and describe the change for the owner. Commit the file that it writes to `.changeset`. For a change that needs no release, run `pnpm changeset --empty`. CI fails without either.
+2. After the merge, `version.yml` opens the pull request "Release a new version", or updates it. It raises the version and writes `apps/agent/CHANGELOG.md`.
+3. Merge it to release. `deploy.yml` deploys it, then creates the tag and the release from the changelog.
 
-| Pull request | Version |
+| Bump | Use it for |
 |---|---|
-| Has the label `major` | Major. Use it for a change that needs work from the owner, or that a rollback can't undo |
-| Comes from a `feat/` branch | Minor |
-| Any other | Patch |
+| `major` | A change that needs work from the owner, or that a rollback can't undo |
+| `minor` | A new feature |
+| `patch` | A fix or any other change |
 
-A commit that is deployed again keeps its version.
+Every merge to `main` deploys, also before its release. `/status` and `/healthz` report the commit.

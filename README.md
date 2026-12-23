@@ -119,7 +119,8 @@ issuing the write again.
 ## Continuous integration
 
 - `ci.yml` runs on every pull request. It checks formatting, lint, types, and the Terraform configuration, runs the tests, and builds the Worker.
-- `deploy.yml` runs the same checks on every push to `main`, then deploys and publishes a release. It needs these repository secrets: `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `ANTHROPIC_API_KEY`, `EXA_API_KEY`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_OWNER_ID`.
+- `deploy.yml` runs the same checks on every push to `main`, then deploys. It publishes a release when the version is new. It needs these repository secrets: `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `ANTHROPIC_API_KEY`, `EXA_API_KEY`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_OWNER_ID`.
+- `version.yml` keeps a pull request open that raises the version. [Releases](docs/platform.md#releases) explains how to use it.
 
 ## Local development
 
