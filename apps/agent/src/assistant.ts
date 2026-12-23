@@ -25,6 +25,7 @@ import { Delegate, Delegations } from "./delegate.ts";
 import type { Caller } from "./delegate.ts";
 import { Deliveries } from "./deliveries.ts";
 import type { Outgoing } from "./deliveries.ts";
+import { doctorReport } from "./doctor.ts";
 import { EventLog } from "./events.ts";
 import type { OwnerEvent } from "./events.ts";
 import { createExecTool } from "./exec.ts";
@@ -528,6 +529,11 @@ export class Assistant extends Chat implements Hub {
 					...commands.map(({ command, description }) => `/${command}: ${description}`),
 					"Anything else is a plain message to the agent.",
 				].join("\n");
+			case "/doctor":
+				return this.replyOrFile(
+					await doctorReport(this.env, this.models, this.servers),
+					"doctor.md",
+				);
 			case "/stop": {
 				this.cancelAllChats();
 				// A conversation that doesn't start must not keep the others running.

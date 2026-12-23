@@ -1,7 +1,7 @@
 import "../src/index.ts";
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
-import { ask, fakeTelegram, model, resetFakes } from "./harness.ts";
+import { ask, command, fakeTelegram, model, resetFakes, spyOnGateway } from "./harness.ts";
 
 vi.mock("../src/model.ts", async () => ({
 	createModel: (await import("./harness.ts")).createModel,
@@ -45,4 +45,23 @@ it("answers without memory tools or instructions when memory is off", async () =
 	expect(model.prompts[0]).not.toContain("codemode");
 	expect(model.prompts[0]).not.toContain("MEMORY (");
 	expect(model.prompts[0]).toContain("SOUL (");
+});
+
+it("reports disabled memory, an absent optional secret and a configured Workers AI fallback", async () => {
+	fakeTelegram();
+	spyOnGateway().mockImplementation(() =>
+		Promise.resolve(Response.json({ id: "claude-test", display_name: "Test" })),
+	);
+	const models = vi.spyOn(env.AI, "models").mockResolvedValue([]);
+	const report = await command("/doctor");
+	expect(report).toContain("Second Brain: disabled");
+	expect(report).toContain("OWNER_CLIENT_SECRET: disabled");
+	expect(report).toContain("Anthropic model: reachable");
+	expect(report).toContain("Workers AI fallback: unavailable");
+	expect(models).toHaveBeenCalledExactlyOnceWith({
+		search: env.ASSISTANT_FALLBACK_MODEL,
+		task: "Text Generation",
+	});
+	expect(model.prompts).toHaveLength(0);
+	expect(model.background).toHaveLength(0);
 });

@@ -114,6 +114,26 @@ export class ModelSettings {
 		return response.json();
 	}
 
+	diagnosticProbes() {
+		const prefs = this.preferences();
+		const primary = prefs.primary ?? this.env.ASSISTANT_MODEL;
+		const fallback =
+			prefs.fallback === null ? "" : (prefs.fallback ?? this.env.ASSISTANT_FALLBACK_MODEL);
+
+		return {
+			primary: async () => {
+				const model = claudeModel.parse(await this.anthropic("/" + encodeURIComponent(primary)));
+				return model.lifecycle !== "retired";
+			},
+			fallback: fallback
+				? async () => {
+						const models = await this.env.AI.models({ search: fallback, task: "Text Generation" });
+						return models.some(({ name }) => name === fallback);
+					}
+				: undefined,
+		};
+	}
+
 	private async claudeCatalog() {
 		const models = new Map<string, CatalogModel>();
 		const params = new URLSearchParams({ limit: "100" });

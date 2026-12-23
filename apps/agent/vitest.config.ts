@@ -44,7 +44,8 @@ function worker(
 				TELEGRAM_OWNER_ID: "42",
 				TELEGRAM_WEBHOOK_SECRET: "test-secret",
 				OWNER_EVENT_SECRET: "event-secret",
-				OWNER_CLIENT_SECRET: "client-secret",
+				OWNER_CLIENT_SECRET: config === true ? "client-secret" : "",
+				...(config === true ? null : { ASSISTANT_FALLBACK_MODEL: "@cf/test/fallback" }),
 				MCP_OAUTH_CLIENTS: JSON.stringify({
 					// With a slash that the server's issuer lacks.
 					"https://auth-registered.test/": { client_id: "by-hand", client_secret: "hush" },
@@ -89,6 +90,7 @@ export default defineConfig({
 						"test/client.test.ts",
 						"test/browser.test.ts",
 						"test/status.test.ts",
+						"test/doctor.test.ts",
 						"test/approvals.test.ts",
 						"test/conversations.test.ts",
 						"test/delegate.test.ts",
