@@ -127,17 +127,21 @@ export class Skills {
 		if (!skillName.safeParse(name).success || text.length > MAX_FILE_CHARS || !body.trim()) {
 			return `A skill needs instructions, at most ${MAX_FILE_CHARS} characters, and a name of lowercase letters, digits and hyphens.`;
 		}
+		const draft = {
+			name,
+			description,
+			body: body.trim(),
+			reason: `The owner added ${url.href}. Only this file is imported, not files it refers to.`,
+		};
+		if (blockedDraft(draft)) {
+			return INSTRUCTION_BLOCKED;
+		}
 		// Read after the download, during which another proposal can arrive.
 		const state = this.state();
 		if (this.isFull(state, text.length)) {
 			return "Skill proposal or revision capacity reached.";
 		}
-		const id = this.propose(state, {
-			name,
-			description,
-			body: body.trim(),
-			reason: `The owner added ${url.href}. Only this file is imported, not files it refers to.`,
-		});
+		const id = this.propose(state, draft);
 		return this.ownerCommand(`/skills review ${id}`);
 	}
 

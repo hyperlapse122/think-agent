@@ -1,7 +1,8 @@
 import { Think } from "@cloudflare/think";
 import type { Session, TurnConfig, TurnContext } from "@cloudflare/think";
 import type { ContextConfig } from "agents/context";
-import { createCompactFunction } from "agents/sessions";
+import { createCompactFunction, isCompactionMessage } from "agents/sessions";
+import type { SessionMessage } from "agents/sessions";
 import { generateText, tool } from "ai";
 import { z } from "zod";
 import type { JSONSchema7, ToolSet } from "ai";
@@ -38,6 +39,48 @@ const INSTRUCTION_TOOLS = new Set([
 	"set_context",
 	"memory_admin",
 ]);
+
+function scansTool(name: string) {
+	return INSTRUCTION_TOOLS.has(name) || name.startsWith("second_brain__");
+}
+
+function scanCompaction(messages: Array<SessionMessage>) {
+	const scanned = messages.map((message) => ({
+		...message,
+		parts: message.parts.map((part) => {
+			if (
+				isCompactionMessage(message) &&
+				part.type === "text" &&
+				part.text &&
+				blockedInstruction(part.text)
+			) {
+				return { ...part, text: INSTRUCTION_BLOCKED };
+			}
+			const name =
+				part.type === "dynamic-tool"
+					? part.toolName
+					: part.type.startsWith("tool-")
+						? part.type.slice(5)
+						: undefined;
+			if (!name || !scansTool(name)) {
+				return part;
+			}
+			return {
+				...part,
+				...(blockedInstructionFields(part.input) && { input: {} }),
+				...(blockedInstructionFields(part.output) && { output: INSTRUCTION_BLOCKED }),
+			};
+		}),
+	}));
+	// Sessions marks clipped compaction batches with a non-enumerable symbol.
+	for (const key of Object.getOwnPropertySymbols(messages)) {
+		const descriptor = Object.getOwnPropertyDescriptor(messages, key);
+		if (descriptor) {
+			Object.defineProperty(scanned, key, descriptor);
+		}
+	}
+	return scanned;
+}
 
 /** The conversation that the Assistant holds itself. It always exists. */
 export const MAIN = "main";
@@ -229,26 +272,25 @@ export abstract class Chat extends Think<Env> {
 	}
 
 	override configureSession(session: Session) {
+		const compact = createCompactFunction({
+			summarize: async (prompt) => {
+				const run = this.currentRun();
+				const selection =
+					run && this.turnModels?.id === run
+						? this.turnModels.selection
+						: await (await this.hub()).resolveModels();
+				return (
+					await generateText({
+						model: createModel(this.env, this.meter, selection),
+						prompt,
+						maxOutputTokens: 16_000,
+						...modelOptions(selection),
+					})
+				).text;
+			},
+		});
 		return session
-			.onCompaction(
-				createCompactFunction({
-					summarize: async (prompt) => {
-						const run = this.currentRun();
-						const selection =
-							run && this.turnModels?.id === run
-								? this.turnModels.selection
-								: await (await this.hub()).resolveModels();
-						return (
-							await generateText({
-								model: createModel(this.env, this.meter, selection),
-								prompt,
-								maxOutputTokens: 16_000,
-								...modelOptions(selection),
-							})
-						).text;
-					},
-				}),
-			)
+			.onCompaction((messages) => compact(scanCompaction(messages)))
 			.compactAfter(COMPACT_AFTER_TOKENS);
 	}
 
@@ -353,6 +395,22 @@ export abstract class Chat extends Think<Env> {
 					}),
 				};
 			}
+			if (message.role === "assistant" && Array.isArray(message.content)) {
+				return {
+					...message,
+					content: message.content.map((part) => {
+						if (
+							part.type !== "tool-call" ||
+							!scansTool(part.toolName) ||
+							!blockedInstructionFields(part.input)
+						) {
+							return part;
+						}
+						changed = true;
+						return { ...part, input: {} };
+					}),
+				};
+			}
 			if (message.role !== "tool") {
 				return message;
 			}
@@ -361,8 +419,7 @@ export abstract class Chat extends Think<Env> {
 				content: message.content.map((part) => {
 					if (
 						part.type !== "tool-result" ||
-						(!INSTRUCTION_TOOLS.has(part.toolName) &&
-							!part.toolName.startsWith("second_brain__")) ||
+						!scansTool(part.toolName) ||
 						!blockedInstructionFields(part.output)
 					) {
 						return part;

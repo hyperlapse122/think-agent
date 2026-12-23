@@ -113,8 +113,9 @@ The agent scans SOUL.md, local skills, MCP skills, and Second Brain notes for
 common instruction overrides, approval bypass requests, secret disclosure
 requests, and model role markers. It checks new SOUL.md writes, skill proposals
 and activations, and note edits made through the agent. It also checks text
-loaded for model use, including stored revisions, cached context, and skill
-companion files. A blocked write leaves the previous revision in place.
+loaded for model use, including stored revisions, cached context, skill
+companion files, and instruction-related tool calls and results carried into
+turns or summaries. A blocked write leaves the previous revision in place.
 The scan reports a fixed message without quoting the matched text.
 
 - For SOUL.md, the agent uses its default character when the stored text is
