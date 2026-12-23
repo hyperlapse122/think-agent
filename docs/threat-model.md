@@ -1,0 +1,36 @@
+# Threat model for unattended agent powers
+
+This model covers unattended runs, delegated work, plugins and a future shell sandbox. It describes the current boundary and requirements for new powers. It does not establish that proposed controls are implemented.
+
+## Assets and trust boundaries
+
+The owner controls the agent through authenticated channels. The Worker checks the Telegram secret and sender before forwarding a message to the Assistant. Assistant state, Second Brain data, credentials, workspace files, model budget and external services are assets. External pages, tool results, MCP servers, skill files and memory entries can contain attacker-controlled instructions. A model response is not authorization. Scheduled and event-started work has no owner present to resolve an unexpected request.
+
+Named conversations share Assistant files, budgets, approvals, schedules and deliveries. A conversation boundary therefore does not itself isolate those shared resources. Delegates run separately with a fixed tool set and share the parent run's budget. Current delegates cannot use MCP. MCP tools are disabled until enabled individually. Trusting an MCP tool permits immediate calls, and changes to its schema or description require renewed permission. Skills from MCP are separately enabled and changed files are refused. These controls do not make a server's output trustworthy.
+
+## Existing execution authority
+
+Scheduled reports, task-mode owner events and changed-page monitors start normal unattended agent turns. Monitor prompts mark the changed page text as data, an instruction that does not itself prevent prompt injection. They inherit shared tools, including workspace access and JavaScript execution, MCP tools in auto mode, and the automatic Second Brain operations, including writes and notifications. Other Second Brain operations and MCP tools in ask mode require approval. Ordinary reminders and notify-mode events deliver text instead of starting a turn. Event ingress accepts a configured shared secret, so possession of that secret authorizes task requests. It validates and deduplicates event IDs within a limited window. It is a separate trust boundary from Telegram sender authentication.
+
+The existing workspace `exec` runs JavaScript through the Computer SDK. A container-backed shell is a future power and its isolation must be assessed separately. Browser use requires a grant for the conversation and an attended run. An approved browser opening makes its continuation attended, which also makes it eligible to save SOUL.md through the same attendance check. Chat clients are read-only connections for methods, preventing them from approving their own actions.
+
+Think persists and resumes paused actions. The application accepts a single Telegram decision within a 24-hour deadline. A later approval scan schedules rejection of expired actions. Delegate results are marked as data before a normal-tool continuation combines them, but this instruction does not itself prevent prompt injection.
+
+## Threats and required controls
+
+| Threat | Required boundary and verification |
+| --- | --- |
+| A page, memory entry or skill directs the model to leak data or use a tool | Treat retrieved text as data, scan instruction-bearing files and entries, and test an injected instruction across each ingestion path. Scanning is defense in depth, not an authorization decision. |
+| An unattended run or delegate invokes a destructive external action | Define allowed unattended operations explicitly. Deny other operations or pause with Think `action()` for owner approval. Test denial for each new power and ensure a delegate cannot acquire broader authority than its parent. |
+| A plugin changes behavior after authorization | Bind approval to server identity, tool schema and relevant content. Revoke or reapprove on change. Test replacement, revocation and failed authorization. |
+| A shell escapes isolation or accesses credentials | Before enabling a container backend, define filesystem, network, process, credential and resource boundaries. Deny ambient secrets and uncontrolled host access. Test isolation, egress and cleanup on failure and restart. |
+| A secret appears in a tool result, log, memory or skill | Redact at each output and persistence boundary. Test representative secrets and failure paths without logging the test values. Redaction cannot guarantee detection of every encoding. |
+| A retried action performs an external side effect twice | Persist operation identity and outcome and make retries idempotent where the destination supports it. Where outcome is uncertain, stop automatic retries and expose reconciliation to the owner. |
+| A broad approval survives longer than intended | Scope grants to the operation and principal, make duration visible, support listing and revocation, and enforce an unconditional deny list before grants. Test expiry, concurrent use and revocation. |
+| Work consumes excessive budget or stalls indefinitely | Bound time, concurrency and spend, including delegated work. Record outcomes without storing sensitive contents. Test limits and recovery after interruption. |
+
+## Current limits and rollout
+
+These approvals are not a general persistent grant and deny policy. Background Telegram delivery can become uncertain after interruption and requires owner reconciliation. The shell sandbox and general plugin model are future powers, so their protections must be implemented and tested before they are enabled. No threat model alone grants permission to ship those powers.
+
+For each new power, document its external effects and data flows, add denied-case and recovery tests, verify approval and delivery guarantees, and check the deployed behavior. Revisit this model when a trust boundary or execution environment changes.
