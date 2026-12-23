@@ -3,69 +3,229 @@ import { CodemodeBackend } from "@cloudflare/computer/backends/codemode";
 import { createGitClient } from "@cloudflare/computer/git";
 import { createGitModule } from "@cloudflare/computer/modules/git";
 import { createAITools } from "@cloudflare/computer/tools/ai-sdk";
-import { Think } from "@cloudflare/think";
-import type { Session, TurnConfig, TurnContext } from "@cloudflare/think";
+import type { ThinkScheduledTasks, TurnContext } from "@cloudflare/think";
 import telegramMessenger from "@cloudflare/think/messengers/telegram";
-import { createCompactFunction } from "agents/sessions";
-import { webFetchTool } from "agents/webfetch/ai-sdk";
-import { webSearchTool } from "agents/websearch/ai-sdk";
-import { PlanRuntime } from "@h82/plans";
-import type { Plan } from "@h82/plans";
-import type { Schedule } from "agents";
-import { planTools } from "./plans.ts";
-import { generateText } from "ai";
+import type { TaskStep } from "agents/tasks";
+import { asSchema } from "ai";
 import type { ToolSet } from "ai";
+import { Approvals } from "./approvals.ts";
+import { exportBackup, RECOVERY_PREFIX, restoreBackup } from "./backup.ts";
+import { BrowserSessions } from "./browser.ts";
+import type { BrowserRequest } from "./browser.ts";
+import { Chat, MAIN } from "./chat.ts";
+import type { Blocks, EndedTurn, Hub, SharedCall, SharedTools } from "./chat.ts";
+import { Checkpoints } from "./checkpoints.ts";
 import { createCodemodeTool, directTools, namespaceSection } from "./codemode.ts";
 import type { Namespace } from "./codemode.ts";
+import { Conversation } from "./conversation.ts";
+import { Conversations } from "./conversations.ts";
+import { Delegate, Delegations } from "./delegate.ts";
+import type { Caller } from "./delegate.ts";
+import { Deliveries } from "./deliveries.ts";
+import type { Outgoing } from "./deliveries.ts";
+import { EventLog } from "./events.ts";
+import type { OwnerEvent } from "./events.ts";
 import { createExecTool } from "./exec.ts";
-import { EVENT_LIMIT, EVENT_WINDOW_MS } from "./events.ts";
-import type { EventReceipt, OwnerEvent } from "./events.ts";
-import { extensionTool } from "./extensions.ts";
-import { Operations } from "./operations.ts";
-import { createModel } from "./model.ts";
-import { reminderTools } from "./reminders.ts";
-import type { Reminder, ReminderSchedule } from "./reminders.ts";
-import { sendReminder } from "./telegram.ts";
+import { migrate } from "./migrate.ts";
+import { McpServers } from "./mcp.ts";
+import type { McpCall } from "./mcp.ts";
+import { Monitors, quietUntil } from "./monitors.ts";
 import { MEDIA_DAILY_LIMIT, mediaNotice, prepareMedia } from "./owner-media.ts";
 import type { MediaUpdate } from "./owner-media.ts";
+import { RecurringReminders, reminderTools } from "./reminders.ts";
+import type { Reminder, ReminderSchedule } from "./reminders.ts";
+import { Runs } from "./runs.ts";
+import type { ModelUsage, RunOrigin } from "./runs.ts";
+import { readSecondBrain, secondBrainNamespace } from "./second-brain.ts";
 import { Skills } from "./skills.ts";
-import { memoryContext, readSecondBrain, secondBrainNamespace } from "./second-brain.ts";
-import { createBrowserWebFetch } from "./web-fetch.ts";
+import { sendDocument } from "./telegram.ts";
+import { linksIn, readPage, UrlGrants, webTools } from "./web.ts";
 
-const COMPACT_AFTER_TOKENS = 60_000;
-const EVENT_RECEIPTS_KEY = "owner-event-receipts";
-const PROMPT_SHAPE_KEY = "prompt-shape";
+const MISSED_AFTER_MS = 24 * 60 * 60 * 1000;
+const DELEGATE_BUDGET_MS = 15 * 60 * 1000;
+const KEEP_DELEGATES_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_REPLY_CHARS = 4000;
+const NO_UPDATE = "NO_UPDATE";
 
-/** A block whose changes are appended to the conversation, so the cached prefix stays. */
-function remindBlock(label: string, content: () => string) {
-	return { label, whenChanged: "remind" as const, provider: { get: async () => content() } };
+// A background turn's ID names what started it, and Think keeps the ID across restarts.
+const ORIGINS = ["schedule", "event", "monitor", "delegate", "client"] as const;
+// Think names the turn after a decision by the action's execution.
+const DECISION_PREFIX = "decision-continue:";
+function originOf(requestId: string): RunOrigin {
+	return ORIGINS.find((origin) => requestId.startsWith(`${origin}:`)) ?? "chat";
 }
 
-function today(timeZone: string) {
-	const now = new Date();
-	const date = now.toLocaleDateString("en-CA", { timeZone });
-	const weekday = now.toLocaleDateString("en-US", { timeZone, weekday: "long" });
-	return `Today is ${weekday}, ${date}, in the user's time zone (${timeZone}).`;
-}
+/** Holds the main conversation, and everything that all conversations share. */
+export class Assistant extends Chat implements Hub {
+	readonly conversation = MAIN;
 
-export class Assistant extends Think<Env> {
-	private operations = new Operations(this.ctx.storage);
-
-	recordWebhook(accepted: boolean) {
-		this.operations.record({ kind: "webhook", outcome: accepted ? "accepted" : "failed" });
+	/** Lets a client chat, but not call methods. Think would also let it approve its own actions. */
+	override shouldConnectionBeReadonly() {
+		return true;
 	}
 
-	ownerStatus() {
-		const text = this.operations.status();
-		this.operations.record({ kind: "status" });
-		return text;
+	private readonly grants = new UrlGrants(this.ctx.storage.sql);
+	private readonly events = new EventLog(this.ctx.storage.sql);
+	private readonly recurring = new RecurringReminders(
+		this.ctx.storage.kv,
+		this.env.OWNER_TIME_ZONE,
+	);
+	private readonly runs = new Runs(
+		this.ctx.storage.sql,
+		{ run: Number(this.env.RUN_TOKEN_BUDGET), day: Number(this.env.DAILY_TOKEN_BUDGET) },
+		this.env.MODEL_PRICES,
+		this.env.OWNER_TIME_ZONE,
+	);
+	private readonly deliveries = new Deliveries(this.ctx.storage, this.env, (id, run) =>
+		this.tasks.run(
+			"deliver@v1",
+			{ id },
+			{ idempotencyKey: `delivery:${id}:${run}`, retain: false },
+		),
+	);
+	private readonly browsers = new BrowserSessions(this.ctx.storage.kv, this.env);
+	private readonly servers = new McpServers(this.ctx.storage.kv, this);
+	private readonly approvals = new Approvals(this.ctx.storage.sql, (conversation, message) =>
+		this.say(conversation, message),
+	);
+	private readonly delegations = new Delegations(this.ctx.storage.sql, {
+		grants: this.grants,
+		start: async (run, parent, input) => {
+			await this.clearAgentToolRuns({ olderThan: Date.now() - KEEP_DELEGATES_MS });
+			this.runs.start(run, "delegate", parent);
+			const { status, error } = await this.runAgentTool(Delegate, {
+				input,
+				runId: run,
+				detached: { onFinish: "delegateFinished", maxBudgetMs: DELEGATE_BUDGET_MS },
+			});
+			return status === "error" ? { error: error ?? "The agent did not start." } : {};
+		},
+		cancel: (run) => this.cancelAgentTool(run),
+		combine: (conversation, work, prompt) =>
+			this.startTurnIn(conversation, `delegate:${work}`, prompt),
+	});
+	private readonly monitors = new Monitors(this.ctx.storage.sql, {
+		grants: this.grants,
+		read: async (url) => {
+			const page = await readPage(this.env, url);
+			if (page.status >= 400) {
+				throw new Error(`The page answered ${page.status}`);
+			}
+			return page.content;
+		},
+		run: (conversation, id, prompt) => this.startTurnIn(conversation, id, prompt),
+		alert: async (key, text) => {
+			await this.tell({ key, kind: "alert", text });
+		},
+		reschedule: () => this.internal_reconcileScheduledTasks(),
+	});
+	private readonly conversations = new Conversations(this.ctx.storage.sql, {
+		open: (name) => this.open(name),
+		unfinished: (name) =>
+			this.delegations.runningIn(name) +
+			this.approvals.pending().filter(({ conversation }) => conversation === name).length,
+		dropWork: async (name) => {
+			await this.delegations.drop(name);
+			this.approvals.drop(name);
+			await this.browsers.drop(name);
+		},
+		erase: (name) => this.dynamicAgents.delete(Conversation, name),
+		sendFile: (name, text) => sendDocument(this.env, `${name}.md`, text),
+	});
+
+	readonly taskDefinitions = {
+		"deliver@v1": (input: { id: number }, step: TaskStep) => this.deliveries.deliver(input, step),
+	};
+
+	// Each message starts its own turn, and Think's durable queue keeps their order. The Chat SDK's
+	// own queue loses a waiting message when the object restarts.
+	override messengerConcurrency = "concurrent" as const;
+
+	constructor(ctx: DurableObjectState, env: Env) {
+		super(ctx, env);
+		this.lifecycle.use(this.browsers.browser);
 	}
 
-	// MCP tools will sit behind one gated tool, so that adding a server never
-	// changes the tool list and the prompt cache survives.
-	override includeMcpTools = false;
-	// Shortening old tool results rewrites the cached prefix. Compaction bounds the history instead.
-	override truncationStep = Number.POSITIVE_INFINITY;
+	/** A restored copy must not act on its own, so its schedules wait for `/deliveries enable`. */
+	override async alarm() {
+		if (!this.deliveries.disabled) {
+			await super.alarm();
+		}
+	}
+
+	async backupExport() {
+		if (this.name.startsWith(RECOVERY_PREFIX) && !this.deliveries.disabled) {
+			return null;
+		}
+		const config = {
+			release: this.env.RELEASE_SHA,
+			model: this.env.ASSISTANT_MODEL,
+			fallbackModel: this.env.ASSISTANT_FALLBACK_MODEL,
+			timeZone: this.env.OWNER_TIME_ZONE,
+			memoryWorkspace: this.env.SECOND_BRAIN_CONTEXT_WORKSPACE,
+		};
+		const conversations = await Promise.all(
+			this.facetNames().map(async (name) => ({
+				name,
+				archive: await (await this.dynamicAgents.get(Conversation, name)).archive(),
+			})),
+		);
+		return exportBackup(this.ctx.storage, config, conversations);
+	}
+
+	/** Loads a backup into this object if it is empty. Resolves with the reason if it can't. */
+	async backupRestore(body: ReadableStream<Uint8Array>) {
+		if (this.messages.length > 0 || this.runs.any() || this.deliveries.disabled) {
+			await body.cancel();
+			return "This agent already has a conversation. Restore into an empty one.";
+		}
+		const problem = await restoreBackup(this.ctx.storage, body, async (name, archive) => {
+			const chat = await this.dynamicAgents.get(Conversation, name);
+			return chat.restoreArchive(archive);
+		});
+		if (problem !== null) {
+			return problem;
+		}
+		// Think still holds the empty conversation in memory. The next request starts it again.
+		this.ctx.waitUntil(scheduler.wait(100).then(() => this.ctx.abort("Restored from a backup")));
+		return null;
+	}
+
+	/** Sends the owner a message that doesn't answer one of theirs. */
+	tell(message: Outgoing) {
+		return this.deliveries.enqueue(message);
+	}
+
+	/** Sends what comes from a conversation, and names it if the owner is in another one. */
+	private say(conversation: string, message: Outgoing) {
+		return this.tell(
+			conversation === this.conversations.active()
+				? message
+				: { ...message, text: `[${conversation}] ${message.text}` },
+		);
+	}
+
+	protected hub() {
+		return this;
+	}
+
+	private async open(name: string) {
+		return name === MAIN ? this : this.dynamicAgents.get(Conversation, name);
+	}
+
+	/** The named conversations that have an object. A new one gets it when something first uses it. */
+	private facetNames() {
+		return this.conversations
+			.names()
+			.filter((name) => name !== MAIN && this.dynamicAgents.has(Conversation, name));
+	}
+
+	/** Starts a background turn. If its conversation is gone, the main one does the work. */
+	private async startTurnIn(conversation: string, id: string, text: string) {
+		const chat = await this.open(this.conversations.has(conversation) ? conversation : MAIN);
+		await chat.startTurn(id, text);
+	}
+
 	override workspace = new Workspace({
 		storage: this.ctx.storage,
 		git: createGitClient(),
@@ -82,105 +242,338 @@ export class Assistant extends Think<Env> {
 	// For the context blocks. getTools() sets it on each turn, before Think reads them.
 	private namespaces: Array<Namespace> = [];
 
-	private readonly plans = new PlanRuntime(
-		{
-			get: (id) => this.ctx.storage.kv.get<Plan>(`background-plan:${id}`),
-			save: (plan) => {
-				const kv = this.ctx.storage.kv;
-				this.ctx.storage.transactionSync(() => {
-					kv.put(`background-plan:${plan.id}`, plan);
-					if (plan.status === "active" || plan.status === "paused") {
-						kv.put("active-background-plan", plan.id);
-					} else if (kv.get<string>("active-background-plan") === plan.id) {
-						kv.delete("active-background-plan");
-					}
-				});
-			},
-			active: () => {
-				const kv = this.ctx.storage.kv;
-				const id = kv.get<string>("active-background-plan");
-				return id === undefined ? undefined : kv.get<Plan>(`background-plan:${id}`);
-			},
-			flush: () => this.ctx.storage.sync(),
-		},
-		async (goal, prompt) =>
-			(
-				await generateText({
-					model: this.getModel(),
-					system:
-						"Perform one read-only analysis or drafting task. Return the result as text. You have no access to files, messages or external services.",
-					prompt: JSON.stringify({ goal, task: prompt }),
-					maxOutputTokens: 1000,
-					maxRetries: 0,
-					abortSignal: AbortSignal.timeout(20_000),
-				})
-			).text,
-	);
+	protected block(label: keyof Blocks) {
+		return {
+			codemode: () => namespaceSection(this.namespaces),
+			second_brain: () => this.namespaces.map(({ instructions }) => instructions).join("\n\n"),
+			skills: () => this.skills.catalog(),
+		}[label]();
+	}
 
-	async advancePlan(id: string, schedule: Schedule<string>) {
-		await this.plans.tick(id);
-		const plan = this.plans.status(id);
-		if (plan?.status !== "active" && plan?.status !== "paused") {
-			await this.cancelSchedule(schedule.id);
+	/** The run that pays. Work outside a turn, such as a compaction, shares one for each hour. */
+	private payer(run: string) {
+		if (run && this.runs.get(run)) {
+			return run;
 		}
+		const id = `other:${new Date().toISOString().slice(0, 13)}`;
+		if (!this.runs.get(id)) {
+			this.runs.start(id, "other");
+			this.runs.finish(id, "completed");
+		}
+		return id;
 	}
 
-	override getModel() {
-		return createModel(this.env, (input, output) => this.operations.recordUsage(input, output));
+	async admitRun(run: string, estimate: number) {
+		await this.runs.meter(this.payer(run)).admit(estimate);
 	}
 
-	override getSystemPrompt() {
-		return [
-			"You are the user's personal assistant. Answer briefly, in the language the user writes in.",
-			"Keep documents, lists, and drafts the user wants to keep in files under /workspace.",
-		].join(" ");
+	async settleRun(run: string, estimate: number, usage?: ModelUsage) {
+		await this.runs.meter(this.payer(run)).settle(estimate, usage);
 	}
 
-	override configureContext() {
-		// No block calls catalog(): Think reads them all at startup, where a failure would stop the object.
-		const memory = this.env.SECOND_BRAIN
-			? [
-					remindBlock("codemode", () => namespaceSection(this.namespaces)),
-					remindBlock("second_brain", () =>
-						this.namespaces.map((namespace) => namespace.instructions).join("\n\n"),
-					),
-				]
-			: [];
-		return [...memory, remindBlock("date", () => today(this.env.OWNER_TIME_ZONE))];
+	async beginRun(conversation: string, run?: string) {
+		this.conversations.touch(conversation);
+		if (run) {
+			this.runs.start(run, originOf(run));
+		}
+		const id = this.payer(run ?? "");
+		const refusal = this.runs.refusal(id);
+		if (refusal) {
+			this.runs.stop(id, refusal);
+		}
+		return refusal;
 	}
 
-	override configureSession(session: Session) {
-		return session
-			.onCompaction(
-				createCompactFunction({
-					summarize: async (prompt) =>
-						(
-							await generateText({
-								model: this.getModel(),
-								prompt,
-								maxOutputTokens: 16_000,
-								maxRetries: this.env.ASSISTANT_FALLBACK_MODEL ? 0 : undefined,
-							})
-						).text,
-				}),
-			)
-			.compactAfter(COMPACT_AFTER_TOKENS);
+	async countTool(run: string, name: string) {
+		this.runs.countTool(run, name);
+	}
+
+	async callMcp(call: McpCall) {
+		return this.servers.callApproved(call);
+	}
+
+	async openBrowser(conversation: string, request: BrowserRequest) {
+		return this.browsers.open(conversation, request);
 	}
 
 	override async onStart() {
+		// Think starts turns and schedules in its own onStart, and those use these tables.
+		for (const part of [
+			this.grants,
+			this.events,
+			this.runs,
+			this.deliveries,
+			this.approvals,
+			this.delegations,
+			this.monitors,
+			this.conversations,
+		]) {
+			part.setUp();
+		}
 		await super.onStart();
-		void this.sql`CREATE TABLE IF NOT EXISTS allowed_urls (url TEXT PRIMARY KEY)`;
-		// Think keeps the system prompt it recorded with the conversation, so rebuild it once when
-		// its blocks change.
-		const shape = this.env.SECOND_BRAIN ? "second-brain" : "no-memory";
-		if (this.ctx.storage.kv.get(PROMPT_SHAPE_KEY) !== shape) {
-			await this.context.refreshSystemPrompt();
-			this.ctx.storage.kv.put(PROMPT_SHAPE_KEY, shape);
+		try {
+			await migrate(this, this.ctx.storage, this.events);
+		} catch (error) {
+			// The next start tries again. The agent must answer meanwhile.
+			console.error("Migration failed", error);
+		}
+		this.mcp.configureOAuthCallback({
+			customHandler: ({ authSuccess }) =>
+				new Response(
+					authSuccess
+						? "Signed in. Send /mcp in Telegram to see the server."
+						: "The sign-in failed. Send /mcp reconnect NAME in Telegram for a new link.",
+				),
+		});
+		await this.deliveries.resume();
+		// A child calls back into this object, which answers nobody until onStart() ends.
+		this.ctx.waitUntil(
+			this.delegations
+				.resume((run) => this.hasAgentToolRun(Delegate, run))
+				.catch((error: unknown) => console.error("Delegated tasks did not resume", error)),
+		);
+	}
+
+	/** Runs a command from the owner's chat without a model call, and resolves with the reply. */
+	async ownerCommand(text: string, origin: string): Promise<string> {
+		const [name, action, id] = text.trim().split(/\s+/u);
+		switch (name) {
+			case "/stop": {
+				this.cancelAllChats();
+				// A conversation that doesn't start must not keep the others running.
+				await Promise.allSettled(
+					this.facetNames().map(async (name) =>
+						(await this.dynamicAgents.get(Conversation, name)).cancelAllChats(),
+					),
+				);
+				await this.browsers.close().catch((error: unknown) => {
+					console.error("The browser did not close", error);
+				});
+				const delegated = await this.delegations.cancel();
+				return delegated ? `Stopped, with ${delegated} delegated tasks.` : "Stopped.";
+			}
+			case "/deliveries": {
+				const paused = this.deliveries.disabled;
+				const reply = await this.deliveries.ownerCommand(text);
+				if (paused && !this.deliveries.disabled) {
+					// Runs what is due, and sets the next alarm.
+					await super.alarm();
+				}
+				return reply;
+			}
+			case "/chats":
+			case "/chat":
+			case "/reset":
+			case "/export":
+				return this.conversations.ownerCommand(text);
+			case "/browser":
+				return this.browsers.ownerCommand(text);
+			case "/skills": {
+				const reply =
+					action === "add" ? await this.skills.add(id ?? "") : this.skills.ownerCommand(text);
+				if (reply.length <= MAX_REPLY_CHARS) {
+					return reply;
+				}
+				return (await sendDocument(this.env, "skill.md", reply))
+					? "It is too long for a message, so I sent it as a file."
+					: "Telegram didn't take the file. Try again.";
+			}
+			case "/mcp":
+				return this.servers.ownerCommand(text, origin);
+			case "/approvals":
+				if (id && (action === "approve" || action === "reject")) {
+					return this.decideApproval(id, action === "approve");
+				}
+				return (
+					this.approvals
+						.pending()
+						.map((row) => `${row.id} ${row.action}`)
+						.join("\n") || "Nothing is waiting for approval."
+				);
+			default:
+				return this.ownerStatus();
 		}
 	}
 
-	manageSkills(command: string) {
-		return this.skills.ownerCommand(command);
+	/** Handles a press on a button that this agent sent. */
+	async ownerPress(data: string): Promise<string> {
+		const [action, id] = data.split(":");
+		return id && (action === "approve" || action === "reject")
+			? this.decideApproval(id, action === "approve")
+			: "Unknown button.";
+	}
+
+	private async decideApproval(id: string, approve: boolean) {
+		const { text, row } = this.approvals.decide(id, approve);
+		if (row) {
+			const { execution, conversation } = row;
+			// The scheduler retries it after a restart, and Telegram gets its answer at once.
+			await this.schedule(
+				1,
+				"applyDecision",
+				{ execution, conversation, decision: approve ? "approved" : "rejected" },
+				{ idempotent: true },
+			);
+		}
+		return text;
+	}
+
+	async applyDecision({
+		execution,
+		conversation,
+		decision,
+	}: {
+		execution: string;
+		conversation: string;
+		decision: "approved" | "rejected" | "expired";
+	}) {
+		const chat = await this.open(conversation);
+		if (decision === "approved") {
+			await chat.approveExecution(execution);
+		} else if (decision === "rejected") {
+			await chat.rejectExecution(execution, "The owner rejected this action.");
+		} else {
+			await chat.rejectExecution(execution, "Nobody approved this in 24 hours.", {
+				autoContinue: false,
+			});
+		}
+	}
+
+	/** Tells whether the owner started a turn. One that goes on after a decision is like the paused one. */
+	private isAttended(run: string) {
+		const paused = run.startsWith(DECISION_PREFIX)
+			? this.approvals.of(run.slice(DECISION_PREFIX.length))
+			: undefined;
+		if (paused) {
+			const isOpened = paused.action === "browser_open" && paused.state === "approved";
+			return paused.attended === 1 || isOpened;
+		}
+		return run.startsWith("messenger:") || originOf(run) === "client";
+	}
+
+	async askForApprovals(conversation: string, waiting: EndedTurn["waiting"]) {
+		for (const expired of this.approvals.expire()) {
+			// Not from here: a turn of the terminal client ends inside its readonly connection.
+			await this.schedule(
+				1,
+				"applyDecision",
+				{ ...expired, decision: "expired" },
+				{ idempotent: true },
+			);
+		}
+		await this.approvals.ask(conversation, waiting, (run) => this.isAttended(run));
+	}
+
+	private ownerStatus() {
+		const { waiting, failed, uncertain, oldestWaitS } = this.deliveries.summary();
+		const delegated = this.delegations.status().filter(({ state }) => state === "running").length;
+		const monitors = this.monitors.list();
+		return [
+			`Release ${this.env.RELEASE_SHA.slice(0, 12)}`,
+			`Conversation: ${this.conversations.active()}, of ${this.conversations.names().length}`,
+			`Deliveries: ${waiting} waiting (oldest ${oldestWaitS}s), ${failed} failed, ${uncertain} uncertain`,
+			`Approvals waiting: ${this.approvals.pending().length}`,
+			`Delegated tasks running: ${delegated}`,
+			`Monitors: ${monitors.length}, ${monitors.filter((monitor) => monitor.failures > 0).length} failing`,
+			"",
+			...this.runs.report(),
+		].join("\n");
+	}
+
+	async delegateFinished(
+		{ runId }: { runId: string },
+		{
+			status,
+			summary,
+			error,
+			reason,
+		}: {
+			status: string;
+			summary?: string;
+			error?: string;
+			reason?: string;
+		},
+	) {
+		const completed = status === "completed";
+		this.runs.finish(
+			runId,
+			completed ? "completed" : "error",
+			completed ? undefined : (reason ?? error),
+		);
+		const refused = this.runs.get(runId)?.stop;
+		await this.delegations.finished(
+			runId,
+			completed,
+			completed ? (summary ?? "") : (refused ?? error ?? reason ?? status),
+		);
+	}
+
+	override getScheduledTasks(): ThinkScheduledTasks {
+		return {
+			...this.recurring.schedules((id, reminder, at) => this.remind(id, reminder, at)),
+			...this.monitors.schedules(),
+			...(Number(this.env.CONVERSATION_RETENTION_DAYS) > 0 && {
+				"conversation-retention": {
+					schedule: "every day at 04:00" as const,
+					timezone: this.env.OWNER_TIME_ZONE,
+					handler: () => this.expireConversations(Number(this.env.CONVERSATION_RETENTION_DAYS)),
+				},
+			}),
+		};
+	}
+
+	async expireConversations(days: number) {
+		const deleted = await this.conversations.expire(days);
+		if (deleted.length > 0) {
+			await this.tell({
+				key: `retention:${deleted.join()}:${Date.now()}`,
+				kind: "alert",
+				text: `I deleted conversations that you didn't use for ${days} days: ${deleted.join(", ")}`,
+			});
+		}
+	}
+
+	async endTurn({ conversation, requestId, status, error, text, waiting }: EndedTurn) {
+		this.runs.finish(requestId, status, error?.replaceAll(this.env.TELEGRAM_BOT_TOKEN, "[token]"));
+		await this.askForApprovals(conversation, waiting);
+		const run = this.runs.get(requestId);
+		if (run?.status === "budget") {
+			await this.say(conversation, {
+				key: `stopped:${requestId}`,
+				kind: "alert",
+				text: `I stopped a ${run.origin} run. ${run.stop}`,
+			});
+			return;
+		}
+		if (status === "completed" && !text && waiting.length === 0) {
+			await this.say(conversation, {
+				key: `empty:${requestId}`,
+				kind: "alert",
+				text: `A ${originOf(requestId)} run ended after its last step without an answer. Ask me to go on, or make the task smaller.`,
+			});
+			return;
+		}
+		// Whoever sent the message sees the reply where it was sent.
+		if (/^(?:messenger|client):/u.test(requestId) || status === "aborted") {
+			return;
+		}
+		if (status === "error") {
+			await this.say(conversation, {
+				key: `failed:${requestId}`,
+				kind: "alert",
+				text: `A ${originOf(requestId)} run failed. Send /status for the reason.`,
+			});
+			return;
+		}
+		if (text && text !== NO_UPDATE) {
+			const quiet = originOf(requestId) === "monitor" && this.env.OWNER_QUIET_HOURS;
+			await this.say(conversation, {
+				key: `turn:${requestId}`,
+				kind: "turn",
+				text,
+				notBefore: quiet ? quietUntil(quiet, this.env.OWNER_TIME_ZONE) : undefined,
+			});
+		}
 	}
 
 	private readonly processingMedia = new Set<number>();
@@ -205,7 +598,10 @@ export class Assistant extends Think<Env> {
 		kv.put("owner-media", { ...usage, attempts: attempts + 1 });
 		this.processingMedia.add(id);
 		try {
-			const prepared = await prepareMedia(this.env, update, request);
+			const prepared = await prepareMedia(this.env, update, request, async (path, bytes) => {
+				await this.workspace.fs.mkdir("/workspace/inbox", { recursive: true });
+				await this.workspace.fs.writeFile(path, bytes);
+			});
 			const response = prepared.request ? await this.fetch(prepared.request) : prepared.response;
 			if (response.ok) {
 				const latest = kv.get<MediaDay>("owner-media");
@@ -219,13 +615,21 @@ export class Assistant extends Think<Env> {
 		}
 	}
 
-	allowUrls(urls: Array<string>) {
-		for (const url of urls) {
-			void this.sql`INSERT OR IGNORE INTO allowed_urls (url) VALUES (${url})`;
-		}
+	accept(message: string, urls: Array<string>) {
+		// Think picks the conversation later, when the owner may have opened another one.
+		this.conversations.route(message);
+		this.grants.allow(urls);
 	}
 
-	getReminderTools() {
+	override async beforeTurn(context: TurnContext) {
+		const last = context.messages.at(-1);
+		if (context.requestId?.startsWith("client:") && last?.role === "user") {
+			this.grants.allow(linksIn(JSON.stringify(last.content)));
+		}
+		return super.beforeTurn(context);
+	}
+
+	getReminderTools(conversation: string = MAIN) {
 		return reminderTools(
 			{
 				add: (when, reminder) =>
@@ -236,207 +640,153 @@ export class Assistant extends Think<Env> {
 				list: () => this.listSchedules(),
 				get: (id) => this.getScheduleById(id),
 				cancel: (id) => this.cancelSchedule(id),
+				reschedule: () => this.internal_reconcileScheduledTasks(),
 			},
+			this.recurring,
 			this.env.OWNER_TIME_ZONE,
+			conversation,
 		);
 	}
 
 	// @ts-expect-error -- Think awaits getTools(), but types it as synchronous.
 	override async getTools(): Promise<ToolSet> {
-		const web = this.webTools();
-		// Replaces the `exec` that Think offers for the workspace.
-		const own = {
-			...web,
-			...this.getReminderTools(),
-			...planTools(this.plans, async (id) => {
-				await this.scheduleEvery(30, "advancePlan", id);
-			}),
-			exec: createExecTool(this.workspace),
-			extensions: extensionTool(web),
-			skills: this.skills.tool(),
+		return {
+			...this.buildTools(
+				{ conversation: MAIN, run: () => this.payer(this.currentRun()) },
+				await this.readNamespaces(),
+			),
+			search_conversation: this.transcript.tool(),
 		};
+	}
+
+	/** Reads Second Brain's catalog again. False means that the turn has no memory. */
+	private async readNamespaces() {
 		const brain = this.env.SECOND_BRAIN;
 		if (!brain) {
-			return own;
+			return false;
 		}
 		try {
 			this.namespaces = [secondBrainNamespace(brain, await readSecondBrain(() => brain.catalog()))];
+			return true;
 		} catch (error) {
 			// Think also builds the tools to follow a conversation, where a throw drops the message
 			// without a word. beforeTurn() fails a turn that has no codemode tool.
 			console.error("Second Brain's catalog failed", error);
-			return own;
+			return false;
 		}
-		return {
-			...own,
-			...directTools(this.namespaces),
-			codemode: createCodemodeTool({
-				tools: { ...web, ...createAITools({ workspace: this.workspace }) },
-				namespaces: this.namespaces,
-				kv: this.ctx.storage.kv,
-			}),
+	}
+
+	/** The tools that every conversation has, for one caller. */
+	private buildTools(caller: Caller, withMemory: boolean): ToolSet {
+		const web = webTools(this.env, this.grants);
+		const mcp = this.servers.tool();
+		// Replaces the `exec` that Think offers for the workspace.
+		const own = {
+			...web,
+			browser: this.browsers.tool(caller.conversation, () => this.isAttended(caller.run())),
+			...this.getReminderTools(caller.conversation),
+			checkpoint: new Checkpoints(this.workspace).tool(),
+			delegate: this.delegations.tool(caller),
+			exec: createExecTool(this.workspace),
+			mcp,
+			monitor: this.monitors.tool(caller.conversation),
+			skills: this.skills.tool(),
 		};
+		return withMemory
+			? {
+					...own,
+					...directTools(this.namespaces),
+					codemode: createCodemodeTool({
+						tools: { ...web, mcp, ...createAITools({ workspace: this.workspace }) },
+						namespaces: this.namespaces,
+						kv: this.ctx.storage.kv,
+					}),
+				}
+			: own;
+	}
+
+	/** Describes the tools to a named conversation, whose calls come to callSharedTool(). */
+	async sharedTools(): Promise<SharedTools> {
+		const tools = this.buildTools(
+			{ conversation: MAIN, run: () => "" },
+			await this.readNamespaces(),
+		);
+		return {
+			tools: await Promise.all(
+				Object.entries(tools).map(async ([name, { description, inputSchema }]) => ({
+					name,
+					description: typeof description === "string" ? description : undefined,
+					inputSchema: await asSchema(inputSchema).jsonSchema,
+				})),
+			),
+			blocks: {
+				codemode: this.block("codemode"),
+				second_brain: this.block("second_brain"),
+				skills: this.block("skills"),
+			},
+		};
+	}
+
+	/** Runs a tool for a named conversation. Resolves with its result as JSON. */
+	async callSharedTool(
+		{ id, name, input, conversation, run }: SharedCall,
+		abortSignal?: AbortSignal,
+	): Promise<string> {
+		const withMemory =
+			Boolean(this.env.SECOND_BRAIN) &&
+			(this.namespaces.length > 0 || (await this.readNamespaces()));
+		const offered = this.buildTools({ conversation, run: () => this.payer(run) }, withMemory)[name];
+		if (!offered?.execute) {
+			throw new Error(`There is no tool ${name}.`);
+		}
+		const checked = await asSchema(offered.inputSchema).validate?.(input);
+		if (checked && !checked.success) {
+			throw new Error(`Invalid input: ${checked.error.message}`);
+		}
+		let result: unknown = await offered.execute(checked ? checked.value : input, {
+			toolCallId: id,
+			messages: [],
+			abortSignal,
+			context: {},
+		});
+		if (typeof result === "object" && result !== null && Symbol.asyncIterator in result) {
+			// oxlint-disable-next-line typescript/no-unsafe-type-assertion
+			for await (const output of result as AsyncIterable<unknown>) {
+				result = output;
+			}
+		}
+		return JSON.stringify(result ?? null);
 	}
 
 	enqueueOwnerEvent(event: OwnerEvent) {
-		return this.ctx.blockConcurrencyWhile(async () => {
-			const kv = this.ctx.storage.kv;
-			const now = Date.now();
-			const receipts = (kv.get<Array<EventReceipt>>(EVENT_RECEIPTS_KEY) ?? []).filter(
-				(receipt) => receipt.expires > now,
-			);
-			if (receipts.some((receipt) => receipt.id === event.id)) {
-				return 200;
+		return this.events.accept(event, async ({ id, text, mode }) => {
+			if (mode === "task") {
+				await this.startTurn(`event:${id}`, `An event from the owner's own system asks: ${text}`);
+			} else {
+				await this.tell({ key: `event:${id}`, kind: "event", text: `Event: ${text}` });
 			}
-			if (receipts.length >= EVENT_LIMIT) {
-				return 429;
-			}
-			const expires = now + EVENT_WINDOW_MS;
-			await this.schedule(1, "deliverOwnerEvent", { id: event.id, expires });
-			receipts.push({ ...event, expires });
-			kv.put(EVENT_RECEIPTS_KEY, receipts);
-			return 202;
 		});
-	}
-
-	async deliverOwnerEvent({ id, expires }: Pick<EventReceipt, "id" | "expires">) {
-		const kv = this.ctx.storage.kv;
-		const receipts = kv.get<Array<EventReceipt>>(EVENT_RECEIPTS_KEY) ?? [];
-		const receipt = receipts.find((entry) => entry.id === id && entry.expires === expires);
-		if (!receipt?.text) {
-			return;
-		}
-		const { text } = receipt;
-		delete receipt.text;
-		kv.put(EVENT_RECEIPTS_KEY, receipts);
-		await this.ctx.storage.sync();
-		if (this.env.OWNER_EVENT_SECRET && receipt.expires > Date.now()) {
-			await sendReminder(this.env, `Event: ${text}`, true);
-		}
 	}
 
 	async deliverReminder(reminder: Reminder, schedule: ReminderSchedule) {
-		const key = `reminder-delivery:${schedule.id}`;
-		type Delivery = { time: number; retryAt?: number; claimed: boolean };
-		const kv = this.ctx.storage.kv;
-		const existing = kv.get<Delivery>(key);
-		// Scheduler retains the original due time during retries. Skip stale jobs
-		// after extended downtime and let it advance cron to the next future tick.
-		if (
-			(existing &&
-				(existing.time > schedule.time || (existing.time === schedule.time && existing.claimed))) ||
-			Date.now() - schedule.time * 1000 > 24 * 60 * 60 * 1000
-		) {
-			return;
-		}
-
-		if (existing?.time === schedule.time && existing.retryAt && existing.retryAt > Date.now()) {
-			await scheduler.wait(existing.retryAt - Date.now());
-		}
-		const text =
-			reminder.mode === "message"
-				? reminder.text
-				: (
-						await generateText({
-							model: this.getModel(),
-							system: `Write a short standalone Telegram report for the owner. ${today(this.env.OWNER_TIME_ZONE)}`,
-							prompt: reminder.text,
-							maxOutputTokens: 1000,
-							abortSignal: AbortSignal.timeout(20_000),
-						})
-					).text.trim();
-		const active = await this.getScheduleById(schedule.id);
-		if (!active || active.time !== schedule.time) {
-			return;
-		}
-		const claimed = kv.get<Delivery>(key);
-		if (claimed?.claimed && claimed.time >= schedule.time) {
-			return;
-		}
-		kv.put(key, { time: schedule.time, claimed: true });
-		await this.ctx.storage.sync();
-
-		const outcome = await sendReminder(this.env, text);
-		if (typeof outcome === "object") {
-			if (outcome.retryAfter > 120) {
-				console.warn("Scheduled delivery exceeded the retry window");
-				return;
-			}
-			kv.put(key, {
-				time: schedule.time,
-				retryAt: Date.now() + outcome.retryAfter * 1000,
-				claimed: false,
-			});
-			throw new Error("Telegram rejected scheduled delivery temporarily");
-		}
+		await this.remind(schedule.id, reminder, schedule.time * 1000);
 	}
 
-	private webTools() {
-		const fetchPage = webFetchTool({
-			source: createBrowserWebFetch({ browser: this.env.BROWSER, ai: this.env.AI }),
-		});
-		const search = webSearchTool({
-			binding: this.env.AI,
-			gateway: this.env.AI_GATEWAY_ID,
-			provider: "exa",
-			// Naming the alias makes a missing key fail, instead of billing AI Gateway credits.
-			byokAlias: "default",
-		});
-		return {
-			web_search: {
-				...search,
-				execute: async (...args: Parameters<typeof search.execute>) => {
-					const result = await search.execute(...args);
-					this.allowUrls(result.items.map((item) => item.url));
-					return result;
-				},
-			},
-			web_fetch: {
-				...fetchPage,
-				execute: async (...args: Parameters<typeof fetchPage.execute>) => {
-					const [{ url }] = args;
-					if (!this.sql`SELECT 1 FROM allowed_urls WHERE url = ${url}`.length) {
-						throw new Error("Only exact URLs from the owner or web_search results can be fetched.");
-					}
-					return fetchPage.execute(...args);
-				},
-			},
-		};
-	}
-
-	override async beforeTurn({
-		tools,
-		system,
-		messages,
-		continuation,
-		abortSignal,
-	}: TurnContext): Promise<TurnConfig> {
-		// The agent must not answer as if it had no memory. Think tells the user nothing about a failed
-		// turn, so this does.
-		if (this.env.SECOND_BRAIN && !("codemode" in tools)) {
-			await this.deliverNotice("Sorry, I can't reach my memory right now. Please try again.");
-			throw new Error("Second Brain is unavailable");
+	private async remind(id: string, { mode, text, conversation = MAIN }: Reminder, at: number) {
+		// The scheduler keeps the original time through an outage. A day later it's no reminder.
+		if (Date.now() - at > MISSED_AFTER_MS) {
+			return;
 		}
-		const workspace = this.env.SECOND_BRAIN_CONTEXT_WORKSPACE;
-		const last = messages.at(-1);
-		const context =
-			this.env.SECOND_BRAIN && workspace && !continuation && last?.role === "user"
-				? await memoryContext(this.env.SECOND_BRAIN, workspace, last.content, abortSignal)
-				: "";
-		return {
-			...(context
-				? {
-						instructions: `${system}
-
-${context}`,
-					}
-				: null),
-			maxOutputTokens: 16_000,
-			maxRetries: this.env.ASSISTANT_FALLBACK_MODEL ? 0 : undefined,
-			providerOptions: {
-				anthropic: { effort: this.env.ASSISTANT_EFFORT, cacheControl: { type: "ephemeral" } },
-			},
-		};
+		const occurrence = `${id}:${Math.floor(at / 1000)}`;
+		if (mode === "report") {
+			await this.startTurnIn(
+				conversation,
+				`schedule:${occurrence}`,
+				`A scheduled report is due. Request: ${text}`,
+			);
+		} else {
+			await this.tell({ key: `reminder:${occurrence}`, kind: "reminder", text });
+		}
 	}
 
 	override getMessengers() {
@@ -445,7 +795,12 @@ ${context}`,
 				token: this.env.TELEGRAM_BOT_TOKEN,
 				userName: "think_agent",
 				secretToken: this.env.TELEGRAM_WEBHOOK_SECRET,
-				conversation: "self",
+				conversation: ({ message }) => {
+					const name = this.conversations.route(message?.id);
+					return name === MAIN
+						? { target: "self" }
+						: { target: "subagent", agentClass: Conversation, name };
+				},
 			}),
 		};
 	}

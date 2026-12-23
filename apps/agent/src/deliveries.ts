@@ -1,0 +1,296 @@
+import type { TaskStep } from "agents/tasks";
+import { z } from "zod";
+import { sendMessage } from "./telegram.ts";
+import type { Buttons } from "./telegram.ts";
+
+/** Set in a restored copy, which must not message the owner. */
+export const DELIVERIES_DISABLED_KEY = "deliveries-disabled";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const KEEP_SETTLED_MS = 7 * DAY_MS;
+// A failed or uncertain message keeps its text, so that the owner can resend it.
+const KEEP_UNRESOLVED_MS = 30 * DAY_MS;
+const MAX_REJECTIONS = 5;
+const MAX_WAIT_S = 60 * 60;
+const PART_CHARS = 4000;
+const buttonsSchema = z.array(z.array(z.object({ text: z.string(), callback_data: z.string() })));
+
+type State = "pending" | "sending" | "sent" | "uncertain" | "failed" | "cancelled";
+type Row = {
+	id: number;
+	kind: string;
+	parts: string;
+	buttons: string | null;
+	next: number;
+	rejections: number;
+	run: number;
+	state: State;
+	not_before: number | null;
+	created: number;
+};
+
+export interface Outgoing {
+	/** Names the occurrence. A second message with the same key is dropped. */
+	key: string;
+	kind: "reminder" | "event" | "turn" | "approval" | "alert";
+	text: string;
+	buttons?: Buttons;
+	notBefore?: number;
+}
+
+function split(text: string) {
+	const parts: Array<string> = [];
+	let rest = text.trim() || "The run finished without a text result.";
+	while (rest.length > PART_CHARS) {
+		const window = rest.slice(0, PART_CHARS);
+		const line = window.lastIndexOf("\n");
+		let end = line > PART_CHARS / 2 ? line : PART_CHARS;
+		// Never cut a surrogate pair in half.
+		if (/[\uD800-\uDBFF]/u.test(rest.charAt(end - 1))) {
+			end -= 1;
+		}
+		parts.push(rest.slice(0, end));
+		rest = rest.slice(end).trimStart();
+	}
+	if (rest) {
+		parts.push(rest);
+	}
+	return parts;
+}
+
+/**
+ * Every message to the owner that doesn't answer a Telegram message. A row goes to `sending` before
+ * the request leaves, so a restart finds a send whose result is unknown and never repeats it.
+ */
+export class Deliveries {
+	constructor(
+		private storage: DurableObjectStorage,
+		private env: Env,
+		private start: (id: number, run: number) => Promise<object>,
+	) {}
+
+	setUp() {
+		this.storage.sql.exec(`CREATE TABLE IF NOT EXISTS deliveries (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			key TEXT NOT NULL UNIQUE,
+			kind TEXT NOT NULL,
+			parts TEXT NOT NULL,
+			buttons TEXT,
+			next INTEGER NOT NULL DEFAULT 0,
+			rejections INTEGER NOT NULL DEFAULT 0,
+			run INTEGER NOT NULL DEFAULT 1,
+			state TEXT NOT NULL DEFAULT 'pending',
+			not_before INTEGER,
+			created INTEGER NOT NULL,
+			updated INTEGER NOT NULL
+		)`);
+	}
+
+	/** True in a restored copy, until the owner turns sending on. */
+	get disabled() {
+		return this.storage.kv.get(DELIVERIES_DISABLED_KEY) === true;
+	}
+
+	/** Restarts the work of rows that a reset left behind. Starting a live one again joins it. */
+	async resume() {
+		if (this.disabled) {
+			return;
+		}
+		for (const { id, run } of this.storage.sql.exec<{ id: number; run: number }>(
+			"SELECT id, run FROM deliveries WHERE state IN ('pending', 'sending')",
+		)) {
+			await this.start(id, run);
+		}
+	}
+
+	async enqueue({ key, kind, text, buttons, notBefore }: Outgoing) {
+		const now = Date.now();
+		this.storage.sql.exec(
+			`DELETE FROM deliveries
+			WHERE (state IN ('sent', 'cancelled') AND updated < ?)
+				OR (state IN ('failed', 'uncertain') AND updated < ?)`,
+			now - KEEP_SETTLED_MS,
+			now - KEEP_UNRESOLVED_MS,
+		);
+		const [row] = this.storage.sql
+			.exec<{ id: number }>(
+				`INSERT INTO deliveries (key, kind, parts, buttons, not_before, created, updated)
+				VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO NOTHING RETURNING id`,
+				key,
+				kind,
+				JSON.stringify(split(text)),
+				buttons ? JSON.stringify(buttons) : null,
+				notBefore ?? null,
+				now,
+				now,
+			)
+			.toArray();
+		if (row && !this.disabled) {
+			await this.start(row.id, 1);
+		}
+		return row !== undefined;
+	}
+
+	/** The body of the delivery task. */
+	async deliver({ id }: { id: number }, step: TaskStep) {
+		const row = this.row(id);
+		if (!row) {
+			return;
+		}
+		if (row.not_before !== null) {
+			await step.sleepUntil("not-before", new Date(row.not_before));
+		}
+		for (let attempt = 0; ; attempt++) {
+			const wait = await step.do(`send:${attempt}`, () => this.sendNext(id));
+			if (wait === null) {
+				return;
+			}
+			if (wait > 0) {
+				await step.sleep(`wait:${attempt}`, wait);
+			}
+		}
+	}
+
+	/** Sends one part. Resolves with the wait before the next call, or null when nothing is left. */
+	private async sendNext(id: number): Promise<number | null> {
+		const row = this.row(id);
+		if (row?.state === "sending") {
+			// The object stopped between the request and its result.
+			this.set(id, "uncertain");
+			return null;
+		}
+		if (row?.state !== "pending") {
+			return null;
+		}
+		const parts = readParts(row);
+		const text = parts[row.next];
+		if (text === undefined) {
+			this.set(id, "cancelled");
+			return null;
+		}
+		const last = row.next === parts.length - 1;
+		this.set(id, "sending");
+		await this.storage.sync();
+		const outcome = await sendMessage(this.env, text, {
+			disablePreview: row.kind === "event" || row.kind === "approval",
+			buttons: last ? readButtons(row) : undefined,
+		});
+		if (typeof outcome === "object") {
+			if (row.rejections + 1 >= MAX_REJECTIONS || outcome.retryAfter > MAX_WAIT_S) {
+				this.set(id, "failed");
+				return null;
+			}
+			this.storage.sql.exec("UPDATE deliveries SET rejections = rejections + 1 WHERE id = ?", id);
+			this.set(id, "pending");
+			return Math.max(outcome.retryAfter, 1) * 1000;
+		}
+		if (outcome !== "sent") {
+			this.set(id, outcome);
+			return null;
+		}
+		if (last) {
+			this.set(id, "sent");
+			this.storage.sql.exec("UPDATE deliveries SET parts = '[]', buttons = NULL WHERE id = ?", id);
+			return null;
+		}
+		this.storage.sql.exec("UPDATE deliveries SET next = next + 1 WHERE id = ?", id);
+		this.set(id, "pending");
+		return 0;
+	}
+
+	async ownerCommand(command: string) {
+		const [, action, value, extra] = command.trim().split(/\s+/);
+		if (action === "enable") {
+			this.storage.kv.delete(DELIVERIES_DISABLED_KEY);
+			await this.resume();
+			return "Deliveries and schedules are on.";
+		}
+		if (this.disabled) {
+			return "This agent was restored from a backup and sends nothing on its own. Send /deliveries enable to turn on deliveries and schedules.";
+		}
+		if (!action) {
+			const rows = this.storage.sql
+				.exec<Row>(
+					"SELECT * FROM deliveries WHERE state IN ('failed', 'uncertain') ORDER BY id DESC LIMIT 10",
+				)
+				.toArray();
+			return rows.length === 0
+				? "No failed or uncertain deliveries."
+				: [
+						...rows.map(
+							(row) =>
+								`${row.id} ${row.state} ${row.kind}: ${(readParts(row)[row.next] ?? "").slice(0, 80).toWellFormed()}`,
+						),
+						"",
+						"An uncertain message may have arrived.",
+						"/deliveries resend ID or /deliveries dismiss ID",
+					].join("\n");
+		}
+		const id = Number(value);
+		if ((action !== "resend" && action !== "dismiss") || !Number.isSafeInteger(id) || extra) {
+			return "Use /deliveries, /deliveries resend ID, or /deliveries dismiss ID.";
+		}
+		const row = this.row(id);
+		if (row?.state !== "failed" && row?.state !== "uncertain") {
+			return "That delivery isn't failed or uncertain.";
+		}
+		if (action === "dismiss") {
+			this.set(id, "cancelled");
+			return `Dismissed delivery ${id}.`;
+		}
+		this.storage.sql.exec(
+			"UPDATE deliveries SET run = run + 1, rejections = 0, not_before = NULL WHERE id = ?",
+			id,
+		);
+		this.set(id, "pending");
+		await this.start(id, row.run + 1);
+		return `Resending delivery ${id}.`;
+	}
+
+	/** Counts by state, and the age of the oldest message that is due but not sent. */
+	summary() {
+		const now = Date.now();
+		const counts = Object.fromEntries(
+			this.storage.sql
+				.exec<{ state: State; total: number }>(
+					"SELECT state, COUNT(*) AS total FROM deliveries GROUP BY state",
+				)
+				.toArray()
+				.map(({ state, total }) => [state, total]),
+		);
+		const { oldest } = this.storage.sql
+			.exec<{ oldest: number | null }>(
+				`SELECT MIN(COALESCE(not_before, created)) AS oldest FROM deliveries
+				WHERE state IN ('pending', 'sending') AND COALESCE(not_before, 0) <= ?`,
+				now,
+			)
+			.one();
+		return {
+			waiting: (counts.pending ?? 0) + (counts.sending ?? 0),
+			failed: counts.failed ?? 0,
+			uncertain: counts.uncertain ?? 0,
+			oldestWaitS: oldest === null ? 0 : Math.round((now - oldest) / 1000),
+		};
+	}
+
+	private row(id: number): Row | undefined {
+		return this.storage.sql.exec<Row>("SELECT * FROM deliveries WHERE id = ?", id).toArray()[0];
+	}
+
+	private set(id: number, state: State) {
+		this.storage.sql.exec(
+			"UPDATE deliveries SET state = ?, updated = ? WHERE id = ?",
+			state,
+			Date.now(),
+			id,
+		);
+	}
+}
+
+function readParts(row: Row): Array<string> {
+	return z.array(z.string()).parse(JSON.parse(row.parts));
+}
+
+function readButtons(row: Row): Buttons | undefined {
+	return row.buttons === null ? undefined : buttonsSchema.parse(JSON.parse(row.buttons));
+}

@@ -18,7 +18,11 @@ locals {
     TELEGRAM_OWNER_ID       = var.telegram_owner_id
     TELEGRAM_WEBHOOK_SECRET = random_password.telegram_webhook_secret.result
     OWNER_EVENT_SECRET      = var.owner_event_secret
+    OWNER_BACKUP_SECRET     = var.owner_backup_secret
+    OWNER_CLIENT_SECRET     = var.owner_client_secret
   }
+  # An endpoint whose secret is empty stays off.
+  unset_secrets = nonsensitive([for name in ["OWNER_EVENT_SECRET", "OWNER_BACKUP_SECRET", "OWNER_CLIENT_SECRET"] : name if local.secrets[name] == ""])
   binding_types = {
     ai            = "ai"
     browser       = "browser"
@@ -40,11 +44,11 @@ locals {
   bindings = [for name, entry in local.config.env : {
     name       = name
     type       = lookup(local.binding_types, entry.type, "inherit")
-    text       = entry.type == "secret" ? lookup(local.secrets, name, null) : entry.type == "text" ? try(entry.value, null) : null
+    text       = entry.type == "secret" ? lookup(local.secrets, name, null) : entry.type == "text" ? try(tostring(entry.value), null) : null
     json       = entry.type == "json" ? jsonencode(entry.value) : null
     service    = entry.type == "worker" ? entry.worker : null
     entrypoint = entry.type == "worker" ? try(entry.exportName, null) : null
-  } if name != "OWNER_EVENT_SECRET" || var.owner_event_secret != ""]
+  } if !contains(local.unset_secrets, name)]
 
   # A partial manifest doesn't list the .js, .mjs and .map files of the bundle, which are modules too.
   module_types = merge(
@@ -228,6 +232,7 @@ resource "terraform_data" "telegram_webhook" {
     local.webhook_url,
     var.telegram_bot_token,
     random_password.telegram_webhook_secret.result,
+    filesha256("${path.module}/../scripts/set-telegram-webhook.sh"),
   ]
 
   provisioner "local-exec" {
@@ -245,6 +250,11 @@ resource "terraform_data" "telegram_webhook" {
     cloudflare_worker_version.agent,
     terraform_data.provider_key,
   ]
+}
+
+output "webhook_secret" {
+  value     = random_password.telegram_webhook_secret.result
+  sensitive = true
 }
 
 output "worker_origin" {

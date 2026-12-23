@@ -6,10 +6,11 @@ export const TELEGRAM_WEBHOOK_PATH = "/messengers/telegram/webhook";
 const updateSchema = z.looseObject({
 	message: z
 		.looseObject({
+			message_id: z.number(),
 			text: z.string().optional(),
 			caption: z.string().optional(),
 			from: z.looseObject({ id: z.number() }).optional(),
-			chat: z.looseObject({ type: z.string() }),
+			chat: z.looseObject({ id: z.number(), type: z.string() }),
 		})
 		.optional(),
 });
@@ -26,6 +27,30 @@ export async function secretsMatch(given: string, secret: string): Promise<boole
 	);
 	return a !== undefined && b !== undefined && crypto.subtle.timingSafeEqual(a, b);
 }
+
+const callbackSchema = z.looseObject({
+	callback_query: z.looseObject({
+		id: z.string(),
+		data: z.string(),
+		from: z.looseObject({ id: z.number() }),
+		message: z.looseObject({ chat: z.looseObject({ type: z.string() }) }),
+	}),
+});
+
+/** The owner's press on a button in the private chat. */
+export function ownerPress(update: unknown, ownerId: string) {
+	const press = callbackSchema.safeParse(update);
+	if (!press.success || !ownerId) {
+		return;
+	}
+	const { id, data, from, message } = press.data.callback_query;
+	return from.id.toString() === ownerId && message.chat.type === "private"
+		? { id, data }
+		: undefined;
+}
+
+const COMMAND =
+	/^\/(?:stop|status|chats|chat|reset|export|skills|mcp|deliveries|approvals|browser)(?:\s|$)/u;
 
 export function ownerMessage(update: unknown, ownerId: string) {
 	const { message } = updateSchema.parse(update);
@@ -47,12 +72,20 @@ export function ownerMessage(update: unknown, ownerId: string) {
 	const text = message.text?.trim();
 	return {
 		...route,
-		status: Boolean(text && /^\/status(?:\s|$)/u.test(text)),
-		command: text && /^\/skills(?:\s|$)/u.test(text) ? text : undefined,
+		// As Think's Telegram adapter names it.
+		message: `${message.chat.id}:${message.message_id}`,
+		command: text && COMMAND.test(text) ? text : undefined,
 	};
 }
 
-export async function sendReminder(env: Env, text: string, disablePreview = false) {
+export type Buttons = Array<Array<{ text: string; callback_data: string }>>;
+
+/** Sends one message to the owner. An `uncertain` one may have arrived, so don't repeat it. */
+export async function sendMessage(
+	env: Env,
+	text: string,
+	{ disablePreview = false, buttons }: { disablePreview?: boolean; buttons?: Buttons } = {},
+): Promise<"sent" | "failed" | "uncertain" | { retryAfter: number }> {
 	try {
 		const response = await fetch(
 			`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,
@@ -62,9 +95,8 @@ export async function sendReminder(env: Env, text: string, disablePreview = fals
 				body: JSON.stringify({
 					chat_id: env.TELEGRAM_OWNER_ID,
 					link_preview_options: disablePreview ? { is_disabled: true } : undefined,
-					text: Array.from(text || "The scheduled report returned no text.")
-						.slice(0, 4000)
-						.join(""),
+					text,
+					reply_markup: buttons ? { inline_keyboard: buttons } : undefined,
 				}),
 				signal: AbortSignal.timeout(10_000),
 			},
@@ -79,13 +111,30 @@ export async function sendReminder(env: Env, text: string, disablePreview = fals
 		if (response.ok && result.success && result.data.ok) {
 			return "sent";
 		}
-		const code = result.success ? (result.data.error_code ?? response.status) : response.status;
-		if (result.success && !result.data.ok && (code === 429 || code >= 500)) {
-			return { retryAfter: result.data.parameters?.retry_after ?? 0 };
+		if (result.success && !result.data.ok) {
+			const code = result.data.error_code ?? response.status;
+			return code === 429 || code >= 500
+				? { retryAfter: result.data.parameters?.retry_after ?? 0 }
+				: "failed";
 		}
 	} catch {
-		// The request may have reached Telegram. Retrying could duplicate delivery.
+		// The request may have reached Telegram.
 	}
-	console.warn("Scheduled Telegram delivery failed or could not be confirmed");
-	return "stop";
+	return "uncertain";
+}
+
+/** Sends the owner a text file. */
+export async function sendDocument(env: Env, filename: string, text: string) {
+	const body = new FormData();
+	body.set("chat_id", env.TELEGRAM_OWNER_ID);
+	body.set("document", new Blob([text], { type: "text/markdown" }), filename);
+	try {
+		const response = await fetch(
+			`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendDocument`,
+			{ method: "POST", body, signal: AbortSignal.timeout(30_000) },
+		);
+		return response.ok;
+	} catch {
+		return false;
+	}
 }

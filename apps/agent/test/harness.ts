@@ -1,6 +1,9 @@
 import { exports } from "cloudflare:workers";
+import { routeModel } from "@h82/models";
 import { MockLanguageModelV4, simulateReadableStream } from "ai/test";
 import { afterEach, beforeEach, expect, vi } from "vite-plus/test";
+import { meterCalls } from "../src/runs.ts";
+import type { Meter } from "../src/runs.ts";
 
 export const model = {
 	answer: "pong",
@@ -9,6 +12,10 @@ export const model = {
 	tools: [] as Array<Array<string>>,
 	// The model calls these, one per step, before it answers.
 	toolCalls: [] as Array<{ toolName: string; input: unknown }>,
+	// A test sets this to keep model calls running, or only those whose prompt it names.
+	hold: undefined as Promise<void> | ((prompt: string) => Promise<void> | undefined) | undefined,
+	// Input tokens that each call reports.
+	inputTokens: 1,
 };
 
 type Chunk =
@@ -16,7 +23,11 @@ type Chunk =
 		? T
 		: never;
 
-export function createModel() {
+export function createModel(_env: Env, meter: Meter) {
+	return routeModel(fakeModel(), { meter: meterCalls(meter) });
+}
+
+function fakeModel() {
 	return new MockLanguageModelV4({
 		doGenerate: async ({ prompt, tools, maxOutputTokens }) => {
 			model.background.push({
@@ -37,6 +48,7 @@ export function createModel() {
 		doStream: async ({ prompt, tools = [] }) => {
 			model.prompts.push(JSON.stringify(prompt));
 			model.tools.push(tools.map((tool) => tool.name).sort());
+			await (typeof model.hold === "function" ? model.hold(JSON.stringify(prompt)) : model.hold);
 			const call = model.toolCalls.shift();
 			const content: Array<Chunk> = call
 				? [
@@ -63,7 +75,12 @@ export function createModel() {
 								? { unified: "tool-calls", raw: "tool_use" }
 								: { unified: "stop", raw: "end_turn" },
 							usage: {
-								inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+								inputTokens: {
+									total: model.inputTokens,
+									noCache: model.inputTokens,
+									cacheRead: 0,
+									cacheWrite: 0,
+								},
 								outputTokens: { total: 1, text: 1, reasoning: 0 },
 							},
 						},
@@ -90,13 +107,16 @@ export function update(id: number, text: string, from = 42, chatType = "private"
 
 const ok = (result: unknown) => Response.json({ ok: true, result });
 
-export function fakeTelegram(web?: (url: URL) => Response, replyAck?: Promise<void>) {
+export function fakeTelegram(
+	web?: (url: URL, request: Request) => Response | Promise<Response>,
+	replyAck?: Promise<void>,
+) {
 	const sent: Array<string> = [];
 	const handle = async (input: RequestInfo | URL, init?: RequestInit) => {
 		const request = new Request(input, init);
 		const url = new URL(request.url);
 		if (web && url.hostname !== "api.telegram.org") {
-			return web(url);
+			return web(url, request);
 		}
 		switch (url.pathname.split("/").at(-1)) {
 			case "getMe":
@@ -142,6 +162,8 @@ export function resetFakes() {
 		model.background.length = 0;
 		model.tools.length = 0;
 		model.toolCalls.length = 0;
+		model.hold = undefined;
+		model.inputTokens = 1;
 	});
 	afterEach(() => {
 		vi.unstubAllGlobals();

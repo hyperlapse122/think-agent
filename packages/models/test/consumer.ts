@@ -63,7 +63,12 @@ const recorded: Array<string> = [];
 const model = routeModel(primary, {
 	fallback: { model: fallback, capabilities: new Set() },
 	maxOutputTokens: 10,
-	recordUsage: (used) => recorded.push(used.modelId),
+	meter: {
+		admit() {},
+		settle(_call, used, counted) {
+			recorded.push(counted ? used.modelId : `${used.modelId} failed`);
+		},
+	},
 });
 
 const generated = await model.doGenerate({ prompt: [], maxOutputTokens: 100 });
@@ -74,4 +79,4 @@ const reader = (await model.doStream({ prompt: [] })).stream.getReader();
 const first = await reader.read();
 expect(first.value?.type, "finish");
 expect((await reader.read()).done, true);
-expect(recorded, ["fallback", "fallback"]);
+expect(recorded, ["primary failed", "fallback", "primary failed", "fallback"]);

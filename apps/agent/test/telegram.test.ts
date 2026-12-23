@@ -24,6 +24,27 @@ it("answers the owner once, even when Telegram delivers the update twice", async
 	expect(model.prompts[0]).toContain("ping");
 });
 
+it("searches with the second provider when the first one fails", async () => {
+	const sent = fakeTelegram();
+	const providers: Array<string | undefined> = [];
+	const environment: { WEB_SEARCH_FALLBACK: string } = env;
+	environment.WEB_SEARCH_FALLBACK = "linkup";
+	vi.spyOn(env.AI, "websearch").mockImplementation(async ({ query, provider }) => {
+		providers.push(provider);
+		return provider === "exa"
+			? new Response(null, { status: 503 })
+			: Response.json({
+					items: [{ url: "https://example.com/b", title: "B", description: "Found elsewhere" }],
+					metadata: { query, requestId: "request-3", latencyMs: 1 },
+				});
+	});
+	model.toolCalls.push({ toolName: "web_search", input: { query: "think" } });
+	await ask(118, "Search again", sent);
+	environment.WEB_SEARCH_FALLBACK = "";
+	expect(providers).toEqual(["exa", "linkup"]);
+	expect(model.prompts.at(-1)).toContain("Found elsewhere");
+});
+
 it("searches the web with the owner's Exa key and answers from the results", async () => {
 	const sent = fakeTelegram();
 	const search = vi.spyOn(env.AI, "websearch").mockImplementation(async ({ query }) =>
@@ -47,28 +68,32 @@ it("searches the web with the owner's Exa key and answers from the results", asy
 	expect(model.prompts).toHaveLength(2);
 	expect(model.prompts[1]).toContain("Found on the web");
 	expect(model.tools[0]).toEqual([
+		"browser",
+		"browser_open",
 		"cancel_reminder",
+		"checkpoint",
 		"codemode",
-		"control_plan",
+		"delegate",
 		"delete",
 		"edit",
 		"exec",
-		"extensions",
 		"find",
 		"grep",
 		"list_reminders",
 		"ls",
-		"plan_status",
+		"mcp",
+		"mcp_ask",
+		"memory_admin",
+		"monitor",
 		"read",
-		"replan",
 		"schedule_reminder",
+		"search_conversation",
 		"second_brain__brief",
 		"second_brain__get",
 		"second_brain__list_containers",
 		"second_brain__recall",
 		"second_brain__remember",
 		"skills",
-		"start_plan",
 		"web_fetch",
 		"web_search",
 		"write",
@@ -424,18 +449,29 @@ it("keeps identical reminders on different dates and deduplicates the same insta
 	});
 });
 
-it("generates scheduled reports without tools", async () => {
+it("runs a scheduled report as a turn with tools and sends its result once", async () => {
 	const sent = fakeTelegram();
 	const assistant = await getAgentByName(exports.Assistant, "main");
-	await runInDurableObject(assistant, async (instance) => {
-		const reminder = { mode: "report", text: "Plan my day" } as const;
-		const job = await instance.schedule("0 0 * * *", "deliverReminder", reminder);
-		await instance.deliverReminder(reminder, job);
-		await instance.cancelSchedule(job.id);
+	model.answer = "Your day is planned";
+	model.toolCalls.push({
+		toolName: "write",
+		input: { path: "/workspace/plan.md", content: "Gym" },
 	});
-	expect(sent.join()).toContain("background result");
-	expect(model.background[0]?.prompt).toContain("Plan my day");
-	expect(model.background[0]?.tools).toBe(0);
+	const reminder = { mode: "report", text: "Plan my day" } as const;
+	const job = await runInDurableObject(assistant, async (instance) => {
+		const created = await instance.schedule("0 0 * * *", "deliverReminder", reminder);
+		await instance.deliverReminder(reminder, created);
+		await instance.deliverReminder(reminder, created);
+		await instance.cancelSchedule(created.id);
+		return created;
+	});
+	expect(job.callback).toBe("deliverReminder");
+	await vi.waitFor(() => expect(sent.join()).toContain("Your day is planned"), { timeout: 5000 });
+	await scheduler.wait(500);
+	expect(sent).toHaveLength(1);
+	expect(model.prompts).toHaveLength(2);
+	expect(model.prompts[0]).toContain("Plan my day");
+	expect(model.tools[0]).toContain("web_search");
 });
 
 it("keeps /speak on the normal text route with owner media disabled", async () => {

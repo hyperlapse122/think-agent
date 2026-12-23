@@ -1,5 +1,5 @@
 import "../src/index.ts";
-import { runInDurableObject } from "cloudflare:test";
+import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
@@ -11,7 +11,7 @@ vi.mock("../src/model.ts", async () => ({
 
 resetFakes();
 
-function fakeMedia(content = "notes") {
+function fakeMedia(content: string | Uint8Array<ArrayBuffer> = "notes") {
 	const sent = fakeTelegram();
 	const originalFetch = fetch;
 	const download = vi.fn(() => new Response(content));
@@ -63,7 +63,7 @@ it("blocks unauthenticated, non-owner, group and overlong voice before download"
 	expect((await deliver(voice(102), "wrong")).status).toBe(401);
 	await deliver(voice(103, 10, 43));
 	await deliver(voice(104, 10, 42, "group"));
-	expect(await (await deliver(voice(105, 61))).text()).toContain("60 seconds");
+	expect(await (await deliver(voice(105, 601))).text()).toContain("10 minutes");
 	expect(download).not.toHaveBeenCalled();
 	expect(ai).not.toHaveBeenCalled();
 });
@@ -86,6 +86,47 @@ it("adds UTF-8 text with its caption and rejects oversized streamed files", asyn
 	expect(await response.text()).toContain("couldn't process");
 });
 
+const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+
+function withFile(id: number, fields: object) {
+	const {
+		message: { text: _text, ...message },
+		...body
+	} = update(id, "");
+	return { ...body, message: { ...message, ...fields } };
+}
+
+it("shows the model a photo, and keeps the file for a later question", async () => {
+	const { sent, download } = fakeMedia(JPEG);
+	const path = "/workspace/inbox/120.jpg";
+	model.toolCalls.push({ toolName: "read", input: { path } });
+	const photo = [
+		{ file_id: "small", file_size: 5 },
+		{ file_id: "large", file_size: 7 },
+	];
+	await deliver(withFile(120, { photo, caption: "What is this?" }));
+	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
+	expect(model.prompts[0]).toContain("What is this?");
+	expect(model.prompts[0]).toContain(path);
+	expect(model.prompts[1]).toContain('"mediaType":"image/jpeg"');
+	expect(download).toHaveBeenCalledTimes(1);
+
+	await abortAllDurableObjects();
+	model.toolCalls.push({ toolName: "read", input: { path } });
+	await ask(121, "What was in the corner?", sent);
+	expect(model.prompts.at(-1)?.match(/"mediaType":"image\/jpeg"/gu)?.length).toBeGreaterThan(0);
+});
+
+it("explains why it refuses a mislabeled or oversized file", async () => {
+	const { download } = fakeMedia("plain text");
+	const document = { file_id: "file", mime_type: "application/pdf" };
+	expect(await (await deliver(withFile(122, { document }))).text()).toContain("valid pdf");
+	const large = { ...document, file_size: 4_000_000 };
+	expect(await (await deliver(withFile(123, { document: large }))).text()).toContain("3.5 MB");
+	expect(download).toHaveBeenCalledTimes(1);
+	expect(model.prompts).toHaveLength(0);
+});
+
 it("synthesizes explicit speech and preserves the chat on failure", async () => {
 	const { sendVoice, sent } = fakeMedia();
 	const ai = vi.spyOn(env.AI, "run").mockImplementationOnce(async () => {
@@ -102,11 +143,22 @@ it("synthesizes explicit speech and preserves the chat on failure", async () => 
 	expect(model.prompts).toHaveLength(1);
 });
 
+it("transcribes a long recording, also when it is an audio file", async () => {
+	const { sent } = fakeMedia();
+	const words = "word ".repeat(1500);
+	vi.spyOn(env.AI, "run").mockResolvedValue({ text: `${words}the end` });
+	const { message, ...body } = voice(190, 590);
+	const { voice: audio, ...rest } = message;
+	await deliver({ ...body, message: { ...rest, audio } });
+	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
+	expect(model.prompts[0]).toContain("the end");
+});
+
 it("caps owner media attempts before any further provider calls", async () => {
 	const { download } = fakeMedia();
 	const ai = vi.spyOn(env.AI, "run");
 	for (let id = 200; id < 220; id++) {
-		await deliver(voice(id, 61));
+		await deliver(voice(id, 601));
 	}
 	expect(await (await deliver(voice(220))).text()).toContain("media limit");
 	expect(download).not.toHaveBeenCalled();

@@ -1,14 +1,29 @@
 import { getAgentByName } from "agents";
+import { BACKUP_PATH, backupEndpoint } from "./backup.ts";
+import { CLIENT_PATH, clientSocket } from "./client.ts";
 import { EVENT_PATH, eventWebhook } from "./events.ts";
+import { MCP_CALLBACK_PATH } from "./mcp.ts";
 import { mediaUpdate } from "./owner-media.ts";
-import { hasWebhookSecret, ownerMessage, TELEGRAM_WEBHOOK_PATH } from "./telegram.ts";
+import { hasWebhookSecret, ownerMessage, ownerPress, TELEGRAM_WEBHOOK_PATH } from "./telegram.ts";
 
 export { ThinkMessengerStateAgent } from "@cloudflare/think/messengers";
 export { Assistant } from "./assistant.ts";
+export { Conversation } from "./conversation.ts";
+export { Delegate } from "./delegate.ts";
 
 export default {
 	async fetch(request, env, ctx) {
-		const { pathname } = new URL(request.url);
+		const { pathname, origin } = new URL(request.url);
+		if (pathname === BACKUP_PATH || pathname.startsWith(`${BACKUP_PATH}/`)) {
+			return backupEndpoint(request, env.OWNER_BACKUP_SECRET, (name) =>
+				getAgentByName(ctx.exports.Assistant, name),
+			);
+		}
+		if (pathname === CLIENT_PATH) {
+			return clientSocket(request, env.OWNER_CLIENT_SECRET, async (upgrade) =>
+				(await getAgentByName(ctx.exports.Assistant, "main")).fetch(upgrade),
+			);
+		}
 		if (pathname === EVENT_PATH) {
 			return eventWebhook(request, env.OWNER_EVENT_SECRET, async (event) => {
 				const assistant = await getAgentByName(ctx.exports.Assistant, "main");
@@ -21,6 +36,11 @@ export default {
 				{ headers: { "cache-control": "no-store" } },
 			);
 		}
+		if (request.method === "GET" && pathname === MCP_CALLBACK_PATH) {
+			// The SDK checks the sign-in state that it put in the link. Without the caller's headers, this
+			// can't open a WebSocket, which would control the agent.
+			return (await getAgentByName(ctx.exports.Assistant, "main")).fetch(new Request(request.url));
+		}
 		if (request.method !== "POST" || pathname !== TELEGRAM_WEBHOOK_PATH) {
 			return new Response(null, { status: 404 });
 		}
@@ -28,42 +48,36 @@ export default {
 			return new Response(null, { status: 401 });
 		}
 		const update: unknown = await request.clone().json();
+		const press = ownerPress(update, env.TELEGRAM_OWNER_ID);
+		if (press) {
+			const assistant = await getAgentByName(ctx.exports.Assistant, "main");
+			return Response.json({
+				method: "answerCallbackQuery",
+				callback_query_id: press.id,
+				text: await assistant.ownerPress(press.data),
+			});
+		}
 		const route = ownerMessage(update, env.TELEGRAM_OWNER_ID);
 		if (!route) {
 			// Telegram resends an update until it gets a 2xx response.
 			return new Response(null, { status: 200 });
 		}
 		const assistant = await getAgentByName(ctx.exports.Assistant, route.session);
-		async function audit(accepted: boolean) {
-			try {
-				await assistant.recordWebhook(accepted);
-			} catch {
-				console.warn("Webhook audit unavailable");
-			}
-		}
 		try {
-			if (route.status) {
-				const text = await assistant.ownerStatus();
+			if (route.command) {
+				const text = await assistant.ownerCommand(route.command, origin);
 				return Response.json(
 					{ method: "sendMessage", chat_id: env.TELEGRAM_OWNER_ID, text },
 					{ headers: { "cache-control": "no-store" } },
 				);
 			}
-			if (route.command) {
-				const text = await assistant.manageSkills(route.command);
-				return Response.json({ method: "sendMessage", chat_id: env.TELEGRAM_OWNER_ID, text });
-			}
-			if (route.urls.length) {
-				await assistant.allowUrls(route.urls);
-			}
+			await assistant.accept(route.message, route.urls);
 			const media = env.TELEGRAM_OWNER_MEDIA === "true" && mediaUpdate(update);
-			const response = media
+			return media
 				? await assistant.handleOwnerMedia(media, request)
 				: await assistant.fetch(request);
-			ctx.waitUntil(audit(response.ok));
-			return response;
 		} catch {
-			ctx.waitUntil(audit(false));
+			console.error("Telegram webhook failed");
 			return new Response(null, { status: 500 });
 		}
 	},

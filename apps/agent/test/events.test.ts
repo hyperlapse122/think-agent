@@ -3,7 +3,11 @@ import { getAgentByName } from "agents";
 import { exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import { eventWebhook, EVENT_LIMIT, EVENT_PATH } from "../src/events.ts";
-import { fakeTelegram, resetFakes } from "./harness.ts";
+import { fakeTelegram, model, resetFakes } from "./harness.ts";
+
+vi.mock("../src/model.ts", async () => ({
+	createModel: (await import("./harness.ts")).createModel,
+}));
 
 resetFakes();
 
@@ -44,7 +48,7 @@ it("deduplicates concurrent submissions and sends plain text only to the owner",
 	expect((await submit(body)).status).toBe(200);
 });
 
-const batch = (id: number) => ({ id: `batch-${id}`, text: "completed" });
+const batch = (id: number) => ({ id: `batch-${id}`, text: "completed", mode: "notify" as const });
 
 it("caps distinct events while still acknowledging accepted IDs", async () => {
 	fakeTelegram();
@@ -54,4 +58,14 @@ it("caps distinct events while still acknowledging accepted IDs", async () => {
 	}
 	expect(await assistant.enqueueOwnerEvent(batch(EVENT_LIMIT))).toBe(429);
 	expect(await assistant.enqueueOwnerEvent(batch(0))).toBe(200);
+});
+
+it("tells the owner when a task uses all its steps without an answer", async () => {
+	const sent = fakeTelegram();
+	for (let step = 0; step < 30; step++) {
+		model.toolCalls.push({ toolName: "list_reminders", input: {} });
+	}
+	await submit(JSON.stringify({ id: "endless", text: "Look around", mode: "task" }));
+	await vi.waitFor(() => expect(sent.join()).toContain("without an answer"), { timeout: 10_000 });
+	expect(sent).toHaveLength(1);
 });

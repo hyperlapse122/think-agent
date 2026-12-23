@@ -57,7 +57,10 @@ jobs:
         working-directory: infra/terraform
         run: terraform fmt -check -recursive
       # validate reads the build output, so it runs after the build.
-      - name: Terraform validate
+      - name: Terraform validate and plan with mocks
         if: ${{ !cancelled() }}
         working-directory: infra/terraform
-        run: terraform init -backend=false -input=false -lockfile=readonly && terraform validate
+        run: |
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform validate
+          terraform test

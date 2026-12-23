@@ -11,46 +11,41 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  CF_SEND_TELEMETRY: "false"
-  MISE_NO_HOOKS: "1"
-
 jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
-  deploy:
+  # Set STAGING_ENABLED once the staging environment has its secrets. docs/platform.md lists them.
+  staging:
     needs: ci
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && vars.STAGING_ENABLED == 'true'
+    uses: ./.github/workflows/deploy-worker.yml
+    with:
+      staging: true
+    secrets: inherit
+
+  production:
+    needs: [ci, staging]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && needs.ci.result == 'success' &&
+      (needs.staging.result == 'success' || (needs.staging.result == 'skipped' && vars.STAGING_ENABLED != 'true'))
+    uses: ./.github/workflows/deploy-worker.yml
+    secrets: inherit
+
+  release:
+    needs: production
+    if: ${{ !cancelled() && needs.production.result == 'success' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
-        with:
-          install_args: node pnpm terraform
-      - run: pnpm install --frozen-lockfile
-      - name: Deploy
-        run: infra/deploy.sh apply -auto-approve
+      # The tag points to the commit that /healthz and /status report.
+      - name: Publish release notes
+        run: |
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.target_commitish == \"$GITHUB_SHA\") | .tag_name")
+          if [[ -z $existing ]]; then
+            gh release create "v$(date -u +%Y.%m.%d).$GITHUB_RUN_NUMBER" --target "$GITHUB_SHA" --generate-notes
+          fi
         env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          OWNER_EVENT_SECRET: ${{ secrets.OWNER_EVENT_SECRET }}
-          TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
-          WORKER_NAME: ${{ vars.WORKER_NAME }}
-          AI_GATEWAY_ID: ${{ vars.AI_GATEWAY_ID }}
-          ASSISTANT_MODEL: ${{ vars.ASSISTANT_MODEL }}
-          ASSISTANT_EFFORT: ${{ vars.ASSISTANT_EFFORT }}
-          ASSISTANT_FALLBACK_MODEL: ${{ vars.ASSISTANT_FALLBACK_MODEL }}
-          ASSISTANT_FALLBACK_TOOLS: ${{ vars.ASSISTANT_FALLBACK_TOOLS }}
-          ASSISTANT_MAX_OUTPUT_TOKENS: ${{ vars.ASSISTANT_MAX_OUTPUT_TOKENS }}
-          MEMORY_ENABLED: ${{ vars.MEMORY_ENABLED }}
-          SECOND_BRAIN_CONTEXT_WORKSPACE: ${{ vars.SECOND_BRAIN_CONTEXT_WORKSPACE }}
-          SECOND_BRAIN_WORKER: ${{ vars.SECOND_BRAIN_WORKER }}
-          TELEGRAM_OWNER_MEDIA: ${{ vars.TELEGRAM_OWNER_MEDIA }}
-          OWNER_TIME_ZONE: ${{ vars.OWNER_TIME_ZONE }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

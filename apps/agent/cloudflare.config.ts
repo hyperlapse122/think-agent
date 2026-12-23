@@ -13,7 +13,7 @@ export default defineConfig({
 	worker: {
 		name: settings.WORKER_NAME,
 		compatibilityDate: "2026-12-16",
-		compatibilityFlags: ["nodejs_compat"],
+		compatibilityFlags: ["nodejs_compat", "enable_abortsignal_rpc"],
 		entrypoint,
 		workersDev: true,
 		previewUrls: false,
@@ -49,12 +49,22 @@ export default defineConfig({
 			ASSISTANT_MAX_OUTPUT_TOKENS: bindings.text(
 				String(settings.ASSISTANT_MAX_OUTPUT_TOKENS ?? ""),
 			),
+			RUN_TOKEN_BUDGET: bindings.text(String(settings.RUN_TOKEN_BUDGET)),
+			DAILY_TOKEN_BUDGET: bindings.text(String(settings.DAILY_TOKEN_BUDGET)),
+			MODEL_PRICES: bindings.json(settings.MODEL_PRICES),
+			WEB_SEARCH_FALLBACK: bindings.text(settings.WEB_SEARCH_FALLBACK ?? ""),
+			CONVERSATION_RETENTION_DAYS: bindings.text(
+				String(settings.CONVERSATION_RETENTION_DAYS ?? ""),
+			),
+			OWNER_QUIET_HOURS: bindings.text(settings.OWNER_QUIET_HOURS ?? ""),
 			OWNER_TIME_ZONE: bindings.text(settings.OWNER_TIME_ZONE),
 			TELEGRAM_OWNER_MEDIA: bindings.text(settings.TELEGRAM_OWNER_MEDIA),
 			TELEGRAM_BOT_TOKEN: bindings.secret(),
 			TELEGRAM_OWNER_ID: bindings.secret(),
 			TELEGRAM_WEBHOOK_SECRET: bindings.secret(),
 			OWNER_EVENT_SECRET: bindings.secret(),
+			OWNER_BACKUP_SECRET: bindings.secret(),
+			OWNER_CLIENT_SECRET: bindings.secret(),
 		},
 	},
 });

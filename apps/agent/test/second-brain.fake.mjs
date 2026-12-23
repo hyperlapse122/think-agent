@@ -41,6 +41,7 @@ const catalog = {
 			{ id, action: { type: "string", enum: ["done", "deprecate"] } },
 			["id", "action"],
 		),
+		tool("forget", "Move a note to the trash.", { id }, ["id"]),
 	],
 };
 
@@ -116,6 +117,8 @@ export class ThinkAgentEntrypoint extends WorkerEntrypoint {
 			note.content += ` ${input.text}`;
 		} else if (name === "resolve") {
 			note.status = input.action === "done" ? "done" : "deprecated";
+		} else if (name === "forget") {
+			note.status = "trashed";
 		}
 		return { text: describe(note) };
 	}

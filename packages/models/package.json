@@ -1,6 +1,7 @@
 {
 	"name": "@h82/models",
 	"private": true,
+	"license": "MIT",
 	"files": [
 		"dist"
 	],

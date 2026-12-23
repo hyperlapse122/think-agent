@@ -1,6 +1,6 @@
 # Replacing Hermes Agent for one Telegram owner
 
-Keep the Worker as the daily assistant. Before retiring Hermes, inventory the owner's active jobs, recurring procedures, conversation lookups and host commands. A saved preference can move to Second Brain today. A request like “send the report every Monday and show me exactly what I said last week” still needs scheduled delivery and searchable transcripts. Keep any required host jobs on their current runner until an equivalent exists.
+This compares the upstream source with the release named below, before the current features existed. [Parity](parity.md) has the current status.
 
 ## Evidence and scope
 
@@ -31,13 +31,6 @@ P0 covers continuity before switching any affected workflow. P1 saves repeated w
 | Delegation and sustained work | F `delegation.md`, `kanban.md`, `goals.md`, `loops.md`, `mixture-of-agents.md`, H `agent/subagents/spawn.py` cover child tasks and coordination. | T `assistant.ts` exposes one assistant. **P1** persist task status, cancellation and budgets first. **P2** parallelize independent reads only where latency warrants extra tokens and reconciliation. |
 | Clients and integration surfaces | D `cli.mdx`, `tui.mdx`, `desktop.md`, `mobile.md`, F `web-dashboard.md`, `api-server.md`, `acp.md`, H `hermes_sdk/` serve interactive and programmatic clients. | T `index.ts` rejects other routes. **Keep** Telegram. Defer dashboards, editor protocols, themes, pets and additional clients to avoid another authentication and maintenance surface. |
 | Operations, portability and evaluation | D `backup-and-transfer.md`, `session-storage-recovery.md`, H `Dockerfile`, `batch_runner.py`, `evals/` cover installation, recovery and offline runs. | Root `README.md`, `infra/deploy.sh` describe Terraform and R2 state. **P0** verify workspace and note recovery separately from infrastructure. **P1** replay representative tasks with fake deliveries. Defer research-scale batch infrastructure. |
-
-## Cutover tests
-
-1. Export only selected facts, procedures and jobs. Record original identifiers and deduplicate on reimport. Keep a read-only archive for historical queries. Check a corrected preference, an exact quote after compaction and a deleted record. Verify that a different workspace cannot retrieve them.
-2. Run a reminder and a recurring report against a test destination. Store one occurrence per job and scheduled instant. Restart between generation and delivery, replay the trigger and check the ledger. Collapse missed reports into one catch-up and skip stale reminders according to an explicit per-job policy. Flag uncertain sends for reconciliation because a lost acknowledgement can otherwise cause duplicates.
-3. Exercise an invalid webhook secret, a non-owner DM, a repeated update, an unavailable memory binding and a cancelled write. Verify that each failure leaves a useful status and no unintended external action. Compare completion, latency and cost against the same owner workflows in Hermes.
-4. Use a separate test bot during overlap. Pause the corresponding Hermes jobs before enabling live delivery. Telegram gives a bot one webhook, so record the previous delivery mode before switching. To roll back, pause Worker jobs, reconcile pending sends, restore the previous webhook or polling mode and resume from the last confirmed occurrence.
 
 ## Reuse
 

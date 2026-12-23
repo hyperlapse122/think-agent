@@ -19,6 +19,8 @@ if [[ -f $infra/.env ]]; then
 fi
 
 missing=()
+# The staging check reads its results from the backup endpoint.
+[[ ${STAGING-} != true || -n ${OWNER_BACKUP_SECRET-} ]] || missing+=(OWNER_BACKUP_SECRET)
 for name in CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN ANTHROPIC_API_KEY EXA_API_KEY TELEGRAM_BOT_TOKEN TELEGRAM_OWNER_ID; do
 	[[ -n ${!name-} ]] || missing+=("$name")
 done
@@ -32,11 +34,17 @@ export TF_VAR_anthropic_api_key=$ANTHROPIC_API_KEY
 export TF_VAR_exa_api_key=$EXA_API_KEY
 export TF_VAR_telegram_bot_token=$TELEGRAM_BOT_TOKEN
 export TF_VAR_owner_event_secret=${OWNER_EVENT_SECRET:-}
+export TF_VAR_owner_backup_secret=${OWNER_BACKUP_SECRET:-}
+export TF_VAR_owner_client_secret=${OWNER_CLIENT_SECRET:-}
 export TF_VAR_telegram_owner_id=$TELEGRAM_OWNER_ID
 
 # shellcheck source-path=SCRIPTDIR source=scripts/cloudflare-api.sh
 . "$infra/scripts/cloudflare-api.sh"
 account=accounts/$CLOUDFLARE_ACCOUNT_ID
+
+if [[ ${STAGING-} == true ]]; then
+	"$infra/scripts/check-staging-bot.sh"
+fi
 
 # Keeps a derived value out of the GitHub Actions log.
 mask() {
@@ -81,7 +89,11 @@ export ASSISTANT_MAX_OUTPUT_TOKENS=${ASSISTANT_MAX_OUTPUT_TOKENS-}
 export MEMORY_ENABLED=${MEMORY_ENABLED-} SECOND_BRAIN_WORKER=${SECOND_BRAIN_WORKER-}
 export TELEGRAM_OWNER_MEDIA=${TELEGRAM_OWNER_MEDIA-}
 export SECOND_BRAIN_CONTEXT_WORKSPACE=${SECOND_BRAIN_CONTEXT_WORKSPACE-}
-export OWNER_TIME_ZONE=${OWNER_TIME_ZONE-}
+export OWNER_TIME_ZONE=${OWNER_TIME_ZONE-} OWNER_QUIET_HOURS=${OWNER_QUIET_HOURS-}
+export CONVERSATION_RETENTION_DAYS=${CONVERSATION_RETENTION_DAYS-}
+export RUN_TOKEN_BUDGET=${RUN_TOKEN_BUDGET-} DAILY_TOKEN_BUDGET=${DAILY_TOKEN_BUDGET-}
+export WEB_SEARCH_FALLBACK=${WEB_SEARCH_FALLBACK-}
+export MODEL_PRICES=${MODEL_PRICES-}
 (cd "$infra/../apps/agent" && pnpm build)
 
 terraform -chdir="$infra/terraform" init -input=false -reconfigure -backend-config="bucket=$bucket"
@@ -98,4 +110,8 @@ fi
 if [[ $command == apply && ${GITHUB_ACTIONS-} == true ]]; then
 	origin=$(terraform -chdir="$infra/terraform" output -raw worker_origin)
 	"$infra/scripts/smoke.sh" "$origin" "$GITHUB_SHA"
+	if [[ ${STAGING-} == true ]]; then
+		WEBHOOK_SECRET=$(terraform -chdir="$infra/terraform" output -raw webhook_secret)
+		ORIGIN=$origin WEBHOOK_SECRET=$WEBHOOK_SECRET node "$infra/../apps/agent/scripts/staging-check.mjs"
+	fi
 fi
