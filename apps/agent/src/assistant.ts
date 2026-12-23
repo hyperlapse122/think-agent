@@ -39,6 +39,7 @@ import type { ModelUsage, RunOrigin } from "./runs.ts";
 import { readSecondBrain, secondBrainNamespace } from "./second-brain.ts";
 import { Skills } from "./skills.ts";
 import { sendDocument } from "./telegram.ts";
+import type { Reply } from "./telegram.ts";
 import { linksIn, readPage, UrlGrants, webTools } from "./web.ts";
 
 const MISSED_AFTER_MS = 24 * 60 * 60 * 1000;
@@ -290,7 +291,7 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	/** Runs a command from the owner's chat without a model call, and resolves with the reply. */
-	async ownerCommand(text: string, origin: string): Promise<string> {
+	async ownerCommand(text: string, origin: string): Promise<Reply> {
 		const [name, action, id] = text.trim().split(/\s+/u);
 		switch (name) {
 			case "/help":
@@ -351,6 +352,9 @@ export class Assistant extends Chat implements Hub {
 	/** Handles a press on a button that this agent sent. */
 	async ownerPress(data: string): Promise<string> {
 		const [action, id] = data.split(":");
+		if (id && action === "reset") {
+			return this.conversations.confirmReset(id);
+		}
 		return id && (action === "approve" || action === "reject")
 			? this.decideApproval(id, action === "approve")
 			: "Unknown button.";

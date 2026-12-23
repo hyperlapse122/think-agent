@@ -21,10 +21,10 @@ The agent starts in the conversation `main`. Each conversation has its own messa
 | --- | --- |
 | `/chats` | Lists the conversations and when you last used each |
 | `/chat NAME` | Opens a conversation, or starts it. A name is one word |
-| `/reset [NAME]` | Says what a reset deletes. Add `confirm` to delete the messages and drop unfinished work |
+| `/reset [NAME]` | Says what a reset deletes, with a button that deletes the messages and drops unfinished work |
 | `/export [NAME]` | Sends the messages as a Markdown file |
 
-`/reset` and `/export` work on the open conversation when you leave out the name. To confirm a reset, always give the name.
+`/reset` and `/export` work on the open conversation when you leave out the name. The reset button works once, for 10 minutes, and only on the newest warning. `/reset NAME confirm` resets without a button.
 
 A scheduled report, a monitor or a delegated task answers in the conversation that you asked in. When another one is open, the message starts with the name in brackets.
 
