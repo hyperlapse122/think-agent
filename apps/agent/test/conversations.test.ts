@@ -3,7 +3,6 @@ import { getAgentByName } from "agents";
 import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { env, exports, RpcTarget } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
-import { BACKUP_PATH, RECOVERY_PREFIX } from "../src/backup.ts";
 import { Conversation } from "../src/conversation.ts";
 import { deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
 
@@ -394,43 +393,4 @@ it("deletes old conversations, but not the open one or one with work", async () 
 	expect(await command("/chat stale")).toContain("which is new");
 	await talk("Anything left?", sent);
 	expect(model.prompts.at(-1)).not.toContain("Hello stale");
-});
-
-it("backs up and restores every conversation", async () => {
-	const sent = fakeTelegram();
-	await command("/chat main");
-	await talk("Main has Quartz", sent);
-	await command("/chat 둘째");
-	await talk("Second has Basalt", sent);
-	const url = `https://agent.test${BACKUP_PATH}`;
-	const headers = { authorization: "Bearer backup-secret" };
-	const body = await (await exports.default.fetch(url, { headers })).text();
-	const restore = (archive: string) =>
-		exports.default.fetch(url, { method: "POST", headers, body: archive });
-	const lines = body.trimEnd().split("\n");
-	const secondHeader = lines.findIndex((line, index) => index > 0 && line.startsWith('{"version"'));
-	for (const damaged of [
-		body.replace("Basalt", "Bronze"),
-		`${lines.slice(0, secondHeader).join("\n")}\n`,
-		`${body}${lines.slice(secondHeader).join("\n")}\n`,
-	]) {
-		expect((await restore(damaged)).status).toBe(400);
-	}
-	const response = await restore(body);
-	expect(response.status).toBe(201);
-	const recovery = (await response.json<{ id: string }>()).id;
-	await scheduler.wait(300);
-	const copy = await getAgentByName(exports.Assistant, RECOVERY_PREFIX + recovery);
-	await runInDurableObject(copy, async (instance) => {
-		expect(JSON.stringify(instance.messages)).toContain("Quartz");
-		expect(await instance.ownerCommand("/chats", "")).toMatch(/^둘째, .*\(open\)/u);
-		const chat = await instance.dynamicAgents.get(Conversation, "둘째");
-		expect(await chat.exportText()).toContain("Second has Basalt");
-		await chat.saveMessages([
-			{ id: "q", role: "user", parts: [{ type: "text", text: "What do you have?" }] },
-		]);
-	});
-	expect(model.prompts.at(-1)).toContain("Basalt");
-	const again = await exports.default.fetch(`${url}/${recovery}`, { headers });
-	expect(await again.text()).toContain("Second has Basalt");
 });

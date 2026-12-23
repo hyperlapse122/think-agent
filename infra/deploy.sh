@@ -32,7 +32,6 @@ export TF_VAR_anthropic_api_key=$ANTHROPIC_API_KEY
 export TF_VAR_exa_api_key=$EXA_API_KEY
 export TF_VAR_telegram_bot_token=$TELEGRAM_BOT_TOKEN
 export TF_VAR_owner_event_secret=${OWNER_EVENT_SECRET:-}
-export TF_VAR_owner_backup_secret=${OWNER_BACKUP_SECRET:-}
 export TF_VAR_owner_client_secret=${OWNER_CLIENT_SECRET:-}
 export TF_VAR_telegram_owner_id=$TELEGRAM_OWNER_ID
 

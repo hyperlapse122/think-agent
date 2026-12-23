@@ -3,9 +3,6 @@ import { z } from "zod";
 import { sendMessage } from "./telegram.ts";
 import type { Buttons } from "./telegram.ts";
 
-/** Set in a restored copy, which must not message the owner. */
-export const DELIVERIES_DISABLED_KEY = "deliveries-disabled";
-
 const DAY_MS = 24 * 60 * 60 * 1000;
 const KEEP_SETTLED_MS = 7 * DAY_MS;
 // A failed or uncertain message keeps its text, so that the owner can resend it.
@@ -86,16 +83,8 @@ export class Deliveries {
 		)`);
 	}
 
-	/** True in a restored copy, until the owner turns sending on. */
-	get disabled() {
-		return this.storage.kv.get(DELIVERIES_DISABLED_KEY) === true;
-	}
-
 	/** Restarts the work of rows that a reset left behind. Starting a live one again joins it. */
 	async resume() {
-		if (this.disabled) {
-			return;
-		}
 		for (const { id, run } of this.storage.sql.exec<{ id: number; run: number }>(
 			"SELECT id, run FROM deliveries WHERE state IN ('pending', 'sending')",
 		)) {
@@ -125,7 +114,7 @@ export class Deliveries {
 				now,
 			)
 			.toArray();
-		if (row && !this.disabled) {
+		if (row) {
 			await this.start(row.id, 1);
 		}
 		return row !== undefined;
@@ -200,14 +189,6 @@ export class Deliveries {
 
 	async ownerCommand(command: string) {
 		const [, action, value, extra] = command.trim().split(/\s+/);
-		if (action === "enable") {
-			this.storage.kv.delete(DELIVERIES_DISABLED_KEY);
-			await this.resume();
-			return "Deliveries and schedules are on.";
-		}
-		if (this.disabled) {
-			return "This agent was restored from a backup and sends nothing on its own. Send /deliveries enable to turn on deliveries and schedules.";
-		}
 		if (!action) {
 			const rows = this.storage.sql
 				.exec<Row>(

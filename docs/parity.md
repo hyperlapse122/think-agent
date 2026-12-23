@@ -9,7 +9,6 @@ Parity means one working path for each capability on Cloudflare. It does not mea
 | Private chat, queue and stop | Tested | `telegram-restarts` | Live restart |
 | Reminders, recurring jobs and delivery | Tested | `deliveries`, `telegram` | |
 | Action approval | Tested | `approvals`, `mcp` | |
-| Backup and restore | Tested | `backup` | |
 | Model fallback, usage and cost limits | Tested | `model`, `status` | |
 | Diagnostics and behavior tests | Tested | `status` | |
 | Delegated agents and sustained work | Tested | `delegate` | |
@@ -37,3 +36,4 @@ Parity means one working path for each capability on Cloudflare. It does not mea
 | Several users or profiles in one agent | The product serves one owner |
 | Themes, pets and research-scale batch runs | They add nothing to what the agent can do |
 | Data import from Hermes Agent or OpenClaw | The owner starts fresh |
+| Backup and restore | The owner chose to have no backups |

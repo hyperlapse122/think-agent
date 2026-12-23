@@ -1,5 +1,4 @@
 import { getAgentByName } from "agents";
-import { BACKUP_PATH, backupEndpoint } from "./backup.ts";
 import { CLIENT_PATH, clientSocket } from "./client.ts";
 import { EVENT_PATH, eventWebhook } from "./events.ts";
 import { MCP_CALLBACK_PATH } from "./mcp.ts";
@@ -14,11 +13,6 @@ export { Delegate } from "./delegate.ts";
 export default {
 	async fetch(request, env, ctx) {
 		const { pathname, origin } = new URL(request.url);
-		if (pathname === BACKUP_PATH || pathname.startsWith(`${BACKUP_PATH}/`)) {
-			return backupEndpoint(request, env.OWNER_BACKUP_SECRET, (name) =>
-				getAgentByName(ctx.exports.Assistant, name),
-			);
-		}
 		if (pathname === CLIENT_PATH) {
 			return clientSocket(request, env.OWNER_CLIENT_SECRET, async (upgrade) =>
 				(await getAgentByName(ctx.exports.Assistant, "main")).fetch(upgrade),
