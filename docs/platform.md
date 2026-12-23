@@ -45,6 +45,12 @@ Use the SDK's feature when it has one. Write code only for a gap that you can na
 - `skills.ts` holds the skills. A skill that the agent writes to an SDK source takes effect without review.
 - Do not use `createExecuteTool` or `@cloudflare/codemode`. Think marks the execute tool as deprecated.
 
+### Telegram delivery across restarts
+
+The Agents 0.37.1 channel sink clears its posting checkpoint before the task settles. If the Worker restarts in that gap, recovery can post the same reply again. The local patch keeps the checkpoint until settlement unless the channel confirms a retryable failure. A new send also clears the previous attempt’s failure flag so recovery cannot tell the owner a successful reply failed.
+
+Remove this hunk from `patches/agents@0.37.1.patch` once the upstream sink preserves both guarantees. Run `test/telegram-restarts.test.ts` without the hunk and check that a rate-limited send retries, a restart after the accepted post produces no second message, and the next turn can still send the same text.
+
 ### Upgrade an SDK package
 
 `agents`, `@cloudflare/think`, `@cloudflare/computer`, `ai`, `chat` adapters and the Cloudflare plugins have exact versions. Their storage formats have no way back, and there is no backup. Once the new version has written its format, a revert can't roll the upgrade back.
