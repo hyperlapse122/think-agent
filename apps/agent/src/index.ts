@@ -76,6 +76,7 @@ export default {
 				},
 				checkpoints: (release) => checkpoints().run(release, true),
 				skills: (release) => skills().run(release),
+				textAttachments: (release) => skills().textAttachments(release),
 				transcript: (release) => transcript().check(release),
 				conversations: async (release) =>
 					(await getAgentByName(ctx.exports.ConversationSmoke, conversationName)).run(release),

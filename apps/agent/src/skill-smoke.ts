@@ -16,6 +16,7 @@ import { ReportSkill } from "./report-skill.ts";
 import { exerciseLearningSources, manifest } from "./skill-learning-smoke.ts";
 import { exerciseCompletedTaskReview } from "./skill-review-smoke.ts";
 import { Skills } from "./skills.ts";
+import { exerciseTextAttachment } from "./text-attachment-smoke.ts";
 import type { SkillRevision } from "./skills.ts";
 import { UrlGrants } from "./web.ts";
 
@@ -1226,7 +1227,20 @@ export class SkillSmoke extends DurableObject<Pick<Env, "RELEASE_SHA">> {
 		return this.env.RELEASE_SHA;
 	}
 
-	async run(release: string): Promise<boolean> {
+	run(release: string) {
+		return this.runFixture(release, (storage) => exerciseSkills(this, storage));
+	}
+
+	textAttachments(release: string) {
+		return this.runFixture(release, (storage) =>
+			exerciseTextAttachment(new Workspace({ storage })),
+		);
+	}
+
+	private async runFixture(
+		release: string,
+		exercise: (storage: DurableObjectStorage) => Promise<boolean>,
+	): Promise<boolean> {
 		if (!release || release !== this.env.RELEASE_SHA) {
 			return false;
 		}
@@ -1235,7 +1249,7 @@ export class SkillSmoke extends DurableObject<Pick<Env, "RELEASE_SHA">> {
 			await storage.deleteAll();
 			await storage.setAlarm(Date.now() + CLEANUP_DELAY_MS);
 			try {
-				return await exerciseSkills(this, storage);
+				return await exercise(storage);
 			} catch {
 				return false;
 			} finally {

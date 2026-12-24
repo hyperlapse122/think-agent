@@ -389,6 +389,35 @@ Live acceptance still needs a real private Telegram attachment for each
 format, a successful file download and delivery of a model summary, and an
 owner check that the summary reflects the caption and document contents.
 
+### Paged UTF-8 attachment smoke
+
+Deploy runs the text attachment probe after the Office document check. To run
+it alone, use the authenticated checkpoint command above with
+`Accept: application/vnd.think-agent.text-attachments-smoke+json` and the
+deployed SHA in `If-Match`.
+
+The probe uses the existing isolated Skills smoke workspace and its
+60-second cleanup alarm. It prepares a synthetic UTF-8 attachment larger
+than the SDK's 256 KiB read page. The initial prompt includes the caption and
+inbox path and omits the document body. The probe checks that an identical
+replay succeeds and a same-size attachment with different contents at the
+same path is rejected. It then compares the saved text, including the exact
+opening and final markers, with the SDK's model-facing `read` results. It
+follows the returned `nextOffset` and `nextByteOffset` for at most five reads
+and clears the fixture storage after the run.
+
+Owner attachments up to 8 KiB are inline. Larger attachments can be stored
+up to 1 MiB per file, with at most 256 KiB per line. The probe tests the
+stored-file path. It uses synthetic bytes and makes no model or Telegram
+calls.
+
+Deploy records `Text attachment smoke` in the job log and step summary after
+it validates the release, HTTP status, and exact verdict. HTTP 200 requires
+`{"release":"<release-sha>","checks":{"text-attachments":"ok"}}`. A matching
+HTTP 503 with `"text-attachments":"failed"` fails the check. Invalid or
+release-mismatched evidence also fails the check, with no verdict in the
+summary. [Paged attachment smoke issue](https://github.com/hyperlapse122/think-agent/issues/355)
+
 ### Production fallback acceptance
 
 The offline Worker test substitutes responses at the two AI binding calls. It exercises the production model factory, the Workers AI adapter and the status formatter on isolated SQL storage. A transient primary failure triggers one fallback. The test checks the stored model, input, cached input, output and price, then verifies the token and cost totals shown in status. It also checks that budget denial reaches neither provider.

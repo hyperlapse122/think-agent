@@ -73,6 +73,7 @@ export async function smokeCheck(
 		(release: string) => Promise<boolean>
 	> & {
 		releases: () => Promise<Array<string>>;
+		textAttachments: (release: string) => Promise<boolean>;
 		checkpoints: (release: string) => Promise<boolean | string>;
 		approvals: (release: string) => Promise<boolean | string>;
 		events: (release: string) => Promise<boolean | EventStage>;
@@ -146,6 +147,13 @@ export async function smokeCheck(
 		return Response.json(
 			{ release, checks: { documents } },
 			{ status: documents === "ok" ? 200 : 503, headers },
+		);
+	}
+	if (accept === "application/vnd.think-agent.text-attachments-smoke+json") {
+		const verdict = await probe(() => runFixture.textAttachments(release));
+		return Response.json(
+			{ release, checks: { "text-attachments": verdict } },
+			{ status: verdict === "ok" ? 200 : 503, headers },
 		);
 	}
 	const fixture = fixtureMediaTypes.get(accept);
