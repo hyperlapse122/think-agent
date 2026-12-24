@@ -9,7 +9,7 @@ import { readResultSchema, validatedResult } from "./delegate-schema.ts";
 import { createModel } from "./model.ts";
 import { modelOptions, modelSelectionSchema } from "./model-settings.ts";
 import type { ModelSelection } from "./model-settings.ts";
-import type { Meter } from "./runs.ts";
+import type { Meter, RunStatus } from "./runs.ts";
 import { skillRevisionSchema, skillReferencePath } from "./skills.ts";
 import type { SkillRevision, Skills } from "./skills.ts";
 import { guardToolOutputs, scanModelToolOutputs } from "./tool-output.ts";
@@ -53,6 +53,7 @@ type Row = {
 	result: string | null;
 	result_schema: string | null;
 	evidence: string | null;
+	cancel_pending: number;
 	model_selection: string | null;
 	skill_name: string | null;
 	skill_revision: string | null;
@@ -320,6 +321,7 @@ export class Delegations {
 			selectModel: () => Promise<ModelSelection>;
 			start: (run: string, parent: string, input: DelegateInput) => Promise<{ error?: string }>;
 			cancel: (run: string) => Promise<void>;
+			finish: (run: string, state: RunStatus, stop?: string) => void;
 			evidence: (run: string) => Promise<ToolEvidence | null>;
 			/** Starts the turn that combines the results. A second call for the same work is a no-op. */
 			combine: (conversation: string, work: string, prompt: string) => Promise<void>;
@@ -347,6 +349,9 @@ export class Delegations {
 		);
 		if (!columns.has("evidence")) {
 			this.sql.exec("ALTER TABLE delegations ADD COLUMN evidence TEXT");
+		}
+		if (!columns.has("cancel_pending")) {
+			this.sql.exec("ALTER TABLE delegations ADD COLUMN cancel_pending INTEGER NOT NULL DEFAULT 0");
 		}
 		if (!columns.has("result_schema")) {
 			this.sql.exec("ALTER TABLE delegations ADD COLUMN result_schema TEXT");
@@ -440,8 +445,13 @@ export class Delegations {
 		return modelSelectionSchema.parse(JSON.parse(snapshotted.model_selection));
 	}
 
-	/** Starts again what a restart cut off before its child existed, and combines finished work. */
+	/** Resumes pending stops and launches, then combines finished work. */
 	async resume(started: (run: string) => boolean) {
+		for (const { run } of this.rows("cancel_pending = 1")) {
+			await this.finishCancellation(run).catch(() => {
+				console.error("A delegated task stop did not resume");
+			});
+		}
 		for (const row of this.rows("state = 'running'")) {
 			if (!started(row.run)) {
 				await this.launch(row.run);
@@ -476,6 +486,10 @@ export class Delegations {
 			...(row.result_schema === null ? null : { resultSchema: row.result_schema }),
 			...(skill && { attachedSkill: true }),
 		});
+		if (!this.rows("run = ? AND state != 'cancelled'", run).length) {
+			await this.host.cancel(run);
+			return;
+		}
 		if (error !== undefined) {
 			this.settle(row.run, "failed", row.result_schema === null ? error : RESULT_REJECTED);
 		}
@@ -509,8 +523,12 @@ export class Delegations {
 		if (this.rows("state = 'running'").length + tasks.length > MAX_ACTIVE) {
 			return { error: `At most ${MAX_ACTIVE} delegated tasks can run at once.` };
 		}
-		this.sql.exec("DELETE FROM delegations WHERE created < ?", Date.now() - KEEP_MS);
-		const work = crypto.randomUUID().slice(0, 8);
+		this.sql.exec(
+			"DELETE FROM delegations WHERE work IN (SELECT work FROM delegations GROUP BY work HAVING MAX(created) < ?)",
+			Date.now() - KEEP_MS,
+		);
+		const work = crypto.randomUUID();
+		const created = Date.now();
 		contracts.forEach(({ task, schema, skill }, index) => {
 			const child = `delegate-${work}-${index}`;
 			this.sql.exec(
@@ -524,7 +542,7 @@ export class Delegations {
 				task,
 				JSON.stringify(this.host.grants.within(`${goal}\n${task}`)),
 				schema,
-				Date.now(),
+				created,
 				selection,
 				skill?.name ?? null,
 				skill?.revision ?? null,
@@ -541,23 +559,27 @@ export class Delegations {
 	}
 
 	/** Takes a child's result. A repeated, late or cancelled one changes nothing. */
-	async finished(run: string, completed: boolean, text: string) {
+	async finished(run: string, completed: boolean, text: string, stop?: string) {
 		const [row] = this.rows("run = ?", run);
 		if (row) {
 			if (row.state === "running") {
 				const evidence = await this.host.evidence(run);
+				let settled: boolean;
 				if (this.boundSkill(row) === undefined) {
-					this.settle(run, "failed", SKILL_REJECTED, evidence);
+					settled = this.settle(run, "failed", SKILL_REJECTED, evidence);
 				} else if (row.result_schema === null) {
-					this.settle(run, completed ? "completed" : "failed", text, evidence);
+					settled = this.settle(run, completed ? "completed" : "failed", text, evidence);
 				} else {
 					const result = completed ? validatedResult(row.result_schema, text) : undefined;
-					this.settle(
+					settled = this.settle(
 						run,
 						result === undefined ? "failed" : "completed",
 						result ?? RESULT_REJECTED,
 						evidence,
 					);
+				}
+				if (settled) {
+					this.host.finish(run, completed ? "completed" : "error", stop);
 				}
 			}
 			await this.combineIfDone(row.work);
@@ -565,19 +587,20 @@ export class Delegations {
 	}
 
 	private settle(run: string, state: State, result: string, evidence: ToolEvidence | null = null) {
-		this.sql.exec(
+		const updated = this.sql.exec(
 			"UPDATE delegations SET state = ?, result = ?, evidence = ? WHERE run = ? AND state = 'running'",
 			state,
 			filterCredentialText(result).slice(0, 20_000).toWellFormed(),
 			evidence && JSON.stringify(evidence),
 			run,
 		);
+		return updated.rowsWritten !== 0;
 	}
 
 	private async combineIfDone(work: string) {
-		const rows = this.rows("work = ?", work);
+		const rows = this.rows("work = ? AND state != 'cancelled'", work);
 		const [first] = rows;
-		if (!first || rows.some(({ state }) => state === "running" || state === "cancelled")) {
+		if (!first || rows.some(({ state }) => state === "running")) {
 			return;
 		}
 		await this.host.combine(
@@ -602,25 +625,58 @@ export class Delegations {
 		);
 	}
 
-	/** Cancels one piece of work, or all of it. */
-	async cancel(work?: string, conversation?: string) {
-		const rows = this.rows("state = 'running'").filter(
-			(row) => (!work || row.work === work) && (!conversation || row.conversation === conversation),
-		);
-		for (const { work } of rows) {
-			// A sibling that finished must not start the combining turn either.
-			this.sql.exec("UPDATE delegations SET state = 'cancelled' WHERE work = ?", work);
+	async cancelTask(conversation: string, work: string, position: number) {
+		const rows = this.visibleRows(conversation, work);
+		const row = rows[position - 1];
+		if (!row) {
+			return "No delegated task matches in this conversation. Check /status delegates.";
 		}
-		for (const { run } of rows) {
-			await this.host.cancel(run);
-			const evidence = await this.host.evidence(run);
+		if (row.state !== "running" && !row.cancel_pending) {
+			return `Task ${position} in work ${work} is already ${row.state}.`;
+		}
+		if (row.state === "running") {
 			this.sql.exec(
-				"UPDATE delegations SET evidence = ? WHERE run = ? AND state = 'cancelled'",
-				evidence && JSON.stringify(evidence),
-				run,
+				"UPDATE delegations SET state = 'cancelled', cancel_pending = 1 WHERE run = ?",
+				row.run,
 			);
 		}
-		return rows.length;
+		await this.finishCancellation(row.run);
+		await this.combineIfDone(work);
+		return row.state === "running"
+			? `Stopped task ${position} in work ${work}.`
+			: `Task ${position} in work ${work} is already cancelled.`;
+	}
+
+	private async finishCancellation(run: string) {
+		await this.host.cancel(run);
+		const evidence = await this.host.evidence(run);
+		const updated = this.sql.exec(
+			"UPDATE delegations SET cancel_pending = 0, evidence = ? WHERE run = ? AND cancel_pending = 1",
+			evidence && JSON.stringify(evidence),
+			run,
+		);
+		if (updated.rowsWritten) {
+			this.host.finish(run, "aborted");
+		}
+	}
+
+	/** Cancels one piece of work, or all of it. */
+	async cancel(work?: string, conversation?: string) {
+		const rows = this.rows("state = 'running' OR cancel_pending = 1").filter(
+			(row) => (!work || row.work === work) && (!conversation || row.conversation === conversation),
+		);
+		for (const work of new Set(rows.map((row) => row.work))) {
+			// A sibling that finished must not start the combining turn either.
+			this.sql.exec(
+				`UPDATE delegations SET cancel_pending = CASE WHEN state = 'running' THEN 1 ELSE cancel_pending END,
+				state = 'cancelled' WHERE work = ?`,
+				work,
+			);
+		}
+		for (const { run } of rows) {
+			await this.finishCancellation(run);
+		}
+		return rows.filter(({ state }) => state === "running").length;
 	}
 
 	runningIn(conversation: string) {
@@ -638,11 +694,7 @@ export class Delegations {
 	}
 
 	status(conversation: string, work?: string) {
-		return this.rows(
-			work ? "conversation = ? AND work = ? AND created > ?" : "conversation = ? AND created > ?",
-			conversation,
-			...(work ? [work, Date.now() - KEEP_MS] : [Date.now() - KEEP_MS / 30]),
-		).map(({ work, task, state, result, evidence }) => ({
+		return this.visibleRows(conversation, work).map(({ work, task, state, result, evidence }) => ({
 			id: work,
 			task,
 			state,
@@ -650,6 +702,19 @@ export class Delegations {
 			result:
 				state === "failed" ? (result === null ? null : filterCredentialText(result)) : undefined,
 		}));
+	}
+
+	private visibleRows(conversation: string, work?: string) {
+		const since = Date.now() - (work ? KEEP_MS : KEEP_MS / 30);
+		// Keep every position in a work group visible when an older batch straddles the cutoff.
+		const recent = "work IN (SELECT work FROM delegations WHERE conversation = ? AND created > ?)";
+		return this.rows(
+			`conversation = ? AND ${recent}${work ? " AND work = ?" : ""}`,
+			conversation,
+			conversation,
+			since,
+			...(work ? [work] : []),
+		);
 	}
 
 	runningCount() {

@@ -10,6 +10,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/status` | Release, deliveries, approvals, monitors, recent runs, and today's model costs and cache hits |
 | `/status delegates [ID]` | Shows tool history for delegated tasks in the open conversation |
 | `/stop` | Stops the running answers and the delegated tasks of all conversations |
+| `/stop delegate WORK TASK` | Stops one delegated task in the open conversation |
 | `/resume`, `/new`, `/reset`, `/export` | See [Conversations](#conversations) |
 | `/tasks` | See [Task lists](#task-lists) |
 | `/deliveries` | Lists failed and uncertain messages. Add `resend ID` or `dismiss ID` |
@@ -139,6 +140,8 @@ Only owner-started turns can read or update a list through the assistant. The li
 ### Delegated tool history
 
 Use `/status delegates` to see recent delegated tasks in the open conversation. Add the work ID to inspect a specific group of tasks. The assistant can read the same history through `delegate` status.
+
+To stop one running task, copy its work ID and task number from that report into `/stop delegate WORK TASK` in your private Telegram chat. For example, a report line that reads `Work 93e2a7c1, task 2 (running)` takes `/stop delegate 93e2a7c1 2`. Task numbers stay the same when tasks finish or the agent restarts. The remaining tasks still produce one combined answer. If every task is cancelled, no combined answer is sent.
 
 For a task that needs a validated JSON reply, the assistant can pass a `{task, resultSchema}` entry to `delegate` start. `resultSchema` is a JSON string, such as `{"type":"object","properties":{"code":{"type":"string"}},"required":["code"],"additionalProperties":false}`. Plain task strings still return text and can share a batch with structured tasks.
 

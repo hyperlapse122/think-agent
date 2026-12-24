@@ -540,6 +540,7 @@ function syntheticDelegationsHost(
 			conversation === CONVERSATION && approvals.turnAccess(conversation, run) === "owner",
 		selectModel: async () => ({ primary: "synthetic", warnings: [] }),
 		cancel: unsupported,
+		finish: () => {},
 		evidence: async () => null,
 	};
 }
