@@ -9,6 +9,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/model` | Choose models for conversations, compaction, delegation, monitors, scheduled reports, and background skill review. Set fallback and effort or restore deployment defaults. |
 | `/status` | Release, deliveries, approvals, monitors, recent runs, and today's model costs and cache hits |
 | `/status jobs ID` | Shows recent occurrences of one reminder or scheduled report |
+| `/reminders [pause ID\|resume ID\|cancel ID]` | Lists reminders and scheduled reports, or changes a job by ID |
 | `/status delegates [ID]` | Shows tool history for delegated tasks in the open conversation |
 | `/stop` | Stops the running answers and the delegated tasks of all conversations |
 | `/stop delegate WORK TASK` | Stops one delegated task in the open conversation |
@@ -88,9 +89,17 @@ A monitor starts a turn only when the watched content changes. Monitor replies f
 
 In `/model`, select **Choose scheduled report model** to pick a model with tool calling for reports in any conversation. By default, reports use the conversation model and its effort. Select **Follow the conversation model** to clear the override. Literal reminders send the saved text without calling a model.
 
+### Pause or resume a recurring reminder or report
+
+1. Send `/reminders` in your private Telegram chat to find the job ID and see whether the job is active or paused.
+2. Send `/reminders pause ID` to skip future occurrences of a UTC cron or local wall-clock job.
+3. Send `/reminders resume ID` to run it again at the next scheduled time. Occurrences due through the moment of resumption are skipped.
+
+Pause and resume keep the job ID, history, report conversation, and attached skill revision. A callback is admitted when it reads the saved pause state immediately before recording the occurrence. A delivery or report admitted before a pause can still finish. Use `/reminders cancel ID` to remove a job, including one that is paused or scheduled to run once.
+
 ### Check reminder and report history
 
-In your private Telegram chat, send `/status jobs ID` with the ID returned when you scheduled the reminder or report. You can ask the agent to list reminders and reports if you need the ID of an active job. You can inspect the same job from any conversation.
+In your private Telegram chat, send `/status jobs ID` with the ID returned when you scheduled the reminder or report. Use `/reminders` to find the ID of an active or paused job. You can inspect the same job from any conversation.
 
 The reply shows up to ten occurrences, latest due first, for one-shot reminders, UTC cron jobs, and local wall-clock jobs. Each occurrence shows its due time in UTC, with local time and zone when recorded. Execution shows the callback or report run state and the report's chat when recorded. Delivery shows the last recorded state of the reminder or report output and when it changed. **Accepted by Telegram** means Telegram acknowledged every part. A queued or completed report can still have unknown delivery. Error alerts and approval messages are separate from report output.
 

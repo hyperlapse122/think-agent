@@ -123,6 +123,7 @@ export default defineConfig({
 						"test/prompt-refresh.test.ts",
 						"test/skills.test.ts",
 						"test/scheduled-skills.test.ts",
+						"test/recurring-reminders.test.ts",
 						"test/skill-consolidation.test.ts",
 						"test/learn.test.ts",
 						"test/client.test.ts",

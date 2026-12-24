@@ -6,6 +6,10 @@
 	},
 	{ "command": "doctor", "description": "Checks bindings, secrets, providers and MCP servers" },
 	{
+		"command": "reminders",
+		"description": "List reminders and scheduled reports. Add pause ID, resume ID, or cancel ID"
+	},
+	{
 		"command": "model",
 		"description": "Choose models for replies, compaction, delegation, monitors, scheduled reports, and skill review. Set fallback and effort"
 	},
