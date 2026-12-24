@@ -122,6 +122,12 @@ case "$*" in
 			[[ $* == *'-X POST'* ]]
 			[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == 'Office document smoke: '* ]]
 			;;
+		*'Accept: application/vnd.think-agent.web-policy-smoke+json'*)
+			fixture=web-policy
+			verdict=${WEB_POLICY_PROBE:-ok}
+			[[ $* == *'-X POST'* ]]
+			[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == 'Text attachment smoke: '* ]]
+			;;
 		*'Accept: application/vnd.think-agent.transcript-smoke+json'*)
 			fixture=transcript
 			verdict=${TRANSCRIPT_PROBE:-ok}
@@ -237,6 +243,7 @@ run_smoke() {
 	: >"$MOCK_DIR/models-attempts"
 	: >"$MOCK_DIR/documents-attempts"
 	: >"$MOCK_DIR/text-attachments-attempts"
+	: >"$MOCK_DIR/web-policy-attempts"
 	: >"$GITHUB_STEP_SUMMARY"
 	BASH_ENV="$mock_dir/clock" WEBHOOK_INFO=$1 bash "$smoke" "$origin" test-sha
 }
@@ -313,7 +320,13 @@ expect_success() {
 		exit 1
 	fi
 	[[ $(wc -l <"$MOCK_DIR/text-attachments-attempts") == 1 ]]
-	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`"$'\n'"Approval smoke: \`$approvals\`"$'\n'"MCP grant smoke: \`$grants\`"$'\n'"Event smoke: \`$events\`"$'\n'"Skills smoke: \`$skills\`"$'\n'"Model settings smoke: \`$models\`"$'\n'"Office document smoke: \`$documents\`"$'\n'"Text attachment smoke: \`$text_attachments\`" ]]
+	local web_policy='{"release":"test-sha","checks":{"web-policy":"ok"}}'
+	if [[ $output != *"Web policy smoke: $web_policy"* ]]; then
+		echo "$label should record a release-matched web policy pass" >&2
+		exit 1
+	fi
+	[[ $(wc -l <"$MOCK_DIR/web-policy-attempts") == "${EXPECTED_WEB_POLICY_ATTEMPTS:-1}" ]]
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`"$'\n'"Approval smoke: \`$approvals\`"$'\n'"MCP grant smoke: \`$grants\`"$'\n'"Event smoke: \`$events\`"$'\n'"Skills smoke: \`$skills\`"$'\n'"Model settings smoke: \`$models\`"$'\n'"Office document smoke: \`$documents\`"$'\n'"Text attachment smoke: \`$text_attachments\`"$'\n'"Web policy smoke: \`$web_policy\`" ]]
 	[[ $(wc -l <"$mcp_grant_attempts") == 1 ]]
 	[[ $(wc -l <"$checkpoint_attempts") == 1 && $(wc -l <"$transcript_attempts") == "$expected_transcripts" ]]
 	[[ $(wc -l <"$conversation_attempts") == 1 && $(wc -l <"$approval_attempts") == 1 ]]
@@ -536,5 +549,25 @@ for probe in wrong-release false-pass unexpected-status extra-fields extra-docum
 	TEXT_ATTACHMENTS_PROBE=$probe expect_failure "Text attachment $probe" "$healthy" 'Text attachment smoke'
 	[[ $(cat "$GITHUB_STEP_SUMMARY") != *'Text attachment smoke'* ]]
 	expect_fixture_attempts "$probe" "$MOCK_DIR/text-attachments-attempts"
+done
+WEB_POLICY_PROBE=transient EXPECTED_WEB_POLICY_ATTEMPTS=2 expect_success 'Web policy release propagation' "$healthy"
+summary=$(cat "$GITHUB_STEP_SUMMARY")
+prior_summaries=${summary%$'\n'*}
+web_policy_failure='{"release":"test-sha","checks":{"web-policy":"failed"}}'
+WEB_POLICY_PROBE=failed expect_failure 'Web policy isolated check failed' "$healthy" "Web policy smoke: $web_policy_failure"
+[[ $(cat "$GITHUB_STEP_SUMMARY") == "$prior_summaries"$'\n'"Web policy smoke: \`$web_policy_failure\`" ]]
+expect_fixture_attempts failed "$MOCK_DIR/web-policy-attempts"
+for probe in wrong-release false-pass unexpected-status extra-fields extra-document invalid stale auth nonempty malformed timeout; do
+	case $probe in
+		stale) message='release mismatch (HTTP 412)' ;;
+		auth) message='received an unexpected HTTP status (HTTP 401)' ;;
+		nonempty) message='received an unexpected HTTP status (HTTP 412)' ;;
+		malformed) message='received an invalid HTTP status' ;;
+		timeout) message='could not reach the Worker' ;;
+		*) message='received an invalid release or response' ;;
+	esac
+	WEB_POLICY_PROBE=$probe expect_failure "Web policy $probe" "$healthy" "Web policy smoke $message"
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "$prior_summaries" ]]
+	expect_fixture_attempts "$probe" "$MOCK_DIR/web-policy-attempts"
 done
 echo 'Deploy smoke checks passed.'

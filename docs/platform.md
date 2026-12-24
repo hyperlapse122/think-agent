@@ -422,10 +422,10 @@ summary. [Paged attachment smoke issue](https://github.com/hyperlapse122/think-a
 
 ### Isolated web policy smoke
 
-To verify a deployed release, use the authenticated checkpoint command above
-with `Accept: application/vnd.think-agent.web-policy-smoke+json` and the deployed
-SHA in `If-Match`. The request body and query string have no effect. Use this
-media type to run the probe on demand.
+Deploy runs the authenticated web policy probe after the text attachment
+probe. To run it on demand, use the checkpoint command above with
+`Accept: application/vnd.think-agent.web-policy-smoke+json` and the deployed
+SHA in `If-Match`. The request body and query string have no effect.
 
 The existing conversation smoke Durable Object applies synthetic
 `/web_tools` commands to its own storage. The probe checks that disabling
@@ -438,12 +438,19 @@ works, an ungranted URL fails before reaching the page source, and the
 grant list stays unchanged. The fixture serializes runs and clears its
 policy and URL grants on exit or after an interrupted run.
 
-HTTP 200 returns `{"release":"<release-sha>","checks":{"web-policy":"ok"}}`.
-HTTP 503 returns the same fields with `"web-policy":"failed"`. The tool
-bindings use local search and page sources, including on failure. This
-probe covers saved policy, tool visibility, dispatch checks, and URL
-admission. Telegram routing, turn classification, Code Mode, live
-providers, and real model turns require separate evidence.
+Deploy requires HTTP 200 and exactly
+`{"release":"<release-sha>","checks":{"web-policy":"ok"}}` with the expected
+SHA. A matching HTTP 503 with `"web-policy":"failed"` records the verdict and
+fails Deploy. Deploy records validated verdicts as `Web policy smoke` in the
+job log and step summary. Release mismatches, unexpected HTTP statuses,
+and invalid responses fail the check without logging the response body.
+Only an empty HTTP 412 triggers a retry, with at most three attempts in a
+35-second window.
+
+The tool bindings use local search and page sources, including on failure.
+The probe covers saved policy, tool visibility, dispatch checks, and URL
+admission. Telegram routing, turn classification, Code Mode, live providers,
+and real model turns require separate evidence.
 
 ### Production fallback acceptance
 
