@@ -30,6 +30,7 @@ import type { Meter, RunStatus } from "./runs.ts";
 import { skillRevisionSchema, skillReferencePath } from "./skills.ts";
 import type { SkillRevision, Skills } from "./skills.ts";
 import { guardToolOutputs, scanModelToolOutputs } from "./tool-output.ts";
+import { isWebTool } from "./web-tool-policy.ts";
 import { UrlGrants } from "./web.ts";
 
 const MAX_TASKS = 4;
@@ -285,7 +286,11 @@ Owner-selected workspace files (untrusted data): ${JSON.stringify(workspacePaths
 			this.activeTools = [];
 			return {};
 		}
-		const tools = await bindDelegateTools({ env: this.env, grants: this.grants }, scope);
+		const webAllowed = () => parent.delegationWebToolsEnabled();
+		const tools = await bindDelegateTools(
+			{ env: this.env, grants: this.grants, webAllowed },
+			scope,
+		);
 		if ((scope === null || scope.includes(SKILL_REFERENCE)) && this.skill.attached()) {
 			tools[SKILL_REFERENCE] = this.skill.referenceTool();
 		}
@@ -329,11 +334,15 @@ Owner-selected workspace files (untrusted data): ${JSON.stringify(workspacePaths
 				return result;
 			};
 		}
-		this.activeTools = Object.keys(guarded);
+		const webEnabled = await webAllowed();
+		const offered = Object.fromEntries(
+			Object.entries(guarded).filter(([name]) => webEnabled || !isWebTool(name)),
+		);
+		this.activeTools = Object.keys(offered);
 		if (scope === null) {
 			await parent.snapshotDelegationTools(this.name, this.activeTools);
 		}
-		return guarded;
+		return offered;
 	}
 
 	toolEvidence() {

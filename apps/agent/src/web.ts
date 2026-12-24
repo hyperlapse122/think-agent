@@ -1,6 +1,7 @@
 import { webFetchTool } from "agents/webfetch/ai-sdk";
 import { webSearchTool } from "agents/websearch/ai-sdk";
 import { checkToolOutput } from "./tool-output.ts";
+import { WEB_TOOLS_DISABLED } from "./web-tool-policy.ts";
 import { createBrowserWebFetch } from "./web-fetch.ts";
 
 const READ_TIMEOUT_MS = 30_000;
@@ -50,7 +51,13 @@ export function primarySearch(env: Env) {
 	});
 }
 
-export function webTools(env: Env, grants: UrlGrants) {
+export function webTools(env: Env, grants: UrlGrants, allowed: () => boolean | Promise<boolean>) {
+	async function authorize(signal?: AbortSignal) {
+		if (!(await allowed())) {
+			throw new Error(WEB_TOOLS_DISABLED);
+		}
+		signal?.throwIfAborted();
+	}
 	const source = pageSource(env);
 	const fetchPage = webFetchTool({
 		source: {
@@ -80,6 +87,7 @@ export function webTools(env: Env, grants: UrlGrants) {
 		web_search: {
 			...search,
 			execute: async (...args: Parameters<typeof search.execute>) => {
+				await authorize(args[1]?.abortSignal);
 				const result = await find(...args);
 				grants.allow(result.items.map((item) => item.url));
 				return result;
@@ -88,6 +96,7 @@ export function webTools(env: Env, grants: UrlGrants) {
 		web_fetch: {
 			...fetchPage,
 			execute: async (...args: Parameters<typeof fetchPage.execute>) => {
+				await authorize(args[1]?.abortSignal);
 				if (!grants.has(args[0].url)) {
 					throw new Error("Only exact URLs from the owner or web_search results can be fetched.");
 				}

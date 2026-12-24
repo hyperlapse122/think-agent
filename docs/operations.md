@@ -22,6 +22,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/tasks` | See [Task lists](#task-lists) |
 | `/deliveries` | Lists failed and uncertain messages. Add `resend ID` or `dismiss ID` |
 | `/approvals` | Lists open approvals. Add `approve ID` or `reject ID` |
+| `/web_tools` | Shows or changes [web search and fetch settings](#web-search-and-fetch) |
 | `/browser` | See [Browser sessions](#browser-sessions) |
 | `/soul` | See [Character](#character) |
 | `/skills`, `/learn`, `/mcp` | See [Extensions](extensions.md) |
@@ -334,6 +335,22 @@ Editing, undoing or archiving the skill invalidates a running task's binding. Re
 You can also edit the file yourself. It is `SOUL.md` in the R2 bucket `think-agent-soul`, or `WORKER_NAME` with `-soul`. The next message uses it. Until the first change the bucket is empty, and a default applies. An upload from outside the agent starts a new history, so `/soul undo` can't go back past it. The replaced texts stay under `history/`.
 
 Facts about you belong in Second Brain, not in this file.
+
+## Web search and fetch
+
+Type `/web_tools` in the owner's private Telegram chat to see the setting for each context. Use `/web_tools disable CONTEXT` to turn off both `web_search` and `web_fetch`, and `/web_tools restore CONTEXT` to return to the normal tool policy.
+
+| Context | Where it applies |
+| --- | --- |
+| `chat` | Main and named conversations, including the owner client and replies that combine delegated results |
+| `report` | Scheduled reports, reports started with `/reminders run`, and their approval continuations |
+| `delegate` | Delegated tasks, including follow-ups, regardless of what started them |
+
+The settings are independent and survive restarts and conversation resets. All three start at `default`, which follows the normal tool rules. Restoration still requires an exact URL grant for fetches and respects the task's approved tool scope. A follow-up keeps the original delegated task's scope.
+
+New turns list the tools permitted at their start. An active turn can still show a tool it was offered earlier, but any new call is checked against the current setting before web work begins. Calls that already started can finish. Code Mode checks the setting when it builds a script's tool catalog and again when the script calls a web tool.
+
+These settings apply to the two built-in tools. Browser sessions, MCP tools, skill imports, event and monitor runs, and deployment probes use their existing controls.
 
 ## Browser sessions
 

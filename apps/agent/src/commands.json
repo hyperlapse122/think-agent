@@ -27,6 +27,10 @@
 	},
 	{ "command": "resume", "description": "Choose a conversation or open NAME" },
 	{ "command": "new", "description": "Start a conversation, optionally with NAME" },
+	{
+		"command": "web_tools",
+		"description": "Show or change web search and fetch settings for chat, reports, and delegates"
+	},
 	{ "command": "tasks", "description": "Show progress on the open conversation's task list" },
 	{ "command": "context", "description": "Show context usage for the open conversation" },
 	{ "command": "compact", "description": "Summarize older messages in the open conversation" },

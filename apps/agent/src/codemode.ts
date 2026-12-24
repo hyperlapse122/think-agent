@@ -161,19 +161,19 @@ export function createCodemodeTool({
 	namespaces,
 	kv,
 }: {
-	tools: ToolSet;
+	tools: () => Promise<ToolSet>;
 	namespaces: Array<Namespace>;
 	kv: SyncKvStorage;
 }) {
-	const scriptable: ToolSet = { ...tools };
-	for (const namespace of namespaces) {
-		Object.assign(scriptable, namespace.tools);
-	}
 	return tool({
 		description: `${CODEMODE_DESCRIPTION}\n\`image()\` isn't supported here.`,
 		inputSchema: z.object({ code: z.string().describe("Raw JavaScript source.") }),
 		execute: async ({ code }, { abortSignal }) => {
 			const source = parseCodemodeSource(code);
+			const scriptable = await tools();
+			for (const namespace of namespaces) {
+				Object.assign(scriptable, namespace.tools);
+			}
 			const nested = await sandboxTools(scriptable, namespaces);
 			const catalog = { tools: nested, namespaces: describeNamespaces(namespaces) };
 			const sandbox = createInlineCodemodeSandbox({

@@ -23,9 +23,7 @@ import { checkToolOutput, guardToolOutputs, safeToolError } from "./tool-output.
 import type { Transcript } from "./transcript.ts";
 import { UrlGrants, webTools } from "./web.ts";
 
-type SharedBindings = {
-	env: Env;
-	grants: UrlGrants;
+type SharedBindings = WebBindings & {
 	caller: Caller;
 	access: () => TurnAccess;
 	browsers: BrowserSessions;
@@ -37,7 +35,11 @@ type SharedBindings = {
 	skills: Skills;
 	memory?: { namespaces: Array<Namespace>; kv: DurableObjectStorage["kv"] };
 };
-type WebBindings = { env: Env; grants: UrlGrants };
+type WebBindings = {
+	env: Env;
+	grants: UrlGrants;
+	webAllowed: () => boolean | Promise<boolean>;
+};
 type ChatBindings = { env: Env; conversation: string; hub: () => Hub | Promise<Hub> };
 type LocalBindings = {
 	transcript: Transcript;
@@ -62,8 +64,8 @@ type Capability = {
 const capabilities: ReadonlyArray<Capability> = [
 	{
 		shared: ({ web }) => web,
-		namedOutput: ({ env, storage }) => webTools(env, new UrlGrants(storage.sql)),
-		delegate: ({ env, grants }) => webTools(env, grants),
+		namedOutput: ({ env, storage }) => webTools(env, new UrlGrants(storage.sql), () => false),
+		delegate: ({ env, grants, webAllowed }) => webTools(env, grants, webAllowed),
 	},
 	{
 		shared: ({ browsers, caller, access }) => ({
@@ -110,12 +112,16 @@ const capabilities: ReadonlyArray<Capability> = [
 		shared: ({ skills }) => ({ skills: skills.tool() }),
 	},
 	{
-		shared: ({ memory, web, mcp, workspace }) =>
+		shared: ({ memory, web, webAllowed, mcp, workspace }) =>
 			memory
 				? {
 						...directTools(memory.namespaces),
 						codemode: createCodemodeTool({
-							tools: { ...web, mcp, ...createAITools({ workspace }) },
+							tools: async () => ({
+								...((await webAllowed()) && web),
+								mcp,
+								...createAITools({ workspace }),
+							}),
 							...memory,
 						}),
 					}
@@ -148,7 +154,7 @@ const capabilities: ReadonlyArray<Capability> = [
 export function bindSharedTools(bindings: SharedBindings): ToolSet {
 	const bound = {
 		...bindings,
-		web: webTools(bindings.env, bindings.grants),
+		web: webTools(bindings.env, bindings.grants, bindings.webAllowed),
 		mcp: bindings.servers.tool(),
 	};
 	return guardToolOutputs(

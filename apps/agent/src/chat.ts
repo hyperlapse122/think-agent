@@ -38,6 +38,8 @@ import type { SkillRevision, Skills } from "./skills.ts";
 import { Soul, soulBlock } from "./soul.ts";
 import { requestsTaskList, TaskList } from "./task-list.ts";
 import { guardWorkspaceOutputs, scanModelToolOutputs } from "./tool-output.ts";
+import { isWebTool } from "./web-tool-policy.ts";
+import type { ChatWebContext } from "./web-tool-policy.ts";
 import { Transcript } from "./transcript.ts";
 
 export const COMPACT_AFTER_TOKENS = 60_000;
@@ -196,12 +198,14 @@ export interface SharedCall {
 	id: string;
 	conversation: string;
 	run: string;
+	webContext?: ChatWebContext;
 	name: string;
 	input: unknown;
 }
 
 /** What a conversation needs from the object that owns everything the conversations share. */
 export interface Hub {
+	webToolsEnabled(context: ChatWebContext): boolean | Promise<boolean>;
 	resolveTurnModels(background?: BackgroundModelRun): Promise<TurnModels>;
 	/** Records the turn. Resolves with the reason if its budget is spent. */
 	beginRun(conversation: string, run?: string): Promise<string | undefined>;
@@ -341,6 +345,26 @@ export abstract class Chat extends Think<Env> {
 	/** The running turn. Empty for work outside a turn, such as a compaction. */
 	protected currentRun() {
 		return this.activeTurn?.requestId ?? "";
+	}
+
+	protected async webContext(run: string): Promise<ChatWebContext> {
+		if (!/^(?:schedule|event|monitor|decision-continue):/u.test(run)) {
+			return "chat";
+		}
+		const submission = await this.inspectSubmission(run);
+		// Think records WebSocket ingress in chat metadata, even when the client picks the ID.
+		if (submission?.metadata?.chat !== undefined) {
+			return "chat";
+		}
+		if (run.startsWith("decision-continue:")) {
+			const report = await (await this.hub()).continuationScheduleRun(this.conversation, run);
+			const original = report && (await this.inspectSubmission(report));
+			return original && original.metadata?.chat === undefined ? "report" : "chat";
+		}
+		if (!submission) {
+			return "chat";
+		}
+		return run.startsWith("schedule:") ? "report" : "background";
 	}
 
 	private modelsForTurn(hub: Hub, run?: string) {
@@ -599,6 +623,8 @@ export abstract class Chat extends Think<Env> {
 			requestId?.startsWith("delegate:") &&
 			(await this.inspectSubmission(requestId))?.metadata?.origin === "delegate_files";
 		const turnTools = deliveryOnly ? {} : guardWorkspaceOutputs(tools);
+		const webAllowed =
+			!deliveryOnly && (await hub.webToolsEnabled(await this.webContext(requestId ?? "")));
 		if (
 			!deliveryOnly &&
 			requestId &&
@@ -616,7 +642,7 @@ export abstract class Chat extends Think<Env> {
 			activeTools: deliveryOnly
 				? []
 				: [...new Set([...Object.keys(tools), ...Object.keys(turnTools)])].filter(
-						(name) => name !== FILE_EDIT_ACTION,
+						(name) => name !== FILE_EDIT_ACTION && (webAllowed || !isWebTool(name)),
 					),
 			model: createModel(this.env, this.meter(requestId, true), selection),
 			maxOutputTokens: 16_000,
