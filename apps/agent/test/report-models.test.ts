@@ -21,6 +21,8 @@ resetFakes();
 
 const main = () => getAgentByName(exports.Assistant, "main");
 const report = { mode: "report", text: "Report on the orchards" } as const;
+// Exercise distinct reports due in the same second on the shared main assistant.
+const scheduledSecond = Math.floor(Date.now() / 1000);
 const specific = "@cf/test/report-model";
 const fallback = "@cf/test/report-default";
 const plain = "@cf/test/plain-text";
@@ -142,7 +144,7 @@ it("pins manual and scheduled routing and recovers an unavailable override throu
 	await vi.waitFor(() => expect(model.tools[0]).toEqual([]));
 
 	expect(await send(800_004, `${setting} set ${specific}`)).toContain(specific);
-	const now = Math.floor(Date.now() / 1000);
+	const now = scheduledSecond;
 	await runInDurableObject(await main(), (agent) =>
 		agent.deliverReminder(report, { ...job, time: now }),
 	);
@@ -200,17 +202,26 @@ it("preserves legacy report budget rows when adding queued routes", async () => 
 it("keeps a scheduled route when submission fails and the report setting changes before retry", async () => {
 	catalogs();
 	const sent = fakeTelegram();
-	const [job] = await jobs();
+	const job = await runInDurableObject(await main(), (agent) =>
+		agent.schedule("0 0 1 1 *", "deliverReminder", report, { idempotent: false }),
+	);
 	const setting = `/reminders model ${job.id}`;
 	expect(await send(900_001, `${setting} set ${specific}`)).toContain(specific);
-	const time = Math.floor(Date.now() / 1000);
-	const occurrence = { ...job, time };
-	await runInDurableObject(await main(), async (agent) => {
+	const occurrence = { ...job, time: scheduledSecond };
+	const run = `schedule:${job.id}:${scheduledSecond}`;
+	await runInDurableObject(await main(), async (agent, { storage }) => {
 		const start = vi
 			.spyOn(agent, "startTurn")
 			.mockRejectedValueOnce(new Error("submission failed"));
 		try {
 			await expect(agent.deliverReminder(report, occurrence)).rejects.toThrow("submission failed");
+			expect(start).toHaveBeenCalledTimes(1);
+			expect(start.mock.calls[0]?.[0]).toBe(run);
+			expect(new Runs(storage, { run: 1, day: 1 }, {}, "UTC").queuedReportModel(run)).toMatchObject(
+				{
+					primary: specific,
+				},
+			);
 		} finally {
 			start.mockRestore();
 		}
@@ -222,10 +233,7 @@ it("keeps a scheduled route when submission fails and the report setting changes
 	await vi.waitFor(() => expect(sent.join()).toContain("Retried report sent"));
 	await vi.waitFor(async () => {
 		const route = await runInDurableObject(await main(), (_agent, { storage }) =>
-			new Runs(storage, { run: 1, day: 1 }, {}, "UTC").backgroundModel(
-				`schedule:${job.id}:${time}`,
-				"schedule",
-			),
+			new Runs(storage, { run: 1, day: 1 }, {}, "UTC").backgroundModel(run, "schedule"),
 		);
 		expect(route).toMatchObject({ primary: specific });
 	});
