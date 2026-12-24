@@ -15,6 +15,7 @@
 	"dependencies": {
 		"@ai-sdk/anthropic": "4.0.127",
 		"@ai-sdk/elevenlabs": "3.0.103",
+		"@cfworker/json-schema": "4.1.9",
 		"@chat-adapter/telegram": "4.49.0",
 		"@cloudflare/computer": "0.10.0",
 		"@cloudflare/think": "0.26.0",

@@ -26,6 +26,7 @@ export const model = {
 	hold: undefined as Promise<void> | ((prompt: string) => Promise<void> | undefined) | undefined,
 	// Input tokens that each call reports.
 	inputTokens: 1,
+	truncate: undefined as ((prompt: string) => boolean) | undefined,
 };
 
 type Chunk =
@@ -105,7 +106,9 @@ function fakeModel() {
 							type: "finish",
 							finishReason: !Array.isArray(answer)
 								? { unified: "tool-calls", raw: "tool_use" }
-								: { unified: "stop", raw: "end_turn" },
+								: model.truncate?.(serialized)
+									? { unified: "length", raw: "max_tokens" }
+									: { unified: "stop", raw: "end_turn" },
 							usage: {
 								inputTokens: {
 									total: model.inputTokens,
@@ -269,6 +272,7 @@ export function resetFakes() {
 		model.respond = undefined;
 		model.hold = undefined;
 		model.inputTokens = 1;
+		model.truncate = undefined;
 	});
 	afterEach(() => {
 		vi.unstubAllGlobals();

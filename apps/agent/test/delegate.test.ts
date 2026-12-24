@@ -3,6 +3,7 @@ import { getAgentByName } from "agents";
 import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
+import { validatedResult } from "../src/delegate-schema.ts";
 import {
 	ask,
 	command,
@@ -21,9 +22,247 @@ vi.mock("../src/model.ts", async () => ({
 resetFakes();
 
 const main = () => getAgentByName(exports.Assistant, "main");
-const start = (...tasks: Array<string>) => ({
+const migrationAgent = () => getAgentByName(exports.Assistant, "delegate-migration");
+type Task = string | { task: string; resultSchema: string };
+const start = (...tasks: Array<Task>) => ({
 	toolName: "delegate",
 	input: { request: { operation: "start", goal: "Compare hosts", tasks } },
+});
+
+const codeSchema = JSON.stringify({
+	type: "object",
+	properties: { code: { type: "string", minLength: 2 } },
+	required: ["code"],
+	additionalProperties: false,
+});
+
+it("rejects the entire batch before launch when a result schema is invalid", async () => {
+	const assistant = await main();
+	const contracts = [
+		"{",
+		'{"type":"wrong"}',
+		'{"$ref":"https://example.org/schema/PRIVATE_CONTRACT"}',
+		'{"type":"string","pattern":"(a+)+$"}',
+		'{"type":"array","items":[' + codeSchema + "]}",
+		'{"type":"object","properties":{"__proto__":{"type":"string"}}}',
+		JSON.stringify({ type: "object", required: ["missing"], properties: [] }),
+		JSON.stringify({ type: "string", description: "x".repeat(4096) }),
+		'{"type":"array","items":'.repeat(20) + codeSchema + "}".repeat(20),
+	];
+	for (const resultSchema of contracts) {
+		const result = await assistant.callSharedTool({
+			id: crypto.randomUUID(),
+			name: "delegate",
+			input: start("Would otherwise launch", { task: "Invalid schema", resultSchema }).input,
+			conversation: "main",
+			run: "messenger:schema-test",
+		});
+		expect(JSON.parse(result)).toEqual({ error: expect.stringContaining("task 2") });
+		expect(result).not.toContain("PRIVATE_CONTRACT");
+	}
+	expect(childPrompts()).toEqual([]);
+	expect(
+		await runInDurableObject(assistant, (_, { storage }) =>
+			storage.sql
+				.exec("SELECT task FROM delegations WHERE task = 'Would otherwise launch'")
+				.toArray(),
+		),
+	).toEqual([]);
+});
+
+it("combines legacy and valid JSON replies while dropping unsafe and mismatched siblings", async () => {
+	const sent = fakeTelegram();
+	const credential = "ghp_" + "d".repeat(36);
+	const combined = "Mixed delegates finished.";
+	model.toolCalls.push(
+		start(
+			"Legacy response",
+			{ task: "Valid response", resultSchema: codeSchema },
+			{ task: "Mismatched response", resultSchema: codeSchema },
+			{ task: "Unsafe response", resultSchema: codeSchema },
+		),
+	);
+	model.respond = (prompt) => {
+		if (!prompt.includes("You do one task")) {
+			return latestUserMessage(prompt).includes("Combine these results") ? combined : undefined;
+		}
+		if (prompt.includes("Legacy response")) {
+			return "Legacy sibling text.";
+		}
+		if (prompt.includes("Valid response")) {
+			return '{"code":"Valid sibling code."}';
+		}
+		if (prompt.includes("Mismatched response")) {
+			return '{"other":"PRIVATE_MISMATCH"}';
+		}
+		return String.raw`{"code":"\u0067${credential.slice(1)}"}`;
+	};
+	await deliver(update(1013, "Run mixed delegates"));
+	await vi.waitFor(() => expect(sent.join()).toContain(combined), { timeout: 10_000 });
+	const combine = model.prompts.find((prompt) =>
+		latestUserMessage(prompt).includes("Combine these results"),
+	);
+	expect(combine).toContain("Legacy sibling text.");
+	expect(combine).toContain("Valid sibling code.");
+	expect(combine).not.toContain("PRIVATE_MISMATCH");
+	expect(combine).not.toContain(credential);
+	const rows = await runInDurableObject(await main(), (_, { storage }) =>
+		storage.sql
+			.exec<{ work: string; state: string; result: string }>(
+				"SELECT work, state, result FROM delegations WHERE task IN (?, ?, ?, ?) ORDER BY rowid",
+				"Legacy response",
+				"Valid response",
+				"Mismatched response",
+				"Unsafe response",
+			)
+			.toArray(),
+	);
+	expect(rows.map(({ state }) => state)).toEqual(["completed", "completed", "failed", "failed"]);
+	expect(rows[1].result).toBe('{"code":"Valid sibling code."}');
+	expect(rows[2].result).not.toContain("PRIVATE_MISMATCH");
+	expect(rows[3].result).not.toContain(credential);
+	expect(childPrompts().find((prompt) => prompt.includes("Valid response"))).toContain(
+		"additionalProperties",
+	);
+	expect(childPrompts().find((prompt) => prompt.includes("Legacy response"))).not.toContain(
+		"additionalProperties",
+	);
+});
+
+it("discards a length-limited JSON reply even when the emitted prefix matches", async () => {
+	const sent = fakeTelegram();
+	model.toolCalls.push(start({ task: "Length-limited response", resultSchema: codeSchema }));
+	model.truncate = (prompt) =>
+		prompt.includes("You do one task") && prompt.includes("Length-limited response");
+	model.respond = (prompt) => {
+		if (prompt.includes("You do one task")) {
+			return '{"code":"PRIVATE_VALID_PREFIX"}';
+		}
+		if (latestUserMessage(prompt).includes("Combine these results")) {
+			return "Partial result rejected.";
+		}
+	};
+	await deliver(update(1014, "Run the length-limited task"));
+	await vi.waitFor(() => expect(sent.join()).toContain("Partial result rejected."), {
+		timeout: 10_000,
+	});
+	const combine = model.prompts.find((prompt) =>
+		latestUserMessage(prompt).includes("Combine these results"),
+	);
+	expect(combine).toContain("did not pass its JSON Schema contract");
+	expect(combine).not.toContain("PRIVATE_VALID_PREFIX");
+});
+
+it("validates against the parent contract even if the completion arrives with a summary", async () => {
+	const sent = fakeTelegram();
+	const gate = Promise.withResolvers<void>();
+	model.hold = (prompt) => (prompt.includes("You do one task") ? gate.promise : undefined);
+	model.toolCalls.push(start({ task: "Parent validates result", resultSchema: codeSchema }));
+	model.respond = (prompt) =>
+		latestUserMessage(prompt).includes("Combine these results")
+			? "Parent rejected result."
+			: undefined;
+	const assistant = await main();
+	let child: string | undefined;
+	try {
+		await deliver(update(1015, "Check the contract at the parent"));
+		await vi.waitFor(() => expect(childPrompts()).toHaveLength(1), { timeout: 8000 });
+		const { run, work } = await runInDurableObject(assistant, (_, { storage }) =>
+			storage.sql
+				.exec<{ run: string; work: string }>(
+					"SELECT run, work FROM delegations WHERE task = ?",
+					"Parent validates result",
+				)
+				.one(),
+		);
+		child = run;
+		await assistant.delegateFinished(
+			{ runId: run },
+			{
+				status: "completed",
+				summary: '{"other":"PRIVATE_CALLBACK"}',
+			},
+		);
+		await assistant.delegateFinished(
+			{ runId: run },
+			{
+				status: "completed",
+				summary: '{"code":"Late valid result"}',
+			},
+		);
+		const status = JSON.parse(
+			await assistant.callSharedTool({
+				id: crypto.randomUUID(),
+				name: "delegate",
+				input: { request: { operation: "status", id: work } },
+				conversation: "main",
+				run: "messenger:schema-test",
+			}),
+		);
+		expect(status).toEqual([
+			expect.objectContaining({
+				state: "failed",
+				result: expect.stringContaining("did not pass"),
+			}),
+		]);
+		expect(JSON.stringify(status)).not.toContain("PRIVATE_CALLBACK");
+		await vi.waitFor(
+			() =>
+				expect(
+					model.prompts.some((prompt) =>
+						latestUserMessage(prompt).includes("Combine these results"),
+					),
+				).toBe(true),
+			{ timeout: 10_000 },
+		);
+		expect(model.prompts.join()).not.toContain("PRIVATE_CALLBACK");
+		expect(model.prompts.join()).not.toContain("Late valid result");
+		await vi.waitFor(() => expect(sent.join()).toContain("Parent rejected result."), {
+			timeout: 10_000,
+		});
+	} finally {
+		if (child) {
+			await assistant.cancelAgentTool(child);
+		}
+		gate.resolve();
+	}
+});
+
+it.each([
+	["fenced JSON", '```json\n{"code":"valid"}\n```'],
+	["incomplete JSON", '{"code":"valid"'],
+	["oversized UTF-8 JSON", JSON.stringify({ code: "雪".repeat(7000) })],
+	["non-finite numbers in an open object", '{"code":"valid","number":1e400}'],
+	["prototype keys in an open object", '{"code":"valid","extra":{"__proto__":{}}}'],
+	["an invalid Unicode escape result", String.raw`{"code":"\ud800"}`],
+])("rejects %s", (_label, text) => {
+	expect(validatedResult('{"type":"object"}', text)).toBeUndefined();
+});
+
+it("upgrades the previous delegation table and still reports legacy rows", async () => {
+	await runInDurableObject(await migrationAgent(), (_, { storage }) => {
+		storage.sql.exec("ALTER TABLE delegations DROP COLUMN result_schema");
+		storage.sql.exec(
+			`INSERT INTO delegations (run, work, conversation, goal, parent, task, urls, state, created)
+			VALUES ('pre-upgrade', 'pre-upgrade', 'main', 'Goal', 'old-parent', 'Legacy task', '[]', 'completed', ?)`,
+			Date.now() - 2 * 24 * 60 * 60 * 1000,
+		);
+	});
+	await abortAllDurableObjects();
+	const assistant = await migrationAgent();
+	const result = await assistant.callSharedTool({
+		id: crypto.randomUUID(),
+		name: "delegate",
+		input: { request: { operation: "status", id: "pre-upgrade" } },
+		conversation: "main",
+		run: "messenger:schema-test",
+	});
+	expect(JSON.parse(result)).toMatchObject([{ task: "Legacy task", state: "completed" }]);
+	expect(
+		await runInDurableObject(assistant, (_, { storage }) =>
+			storage.sql.exec("SELECT result_schema FROM delegations WHERE run = 'pre-upgrade'").one(),
+		),
+	).toEqual({ result_schema: null });
 });
 const childPrompts = () => model.prompts.filter((prompt) => prompt.includes("You do one task"));
 function latestUserMessage(prompt: string) {
@@ -237,7 +476,7 @@ it("finishes once when a restart cuts the children off", { timeout: 60_000 }, as
 
 it("drops late results after a cancel", async () => {
 	fakeTelegram();
-	model.toolCalls.push(start("Task E", "Task F"));
+	model.toolCalls.push(start("Task E", { task: "Task F", resultSchema: codeSchema }));
 	const gate = Promise.withResolvers<void>();
 	model.hold = (prompt) => (prompt.includes("You do one task") ? gate.promise : undefined);
 	await deliver(update(1003, "Compare once more"));
@@ -284,23 +523,39 @@ it(
 	async () => {
 		const sent = fakeTelegram();
 		await runInDurableObject(await main(), (_instance, { storage }) => {
-			for (const task of ["Orphan task E", "Orphan task F"]) {
+			for (const [task, schema] of [
+				["Orphan task E", null],
+				["Orphan task F", codeSchema],
+			] as const) {
 				storage.sql.exec(
-					`INSERT INTO delegations (run, work, conversation, goal, parent, task, urls, created)
-				VALUES (?, 'orphans', 'main', 'Compare hosts', 'orphan-parent', ?, '[]', ?)`,
+					`INSERT INTO delegations (run, work, conversation, goal, parent, task, urls, result_schema, created)
+				VALUES (?, 'orphans', 'main', 'Compare hosts', 'orphan-parent', ?, '[]', ?, ?)`,
 					`delegate:${crypto.randomUUID()}`,
 					task,
+					schema,
 					Date.now(),
 				);
 			}
 		});
 		await abortAllDurableObjects();
-		model.answer = "orphans combined";
+		model.respond = (prompt) => {
+			if (!prompt.includes("You do one task")) {
+				return "orphans combined";
+			}
+			return prompt.includes("Orphan task F")
+				? '{"code":"Recovered JSON result."}'
+				: "Recovered text result.";
+		};
 		const woken = Date.now();
 		await runInDurableObject(await main(), () => {});
 		expect(Date.now() - woken).toBeLessThan(5000);
 		await vi.waitFor(() => expect(sent.join()).toContain("orphans combined"), { timeout: 20_000 });
 		expect(sent.filter((body) => body.includes("orphans combined"))).toHaveLength(1);
+		const combine = model.prompts.find((prompt) =>
+			latestUserMessage(prompt).includes("Combine these results"),
+		);
+		expect(combine).toContain("Recovered JSON result.");
+		expect(combine).toContain("Recovered text result.");
 	},
 );
 
