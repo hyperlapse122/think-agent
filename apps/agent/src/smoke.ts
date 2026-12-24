@@ -5,7 +5,11 @@ import { secretsMatch } from "./telegram.ts";
 import { primarySearch } from "./web.ts";
 
 export const SMOKE_PATH = "/owner/smoke";
-const CHECKPOINTS_MEDIA_TYPE = "application/vnd.think-agent.checkpoints-smoke+json";
+type Fixture = "checkpoints" | "transcript";
+const fixtureMediaTypes = new Map<string, Fixture>([
+	["application/vnd.think-agent.checkpoints-smoke+json", "checkpoints"],
+	["application/vnd.think-agent.transcript-smoke+json", "transcript"],
+]);
 
 const TIMEOUT_MS = 15_000;
 type Status = "ok" | "failed";
@@ -34,7 +38,7 @@ async function checkMemory(brain: NonNullable<Env["SECOND_BRAIN"]>, workspace: s
 export async function smokeCheck(
 	request: Request,
 	env: Env,
-	runCheckpoints: (release: string) => Promise<boolean>,
+	runFixture: Record<Fixture, (release: string) => Promise<boolean>>,
 ) {
 	const headers = { "cache-control": "no-store" };
 	const secret = env.OWNER_CLIENT_SECRET;
@@ -48,11 +52,12 @@ export async function smokeCheck(
 	if (!release || request.headers.get("if-match") !== `"${release}"`) {
 		return new Response(null, { status: 412, headers });
 	}
-	if (request.headers.get("accept") === CHECKPOINTS_MEDIA_TYPE) {
-		const checkpoints = await probe(() => runCheckpoints(release));
+	const fixture = fixtureMediaTypes.get(request.headers.get("accept") ?? "");
+	if (fixture) {
+		const verdict = await probe(() => runFixture[fixture](release));
 		return Response.json(
-			{ release, checks: { checkpoints } },
-			{ status: checkpoints === "ok" ? 200 : 503, headers },
+			{ release, checks: { [fixture]: verdict } },
+			{ status: verdict === "ok" ? 200 : 503, headers },
 		);
 	}
 

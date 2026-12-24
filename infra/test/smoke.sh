@@ -27,18 +27,30 @@ case "$*" in
 	IFS= read -r authorization
 	[[ $authorization == 'Authorization: Bearer test-secret' && $* == *'If-Match: "test-sha"'* ]]
 	[[ $* == *'--header @-'* && $* == *"--proto =https"* && $* != *'test-secret'* ]]
-	if [[ $* == *'Accept: application/vnd.think-agent.checkpoints-smoke+json'* ]]; then
-		[[ -s $attempts ]]
-		echo checkpoint >>"$checkpoint_attempts"
-		case ${CHECKPOINT_PROBE:-ok} in
-			ok) printf '{"release":"test-sha","checks":{"checkpoints":"ok"}}\n200' ;;
-			failed) printf '{"release":"test-sha","checks":{"checkpoints":"failed"}}\n503' ;;
+	fixture=
+	case $* in
+		*'Accept: application/vnd.think-agent.checkpoints-smoke+json'*)
+			fixture=checkpoints
+			verdict=${CHECKPOINT_PROBE:-ok}
+			[[ -s $attempts ]]
+			;;
+		*'Accept: application/vnd.think-agent.transcript-smoke+json'*)
+			fixture=transcript
+			verdict=${TRANSCRIPT_PROBE:-ok}
+			[[ -s $checkpoint_attempts ]]
+			;;
+	esac
+	if [[ -n $fixture ]]; then
+		echo "$fixture" >>"$MOCK_DIR/$fixture-attempts"
+		case $verdict in
+			ok) printf '{"release":"test-sha","checks":{"%s":"ok"}}\n200' "$fixture" ;;
+			failed) printf '{"release":"test-sha","checks":{"%s":"failed"}}\n503' "$fixture" ;;
 			stale) printf '\n412' ;;
-			wrong-release) printf '{"release":"old","checks":{"checkpoints":"ok"}}\n200' ;;
-			unexpected-status) printf '{"release":"test-sha","checks":{"checkpoints":"ok"}}\n503' ;;
-			false-pass) printf '{"release":"test-sha","checks":{"checkpoints":"failed"}}\n200' ;;
-			extra-fields) printf '{"release":"test-sha","checks":{"checkpoints":"ok"},"error":"private detail"}\n200' ;;
-			extra-document) printf '{"release":"test-sha","checks":{"checkpoints":"ok"}}\nnull\n200' ;;
+			wrong-release) printf '{"release":"old","checks":{"%s":"ok"}}\n200' "$fixture" ;;
+			unexpected-status) printf '{"release":"test-sha","checks":{"%s":"ok"}}\n503' "$fixture" ;;
+			false-pass) printf '{"release":"test-sha","checks":{"%s":"failed"}}\n200' "$fixture" ;;
+			extra-fields) printf '{"release":"test-sha","checks":{"%s":"ok"},"error":"private detail"}\n200' "$fixture" ;;
+			extra-document) printf '{"release":"test-sha","checks":{"%s":"ok"}}\nnull\n200' "$fixture" ;;
 			invalid) printf 'private detail\n200' ;;
 			timeout) exit 28 ;;
 			*) exit 92 ;;
@@ -71,7 +83,9 @@ MOCK
 printf '#!/usr/bin/env bash\nexit 0\n' >"$mock_dir/sleep"
 chmod +x "$mock_dir/curl" "$mock_dir/sleep"
 export attempts="$mock_dir/attempts"
-export checkpoint_attempts="$mock_dir/checkpoint-attempts"
+export MOCK_DIR="$mock_dir"
+export checkpoint_attempts="$mock_dir/checkpoints-attempts"
+export transcript_attempts="$mock_dir/transcript-attempts"
 export GITHUB_STEP_SUMMARY="$mock_dir/step-summary"
 
 origin=https://worker.test
@@ -89,6 +103,7 @@ webhook_info() {
 run_smoke() {
 	: >"$attempts"
 	: >"$checkpoint_attempts"
+	: >"$transcript_attempts"
 	: >"$GITHUB_STEP_SUMMARY"
 	WEBHOOK_INFO=$1 bash "$smoke" "$origin" test-sha
 }
@@ -105,8 +120,13 @@ expect_success() {
 		echo "$label should record a release-matched checkpoint pass" >&2
 		exit 1
 	fi
-	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`" ]]
-	[[ $(wc -l <"$checkpoint_attempts") == 1 ]]
+	local transcript='{"release":"test-sha","checks":{"transcript":"ok"}}'
+	if [[ $output != *"Transcript smoke: $transcript"* ]]; then
+		echo "$label should record a release-matched transcript pass" >&2
+		exit 1
+	fi
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`" ]]
+	[[ $(wc -l <"$checkpoint_attempts") == 1 && $(wc -l <"$transcript_attempts") == 1 ]]
 }
 
 expect_failure() {
@@ -134,14 +154,24 @@ PROBE=stale expect_failure 'Persistent release mismatch' "$healthy" 'HTTP 412'
 for probe in auth unexpected timeout wrong-release provider-error; do
 	PROBE=$probe expect_failure "$probe" "$healthy" 'Worker'
 	[[ $(wc -l <"$attempts") == 1 ]]
-	[[ ! -s $checkpoint_attempts && ! -s $GITHUB_STEP_SUMMARY ]]
+	[[ ! -s $checkpoint_attempts && ! -s $transcript_attempts && ! -s $GITHUB_STEP_SUMMARY ]]
 done
 failure_evidence='{"release":"test-sha","checks":{"checkpoints":"failed"}}'
 CHECKPOINT_PROBE=failed expect_failure 'Checkpoint restore failed' "$healthy" "Checkpoint smoke: $failure_evidence"
-[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$failure_evidence\`" ]]
+[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$failure_evidence\`" && ! -s $transcript_attempts ]]
 for probe in stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
 	CHECKPOINT_PROBE=$probe expect_failure "$probe" "$healthy" 'Checkpoint smoke'
 	[[ $(wc -l <"$attempts") == 1 && $(wc -l <"$checkpoint_attempts") == 1 ]]
-	[[ ! -s $GITHUB_STEP_SUMMARY ]]
+	[[ ! -s $GITHUB_STEP_SUMMARY && ! -s $transcript_attempts ]]
+done
+checkpoint_evidence='{"release":"test-sha","checks":{"checkpoints":"ok"}}'
+checkpoint_summary="Checkpoint smoke: \`$checkpoint_evidence\`"
+transcript_failure='{"release":"test-sha","checks":{"transcript":"failed"}}'
+TRANSCRIPT_PROBE=failed expect_failure 'Transcript match failed' "$healthy" "Transcript smoke: $transcript_failure"
+[[ $(cat "$GITHUB_STEP_SUMMARY") == "$checkpoint_summary"$'\n'"Transcript smoke: \`$transcript_failure\`" ]]
+for probe in stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
+	TRANSCRIPT_PROBE=$probe expect_failure "$probe" "$healthy" 'Transcript smoke'
+	[[ $(wc -l <"$transcript_attempts") == 1 ]]
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "$checkpoint_summary" ]]
 done
 echo 'Deploy smoke checks passed.'

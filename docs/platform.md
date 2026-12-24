@@ -188,6 +188,14 @@ Success returns HTTP 200 and `{"release":"<release-sha>","checks":{"checkpoints"
 
 The check runs `Checkpoints` in the SQLite workspace of a dedicated Durable Object. It compares synthetic changes, restores original text and binary bytes, and uses the inverse checkpoint to recover the edits. The same check verifies added and deleted files in both directions. All requests use one fixed workspace. Query parameters and request bodies play no part in the check. The object clears the workspace after each run and schedules cleanup before writing files so an interrupted run can be removed. The probe uses local Git and SQLite only.
 
+### Transcript search smoke check
+
+Deploy runs the transcript probe after the checkpoint probe. The probe writes two synthetic turns through the Cloudflare Sessions capability that Think uses for storage. It calls `Transcript.search` for a case-insensitive marker, a Korean marker followed by a particle, and an absent marker. Both positive searches must return exactly the expected role, turn text, and adjacent turn. The absent search must return zero matches.
+
+The probe uses one fixed `TranscriptSmoke` Durable Object in its own SQLite namespace. It takes no fixture input from requests and uses no owner conversations or external services. The object serializes runs and clears storage after each one. It arms a 60-second cleanup alarm before writing so interrupted runs can be cleared.
+
+To rerun this probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.transcript-smoke+json`. A pass returns HTTP 200 and `{"release":"<release-sha>","checks":{"transcript":"ok"}}`. HTTP 503 reports `transcript: "failed"`. Deploy fails on a failed probe or an invalid response. The job log and step summary record only the verified release and status.
+
 ### Releases
 
 Before publishing, the live tool-choice check runs two page lookups and two controls with Claude Sonnet 5.6. Each lookup gets two model calls and each control gets one. The check counts the full prompt before each call and rejects estimates over 11,600 input tokens. It caps each response at 512 tokens and permits only five-minute cache writes.

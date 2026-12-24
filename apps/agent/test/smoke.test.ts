@@ -3,6 +3,7 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { Checkpoints } from "../src/checkpoints.ts";
+import { Transcript } from "../src/transcript.ts";
 import { spyOnGateway } from "./harness.ts";
 
 const checks = {
@@ -11,27 +12,29 @@ const checks = {
 	search: "ok",
 };
 
-function smoke(secret?: string, release = env.RELEASE_SHA, checkpoints = false) {
+function smoke(secret?: string, release = env.RELEASE_SHA, fixture?: "checkpoints" | "transcript") {
 	const headers = new Headers({ "if-match": `"${release}"` });
-	if (checkpoints) {
-		headers.set("accept", "application/vnd.think-agent.checkpoints-smoke+json");
+	if (fixture) {
+		headers.set("accept", `application/vnd.think-agent.${fixture}-smoke+json`);
 	}
 	if (secret !== undefined) {
 		headers.set("authorization", `Bearer ${secret}`);
 	}
 	return exports.default.fetch(
-		checkpoints
-			? "https://agent.test/owner/smoke?workspace=main"
-			: "https://agent.test/owner/smoke",
+		fixture ? "https://agent.test/owner/smoke?workspace=main" : "https://agent.test/owner/smoke",
 		{
 			method: "POST",
 			headers,
-			body: checkpoints ? '{"workspace":"main","path":"/workspace/owner.txt"}' : undefined,
+			body: fixture ? '{"workspace":"main","path":"/workspace/owner.txt"}' : undefined,
 		},
 	);
 }
 
 afterEach(() => vi.restoreAllMocks());
+
+function transcriptSmoke() {
+	return smoke("client-secret", env.RELEASE_SHA, "transcript");
+}
 
 it("runs concurrent and repeated checkpoint checks without touching the owner's workspace or services", async () => {
 	const main = await getAgentByName(exports.Assistant, "main");
@@ -49,10 +52,13 @@ it("runs concurrent and repeated checkpoint checks without touching the owner's 
 	await env.SECOND_BRAIN?.call("test_requests", {});
 	try {
 		const concurrent = await Promise.all([
-			smoke("client-secret", env.RELEASE_SHA, true),
-			smoke("client-secret", env.RELEASE_SHA, true),
+			smoke("client-secret", env.RELEASE_SHA, "checkpoints"),
+			smoke("client-secret", env.RELEASE_SHA, "checkpoints"),
 		]);
-		for (const response of [...concurrent, await smoke("client-secret", env.RELEASE_SHA, true)]) {
+		for (const response of [
+			...concurrent,
+			await smoke("client-secret", env.RELEASE_SHA, "checkpoints"),
+		]) {
 			expect(response.status).toBe(200);
 			expect(response.headers.get("cache-control")).toBe("no-store");
 			expect(await response.json()).toEqual({
@@ -86,9 +92,9 @@ it("rejects unauthorized and stale checkpoint checks without opening or resettin
 	});
 	try {
 		const responses = await Promise.all([
-			smoke(undefined, env.RELEASE_SHA, true),
-			smoke("wrong", env.RELEASE_SHA, true),
-			smoke("client-secret", "stale", true),
+			smoke(undefined, env.RELEASE_SHA, "checkpoints"),
+			smoke("wrong", env.RELEASE_SHA, "checkpoints"),
+			smoke("client-secret", "stale", "checkpoints"),
 		]);
 		expect(responses.map(({ status }) => status)).toEqual([401, 401, 412]);
 		for (const response of responses) {
@@ -115,7 +121,7 @@ it("returns a sanitized failure, clears fixture storage, and can retry", async (
 	const diff = vi
 		.spyOn(Checkpoints.prototype, "diff")
 		.mockRejectedValueOnce(new Error("private workspace failure"));
-	const response = await smoke("client-secret", env.RELEASE_SHA, true);
+	const response = await smoke("client-secret", env.RELEASE_SHA, "checkpoints");
 	expect(response.status).toBe(503);
 	expect(response.headers.get("cache-control")).toBe("no-store");
 	expect(await response.json()).toEqual({
@@ -124,7 +130,7 @@ it("returns a sanitized failure, clears fixture storage, and can retry", async (
 	});
 	expect(diff).toHaveBeenCalledTimes(1);
 	await expectCleared();
-	expect((await smoke("client-secret", env.RELEASE_SHA, true)).status).toBe(200);
+	expect((await smoke("client-secret", env.RELEASE_SHA, "checkpoints")).status).toBe(200);
 	await expectCleared();
 });
 
@@ -215,3 +221,120 @@ it("reports each failed dependency without returning upstream errors", async () 
 		await env.SECOND_BRAIN?.call("test_outage", {});
 	}
 });
+
+it("runs concurrent and repeated transcript checks in a separate namespace", async () => {
+	const owner = await getAgentByName(exports.Assistant, "main");
+	const named = await getAgentByName(exports.Assistant, "transcript-smoke");
+	const seed = (stub: typeof owner) =>
+		runInDurableObject(stub, async ({ session }) => {
+			const { message } = await session.appendMessage({
+				id: "owner-sentinel",
+				role: "user",
+				parts: [{ type: "text", text: "Owner transcript sentinel" }],
+			});
+			return message;
+		});
+	const ownerMessage = await seed(owner);
+	const namedMessage = await seed(named);
+	const gateway = spyOnGateway().mockRejectedValue(new Error("Unexpected gateway call"));
+	const search = vi
+		.spyOn(env.AI, "websearch")
+		.mockRejectedValue(new Error("Unexpected search call"));
+	const outbound = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected fetch"));
+	await env.SECOND_BRAIN?.call("test_requests", {});
+	const concurrent = await Promise.all([transcriptSmoke(), transcriptSmoke()]);
+	for (const response of [...concurrent, await transcriptSmoke()]) {
+		expect(response.status).toBe(200);
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(await response.json()).toEqual({
+			release: env.RELEASE_SHA,
+			checks: { transcript: "ok" },
+		});
+	}
+	expect(gateway).not.toHaveBeenCalled();
+	expect(search).not.toHaveBeenCalled();
+	expect(outbound).not.toHaveBeenCalled();
+	expect((await env.SECOND_BRAIN?.call("test_requests", {}))?.text).toBe("[]");
+	await runInDurableObject(owner, async ({ session }) => {
+		expect(await session.getHistory()).toEqual([ownerMessage]);
+	});
+	await runInDurableObject(named, async ({ session }) => {
+		expect(await session.getHistory()).toEqual([namedMessage]);
+	});
+});
+
+it("rejects unauthenticated or stale transcript checks before touching the fixture", async () => {
+	const fixture = exports.TranscriptSmoke.getByName("transcript-smoke");
+	await runInDurableObject(fixture, async (_, { storage }) => {
+		await storage.put("interrupted", "synthetic marker");
+		await storage.setAlarm(Date.now() + 60_000);
+	});
+	const denied = await Promise.all([
+		smoke(undefined, env.RELEASE_SHA, "transcript"),
+		smoke("wrong", env.RELEASE_SHA, "transcript"),
+		smoke("client-secret", "stale", "transcript"),
+	]);
+	expect(denied.map(({ status }) => status)).toEqual([401, 401, 412]);
+	for (const response of denied) {
+		expect(await response.text()).toBe("");
+	}
+	expect(await fixture.run("stale")).toBe(false);
+	await runInDurableObject(fixture, async (_, { storage }) => {
+		expect(await storage.get("interrupted")).toBe("synthetic marker");
+	});
+	expect(await runDurableObjectAlarm(fixture)).toBe(true);
+	await runInDurableObject(fixture, async (_, { storage }) => {
+		expect(await storage.get("interrupted")).toBeUndefined();
+		expect(await storage.getAlarm()).toBeNull();
+	});
+});
+
+it.each(["missing", "wrong-role", "extra", "false-positive", "error"])(
+	"fails closed and clears transcript storage on %s",
+	async (failure) => {
+		const fixture = exports.TranscriptSmoke.getByName("transcript-smoke");
+		const expectCleared = () =>
+			runInDurableObject(fixture, async (_, { storage }) => {
+				expect(
+					storage.sql.exec("SELECT name FROM sqlite_master WHERE name NOT LIKE '_cf_%'").toArray(),
+				).toEqual([]);
+				expect(await storage.getAlarm()).toBeNull();
+			});
+		const search = Transcript.prototype.search;
+		const stub = vi.spyOn(Transcript.prototype, "search").mockImplementation(function (
+			this: Transcript,
+			query,
+			limit,
+		) {
+			const matches = search.call(this, query, limit);
+			const [match] = matches;
+			if (failure === "false-positive" && query.startsWith("absent-")) {
+				return search.call(this, query.replace("absent-", "smoke-"), limit);
+			}
+			if (match && query.startsWith("검색표식")) {
+				switch (failure) {
+					case "missing":
+						return [];
+					case "wrong-role":
+						return [{ ...match, role: "user" }];
+					case "extra":
+						return [match, { ...match, text: "private unexpected match" }];
+					case "error":
+						throw new Error("private transcript failure");
+				}
+			}
+			return matches;
+		});
+		const response = await transcriptSmoke();
+		stub.mockRestore();
+		expect(response.status).toBe(503);
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(await response.json()).toEqual({
+			release: env.RELEASE_SHA,
+			checks: { transcript: "failed" },
+		});
+		await expectCleared();
+		expect((await transcriptSmoke()).status).toBe(200);
+		await expectCleared();
+	},
+);
