@@ -172,7 +172,9 @@ replace the Assistant namespace or rotate bot credentials during rollback.
 
 ### Checkpoint smoke check
 
-Set `WORKER_ORIGIN` to the deployed HTTPS origin and `EXPECTED_SHA` to the release commit. Run the checkpoint check with the deployed `OWNER_CLIENT_SECRET` in the environment.
+Deploy runs the checkpoint probe after the dependency smoke check. The probe sends one request with the checkpoint media type and the same release and credential. It records the verified release and checkpoint status in the log and step summary. A failed, mismatched, or invalid response fails the Deploy step.
+
+To repeat just the checkpoint probe, set `WORKER_ORIGIN` to the deployed HTTPS origin and `EXPECTED_SHA` to the release commit. Use the deployed `OWNER_CLIENT_SECRET` in the environment.
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$OWNER_CLIENT_SECRET" |

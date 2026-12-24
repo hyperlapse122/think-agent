@@ -93,3 +93,34 @@ if [[ $status != 200 ]] || ! jq -e --arg memory "$memory" \
 	echo "Worker dependency verification failed" >&2
 	exit 1
 fi
+
+if ! result=$(
+	printf 'Authorization: Bearer %s\n' "$OWNER_CLIENT_SECRET" |
+		curl -qs --proto '=https' --max-time 35 --header @- \
+			--header "If-Match: \"$expected\"" \
+			--header 'Accept: application/vnd.think-agent.checkpoints-smoke+json' \
+			-X POST -w '\n%{http_code}' "$origin/owner/smoke"
+); then
+	echo "Checkpoint smoke could not reach the Worker" >&2
+	exit 1
+fi
+
+case ${result##*$'\n'} in
+	200) checkpoints=ok ;;
+	503) checkpoints=failed ;;
+	*) echo "Checkpoint smoke received an unexpected HTTP status" >&2; exit 1 ;;
+esac
+
+if ! evidence=$(jq -ces --arg release "$expected" --arg checkpoints "$checkpoints" '
+	select(length == 1) | .[0]
+	| select(. == {release: $release, checks: {checkpoints: $checkpoints}})
+' <<<"${result%$'\n'*}" 2>/dev/null); then
+	echo "Checkpoint smoke received an invalid release or response" >&2
+	exit 1
+fi
+
+printf 'Checkpoint smoke: %s\n' "$evidence"
+if [[ -n ${GITHUB_STEP_SUMMARY-} ]]; then
+	printf "Checkpoint smoke: \`%s\`\n" "$evidence" >>"$GITHUB_STEP_SUMMARY"
+fi
+[[ $checkpoints == ok ]]

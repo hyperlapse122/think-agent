@@ -45,6 +45,18 @@ run "without_optional_secrets" {
     condition     = local.provider_slugs == toset(["anthropic", "exa"])
     error_message = "The gateway must get no entry for a key that is empty."
   }
+
+  assert {
+    condition = cloudflare_worker_version.agent.deploy && cloudflare_worker_version.agent.migrations == null && alltrue([
+      for name in ["Assistant", "CheckpointSmoke"] : try(
+        cloudflare_worker_version.agent.exports[name].type == "durable-object" &&
+        cloudflare_worker_version.agent.exports[name].storage == "sqlite" &&
+        cloudflare_worker_version.agent.exports[name].state == "created",
+        false,
+      )
+    ])
+    error_message = "The deployed version must declare Assistant and CheckpointSmoke as live SQLite exports on the same Worker."
+  }
 }
 
 run "with_an_elevenlabs_key" {
