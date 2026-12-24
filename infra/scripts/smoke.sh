@@ -241,7 +241,7 @@ check_fixture() {
 			| select(. == ($expected + {stage: $stage}))
 		elif $fixture == "transcript" and $verdict == "failed" and has("stage") then
 			.stage as $stage
-			| select(["release", "reset", "alarm", "sessions", "append", "english", "korean", "absent", "cleanup", "rpc"] | any(. == $stage))
+			| select(["release", "reset", "alarm", "sessions", "append", "english", "korean", "absent", "usage", "cleanup", "rpc"] | any(. == $stage))
 			| select(. == ($expected + {stage: $stage}))
 		else select(. == $expected) end
 	' <<<"${result%$'\n'*}" 2>/dev/null); then

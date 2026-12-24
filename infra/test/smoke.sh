@@ -135,6 +135,7 @@ case "$*" in
 			approval-private) printf '{"release":"test-sha","checks":{"approvals":"failed"},"stage":"private detail"}\n503' ;;
 			approval-pass) printf '{"release":"test-sha","checks":{"approvals":"ok"},"stage":"park"}\n200' ;;
 			transcript-staged) printf '{"release":"test-sha","checks":{"transcript":"failed"},"stage":"korean"}\n503' ;;
+			transcript-usage) printf '{"release":"test-sha","checks":{"transcript":"failed"},"stage":"usage"}\n503' ;;
 			invalid-stage) printf '{"release":"test-sha","checks":{"transcript":"failed"},"stage":"private detail"}\n503' ;;
 			stage-on-pass) printf '{"release":"test-sha","checks":{"transcript":"ok"},"stage":"korean"}\n200' ;;
 			stale) printf '\n412' ;;
@@ -362,6 +363,10 @@ TRANSCRIPT_PROBE=failed expect_failure 'Transcript match failed' "$healthy" "Tra
 staged_failure='{"release":"test-sha","checks":{"transcript":"failed"},"stage":"korean"}'
 TRANSCRIPT_PROBE=transcript-staged expect_failure 'Transcript stage' "$healthy" "Transcript smoke: $staged_failure"
 [[ $(cat "$GITHUB_STEP_SUMMARY") == "$checkpoint_summary"$'\n'"Transcript smoke: \`$staged_failure\`" ]]
+[[ $(wc -l <"$transcript_attempts") == 1 ]]
+usage_failure='{"release":"test-sha","checks":{"transcript":"failed"},"stage":"usage"}'
+TRANSCRIPT_PROBE=transcript-usage expect_failure 'Mixed usage stage' "$healthy" "Transcript smoke: $usage_failure"
+[[ $(cat "$GITHUB_STEP_SUMMARY") == "$checkpoint_summary"$'\n'"Transcript smoke: \`$usage_failure\`" ]]
 [[ $(wc -l <"$transcript_attempts") == 1 ]]
 for probe in invalid-stage stage-on-pass stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
 	TRANSCRIPT_PROBE=$probe expect_failure "$probe" "$healthy" 'Transcript smoke'
