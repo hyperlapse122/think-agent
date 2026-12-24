@@ -237,6 +237,8 @@ check_fixture() {
 			.stage as $stage
 			| select(["release","identity","alarm","reset","setup","submit","park","notice","queue",
 				"authorization","expired","approved","rejected","decision","apply","settle","effects","replay",
+				"edit-setup","edit-review","edit-rejected","edit-binding","edit-revoked","edit-competing",
+				"edit-receipt","edit-replay",
 				"cleanup","rpc"] | any(. == $stage))
 			| select(. == ($expected + {stage: $stage}))
 		elif $fixture == "transcript" and $verdict == "failed" and has("stage") then

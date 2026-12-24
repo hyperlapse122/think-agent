@@ -1,3 +1,4 @@
+import { Workspace } from "@cloudflare/computer";
 import { getAgentByName } from "agents";
 import { stepCountIs, streamText, tool } from "ai";
 import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
@@ -9,7 +10,9 @@ import { Approvals } from "../src/approvals.ts";
 import { Checkpoints } from "../src/checkpoints.ts";
 import { ConversationSmokeFacet } from "../src/conversation-smoke.ts";
 import { Conversations } from "../src/conversations.ts";
+import { readWorkspaceFile } from "../src/delegate-files.ts";
 import { Delegations } from "../src/delegate.ts";
+import { EDIT_SMOKE_FACET } from "../src/delegated-edit-smoke.ts";
 import { Deliveries } from "../src/deliveries.ts";
 import { EventSmoke } from "../src/event-smoke.ts";
 import { MCP_GRANT_SMOKE } from "../src/mcp-grant-smoke.ts";
@@ -1993,6 +1996,76 @@ function approvalSmoke() {
 	return smoke("client-secret", env.RELEASE_SHA, "approvals");
 }
 
+it("fails the approval probe if the delegated edit preview omits the exact source", async () => {
+	const preview = Delegations.prototype.editPreview;
+	vi.spyOn(Delegations.prototype, "editPreview").mockImplementationOnce(function (
+		this: Delegations,
+		...args
+	) {
+		const offer = preview.apply(this, args);
+		return offer && { ...offer, text: "Incomplete preview" };
+	});
+	const response = await approvalSmoke();
+	expect(response.status).toBe(503);
+	expect(await response.json()).toEqual({
+		release: env.RELEASE_SHA,
+		checks: { approvals: "failed" },
+		stage: "edit-review",
+	});
+	await expectApprovalFixtureClean();
+	vi.restoreAllMocks();
+	expect((await approvalSmoke()).status).toBe(200);
+});
+
+it("fails the approval probe and rolls back the workspace when the success receipt cannot commit", async () => {
+	let workspace: Workspace | undefined;
+	const provider = Workspace.prototype.provider;
+	vi.spyOn(Workspace.prototype, "provider").mockImplementation(function (this: Workspace) {
+		workspace = this;
+		return provider.call(this);
+	});
+	const apply = Delegations.prototype.applyEdit;
+	const rollback: Array<{ unchanged: boolean; receipts: Array<string> }> = [];
+	vi.spyOn(Delegations.prototype, "applyEdit").mockImplementation(function (
+		this: Delegations,
+		...args
+	) {
+		if (!workspace) {
+			throw new Error("Missing synthetic workspace");
+		}
+		workspace.db.run(`CREATE TRIGGER IF NOT EXISTS fail_edit_receipt
+			BEFORE INSERT ON delegation_edit_receipts WHEN NEW.text LIKE 'Changed workspace file%'
+			BEGIN SELECT RAISE(ABORT, 'private receipt error'); END`);
+		const read = () => workspace && readWorkspaceFile(workspace, {}, "/workspace/parcel.txt", true);
+		const before = read();
+		const result = apply.apply(this, args);
+		if (result === "No workspace file changed. The workspace write failed.") {
+			const after = read();
+			rollback.push({
+				unchanged:
+					before !== undefined && before.revision === after?.revision && before.text === after.text,
+				receipts: this.recentEditOutcomes()
+					.filter(({ run }) => run === args[1])
+					.map(({ text }) => text),
+			});
+		}
+		return result;
+	});
+	const response = await approvalSmoke();
+	expect(response.status).toBe(503);
+	expect(await response.json()).toEqual({
+		release: env.RELEASE_SHA,
+		checks: { approvals: "failed" },
+		stage: "edit-receipt",
+	});
+	expect(rollback).toEqual([
+		{ unchanged: true, receipts: ["No workspace file changed. The workspace write failed."] },
+	]);
+	await expectApprovalFixtureClean();
+	vi.restoreAllMocks();
+	expect((await approvalSmoke()).status).toBe(200);
+});
+
 it("runs the synthetic approval probe concurrently without calling providers", async () => {
 	const gateway = spyOnGateway().mockRejectedValue(new Error("Unexpected gateway call"));
 	const search = vi.spyOn(env.AI, "websearch").mockRejectedValue(new Error("Unexpected search"));
@@ -2128,6 +2201,7 @@ it("clears interrupted approval state through the scheduled cleanup", async () =
 	await runInDurableObject(fixture, async (instance, { storage }) => {
 		storage.sql.exec("CREATE TABLE approvals (synthetic_marker TEXT)");
 		await instance.dynamicAgents.get(ApprovalSmokeFacet, "approval-smoke");
+		await instance.dynamicAgents.get(ApprovalSmokeFacet, EDIT_SMOKE_FACET);
 		await instance.schedule(0, "clearInterruptedFixture", null);
 	});
 	await vi.waitFor(expectApprovalFixtureClean);

@@ -1,9 +1,18 @@
 import { action, Think } from "@cloudflare/think";
+import type { TurnContext } from "@cloudflare/think";
 import { Agent } from "agents";
 import type { LanguageModel } from "ai";
 import { z } from "zod";
 import { Approvals } from "./approvals.ts";
 import type { ApprovalDecision } from "./approvals.ts";
+import { delegatedEditAction, editApprovalTurn } from "./delegate-edit-action.ts";
+import { FILE_EDIT_ACTION, FILE_EDIT_TURN } from "./delegate-files.ts";
+import {
+	EDIT_SMOKE_FACET,
+	editSmokeStages,
+	exerciseDelegatedEdits,
+	waitFor,
+} from "./delegated-edit-smoke.ts";
 import type { Outgoing } from "./deliveries.ts";
 import { MCP_GRANT_SMOKE, exerciseMcpGrants } from "./mcp-grant-smoke.ts";
 import { ownerPress } from "./telegram.ts";
@@ -32,6 +41,7 @@ export const approvalStages = [
 	"settle",
 	"effects",
 	"replay",
+	...editSmokeStages,
 	"cleanup",
 ] as const;
 type ApprovalStage = (typeof approvalStages)[number];
@@ -87,6 +97,8 @@ const model: LocalModel = {
 };
 
 export class ApprovalSmokeFacet extends Think<Env> {
+	private editApply?: (run: string, requestId: string, toolCallId: string) => Promise<string>;
+
 	constructor(ctx: DurableObjectState) {
 		// The SDK constrains its environment to the generated Worker type.
 		// This facet's only model and action use local code and its own storage.
@@ -98,11 +110,24 @@ export class ApprovalSmokeFacet extends Think<Env> {
 		return model;
 	}
 
-	override beforeTurn() {
+	override beforeTurn({ requestId }: TurnContext) {
+		if (this.editApply) {
+			const run = requestId?.startsWith(FILE_EDIT_TURN)
+				? requestId.slice(FILE_EDIT_TURN.length)
+				: undefined;
+			return {
+				model: editApprovalTurn(run),
+				activeTools: run ? [FILE_EDIT_ACTION] : [],
+				maxSteps: 1,
+			};
+		}
 		return { activeTools: [ACTION], maxSteps: 1 };
 	}
 
 	override getActions(): ReturnType<Think["getActions"]> {
+		if (this.editApply) {
+			return { [FILE_EDIT_ACTION]: delegatedEditAction(this.editApply) };
+		}
 		return {
 			[ACTION]: action({
 				description: "Increment the synthetic approval fixture counter.",
@@ -127,6 +152,7 @@ export class ApprovalSmokeFacet extends Think<Env> {
 			action: descriptor.action,
 			summary: descriptor.summary,
 			input: JSON.stringify(descriptor.input, null, 2),
+			toolCallId: descriptor.toolCallId,
 		}));
 		return {
 			idle,
@@ -134,17 +160,21 @@ export class ApprovalSmokeFacet extends Think<Env> {
 			effects: this.ctx.storage.kv.get<number>("effects") ?? 0,
 		};
 	}
-}
 
-async function waitFor<T>(read: () => Promise<T>, ready: (value: T) => boolean, deadline: number) {
-	while (Date.now() < deadline) {
-		const value = await read();
-		if (ready(value)) {
-			return value;
+	async runDelegatedEdits(deadline: number) {
+		try {
+			return await exerciseDelegatedEdits(
+				this.ctx.storage,
+				this,
+				(apply) => {
+					this.editApply = apply;
+				},
+				deadline,
+			);
+		} finally {
+			this.editApply = undefined;
 		}
-		await scheduler.wait(25);
 	}
-	throw new Error("Approval smoke timed out");
 }
 
 export class ApprovalSmoke extends Agent<Env> {
@@ -183,8 +213,10 @@ export class ApprovalSmoke extends Agent<Env> {
 				this.ctx.storage.kv.delete(key);
 			}
 		}
-		if (this.dynamicAgents.has(ApprovalSmokeFacet, SESSION)) {
-			await this.dynamicAgents.delete(ApprovalSmokeFacet, SESSION);
+		for (const name of [SESSION, EDIT_SMOKE_FACET]) {
+			if (this.dynamicAgents.has(ApprovalSmokeFacet, name)) {
+				await this.dynamicAgents.delete(ApprovalSmokeFacet, name);
+			}
 		}
 		this.ctx.storage.sql.exec(
 			"DROP TABLE IF EXISTS approvals; DROP TABLE IF EXISTS mcp_approval_grants",
@@ -198,9 +230,17 @@ export class ApprovalSmoke extends Agent<Env> {
 			try {
 				progress.stage = "reset";
 				await this.clearFixture();
-				return this.name === MCP_GRANT_SMOKE
-					? await exerciseMcpGrants(this.ctx.storage)
-					: await this.exercise(progress);
+				if (this.name === MCP_GRANT_SMOKE) {
+					return await exerciseMcpGrants(this.ctx.storage);
+				}
+				const deadline = Date.now() + 12_000;
+				const approval = await this.exercise(progress, deadline);
+				if (approval !== true) {
+					return approval;
+				}
+				progress.stage = "edit-setup";
+				const edits = await this.dynamicAgents.get(ApprovalSmokeFacet, EDIT_SMOKE_FACET);
+				return await edits.runDelegatedEdits(deadline);
 			} catch {
 				return progress.stage;
 			} finally {
@@ -213,10 +253,12 @@ export class ApprovalSmoke extends Agent<Env> {
 		}
 	}
 
-	private async exercise(progress: { stage: ApprovalStage }): Promise<true | ApprovalStage> {
+	private async exercise(
+		progress: { stage: ApprovalStage },
+		deadline: number,
+	): Promise<true | ApprovalStage> {
 		progress.stage = "setup";
 		const chat = await this.dynamicAgents.get(ApprovalSmokeFacet, SESSION);
-		const deadline = Date.now() + 12_000;
 		const decisions: Array<ApprovalDecision> = [];
 		const notices: Array<Outgoing> = [];
 		const approvals = new Approvals(
