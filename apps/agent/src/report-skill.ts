@@ -1,3 +1,4 @@
+import { usesReportTools } from "./report-tools.ts";
 import { pinReportSkillRead, skillRevisionSchema } from "./skills.ts";
 import type { SkillRevision, Skills } from "./skills.ts";
 
@@ -19,9 +20,7 @@ export class ReportSkill {
 	) {}
 
 	private async attachment(run: string) {
-		const submission = run.startsWith("decision-continue:")
-			? await this.host.continuation(run)
-			: run;
+		const submission = run.startsWith("schedule:") ? run : await this.host.continuation(run);
 		const schedule = submission && /^schedule:([\w-]+):(?:manual:)?\d+$/u.exec(submission)?.[1];
 		if (!submission || !schedule) {
 			return;
@@ -42,12 +41,12 @@ export class ReportSkill {
 	}
 
 	async begin(run: string | undefined, instructions: string) {
-		const attachment = run && (await this.attachment(run));
+		const attachment = usesReportTools(run) && (await this.attachment(run));
 		this.active = attachment && run ? { ...attachment, run, instructions } : undefined;
 	}
 
 	async refusal(run: string) {
-		if (!run.startsWith("schedule:") && !run.startsWith("decision-continue:")) {
+		if (!usesReportTools(run)) {
 			return;
 		}
 		const attachment = this.active?.run === run ? this.active : await this.attachment(run);

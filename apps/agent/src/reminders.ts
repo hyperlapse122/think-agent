@@ -7,6 +7,7 @@ import { blockedInstruction, INSTRUCTION_BLOCKED } from "./instruction-scan.ts";
 import type { Outgoing } from "./deliveries.ts";
 import { ownerRefusal } from "./dispatch-policy.ts";
 import type { TurnAccess } from "./dispatch-policy.ts";
+import { ReportTools } from "./report-tools.ts";
 import { skillRevisionSchema } from "./skills.ts";
 import type { Skills } from "./skills.ts";
 
@@ -182,6 +183,7 @@ export class ReminderState {
 	private mutations = Promise.resolve();
 	private readonly kv: SyncKvStorage;
 	private readonly sql: SqlStorage;
+	readonly reportTools: ReportTools;
 	private stagedLocal?: { name: string; id: string; schedule: ThinkWallClockSchedule };
 
 	constructor(
@@ -190,9 +192,11 @@ export class ReminderState {
 	) {
 		this.kv = storage.kv;
 		this.sql = storage.sql;
+		this.reportTools = new ReportTools(this.sql);
 	}
 
 	setUp() {
+		this.reportTools.setUp();
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS reminder_text_edits (
 			id TEXT NOT NULL,
 			effective_at INTEGER NOT NULL,
@@ -509,6 +513,7 @@ export class ReminderState {
 	clear(id: string) {
 		this.kv.delete(`reminder-control:${id}`);
 		this.setTokenCap(id, undefined);
+		this.reportTools.set(id, null);
 		this.sql.exec("DELETE FROM reminder_text_edits WHERE id = ?", id);
 	}
 

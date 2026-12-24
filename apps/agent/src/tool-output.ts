@@ -1,5 +1,6 @@
 import type { ModelMessage, ToolResultPart, ToolSet, UIMessage } from "ai";
 import { containsCredentialFields, CREDENTIAL_BLOCKED } from "./credential-filter.ts";
+import { REPORT_TOOL_DENIED } from "./report-tools.ts";
 
 export function checkToolOutput<T>(output: T): T {
 	if (containsCredentialFields(output)) {
@@ -71,6 +72,9 @@ export function guardToolOutputs(tools: ToolSet, observe?: ExecutionObserver): T
 				}),
 				...(toModelOutput && {
 					toModelOutput: async (options: Parameters<typeof toModelOutput>[0]) => {
+						if (options.output === REPORT_TOOL_DENIED) {
+							return { type: "error-text" as const, value: REPORT_TOOL_DENIED };
+						}
 						if (containsCredentialFields(options.output)) {
 							return { type: "error-text" as const, value: CREDENTIAL_BLOCKED };
 						}

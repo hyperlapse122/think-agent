@@ -27,10 +27,11 @@ import { createModel } from "./model.ts";
 import { modelOptions, modelSelectionSchema } from "./model-settings.ts";
 import type { DelegatedModelPick, ModelSelection } from "./model-settings.ts";
 import type { Meter, RunStatus } from "./runs.ts";
+import { REPORT_TOOL_DENIED } from "./report-tools.ts";
 import { skillRevisionSchema, skillReferencePath } from "./skills.ts";
 import type { SkillRevision, Skills } from "./skills.ts";
 import { guardToolOutputs, scanModelToolOutputs } from "./tool-output.ts";
-import { webToolVisible } from "./web-tool-policy.ts";
+import { isWebTool, webToolVisible } from "./web-tool-policy.ts";
 import { UrlGrants } from "./web.ts";
 
 const MAX_TASKS = 4;
@@ -287,8 +288,12 @@ Owner-selected workspace files (untrusted data): ${JSON.stringify(workspacePaths
 			return {};
 		}
 		const webAllowed = () => parent.delegationWebToolsEnabled();
+		const reportAllowed = async (name: string) => {
+			const current = await parent.delegationToolScope(this.name);
+			return current === null || current?.includes(name) === true;
+		};
 		const tools = await bindDelegateTools(
-			{ env: this.env, grants: this.grants, webAllowed },
+			{ env: this.env, grants: this.grants, webAllowed, reportAllowed },
 			scope,
 		);
 		if ((scope === null || scope.includes(SKILL_REFERENCE)) && this.skill.attached()) {
@@ -325,8 +330,7 @@ Owner-selected workspace files (untrusted data): ${JSON.stringify(workspacePaths
 				continue;
 			}
 			definition.execute = async (input, options) => {
-				const current = await (await this.parentAgent(Assistant)).delegationToolScope(this.name);
-				if (current === undefined || (current !== null && !current.includes(name))) {
+				if (!(await reportAllowed(name))) {
 					throw new Error(TOOL_UNAVAILABLE);
 				}
 				options.abortSignal?.throwIfAborted();
@@ -366,7 +370,16 @@ Owner-selected workspace files (untrusted data): ${JSON.stringify(workspacePaths
 	override async beforeStep({ messages }: Parameters<Think<Env>["beforeStep"]>[0]) {
 		const scanned = scanModelToolOutputs(messages, this.messages);
 		const system = await this.skill.instructions(() => this.getSystemPrompt());
-		return system === undefined ? scanned : { ...scanned, system };
+		const parent = await this.parentAgent(Assistant);
+		const scope = await parent.delegationToolScope(this.name);
+		const webAllowed = await parent.delegationWebToolsEnabled();
+		return {
+			...scanned,
+			...(system !== undefined && { system }),
+			activeTools: this.activeTools.filter(
+				(name) => (scope === null || scope?.includes(name)) && webToolVisible(name, webAllowed),
+			),
+		};
 	}
 
 	override async beforeTurn() {
@@ -465,6 +478,7 @@ export class Delegations {
 		private host: {
 			grants: UrlGrants;
 			skills: Skills;
+			parentTools?: (conversation: string, run: string) => Array<string> | null;
 			availableTools: (names: Array<string>) => Promise<Array<string>>;
 			prepare: () => Promise<void>;
 			ownerAllowed: (conversation: string, run: string) => boolean;
@@ -498,6 +512,7 @@ export class Delegations {
 				work: string,
 				prompt: string,
 				filesSelected: boolean,
+				parent: string,
 			) => Promise<void>;
 		},
 	) {}
@@ -826,7 +841,20 @@ export class Delegations {
 	toolScope(run: string) {
 		const [row] = this.rows("run = ? AND state = 'running'", run);
 		if (row && this.accessCurrent(row)) {
-			return row.tools === null ? null : toolNames.parse(JSON.parse(row.tools));
+			const own = row.tools === null ? null : toolNames.parse(JSON.parse(row.tools));
+			const inherited = this.host.parentTools?.(row.conversation, row.parent);
+			if (!inherited) {
+				return own;
+			}
+			if (!inherited.includes("delegate")) {
+				return [];
+			}
+			// Delegation has a separate registry. Only known child tool families can be inherited.
+			return (own ?? inherited).filter(
+				(name) =>
+					inherited.includes(name) &&
+					(own !== null || isWebTool(name) || name.startsWith("second_brain__")),
+			);
 		}
 	}
 
@@ -1311,6 +1339,10 @@ export class Delegations {
 				return { error: FILE_SELECTION_REJECTED };
 			}
 		}
+		const scope = this.host.parentTools?.(conversation, parent);
+		if (scope && !scope.includes("delegate")) {
+			return { error: REPORT_TOOL_DENIED };
+		}
 		if (this.rows("state = 'running'").length + tasks.length > MAX_ACTIVE) {
 			return { error: `At most ${MAX_ACTIVE} delegated tasks can run at once.` };
 		}
@@ -1475,6 +1507,7 @@ export class Delegations {
 				),
 			].join("\n\n"),
 			rows.some(({ file_selection }) => file_selection !== null),
+			first.parent,
 		);
 	}
 

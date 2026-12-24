@@ -144,6 +144,23 @@ Each automatic occurrence takes its cap at first dispatch. Each manual run takes
 
 The agent reserves an estimate of the prompt and the allowed output before each model attempt. It replaces that estimate with reported input and output usage, counting cached input at one tenth. Fallback attempts share the cap. The estimate stays charged when usage is unavailable, including after an interrupted attempt. A call already admitted can exceed its estimate because exact usage arrives from the provider after generation. The agent records the overage and stops further model calls for that run. The deployment's run, daily, and model limits also apply.
 
+### Restrict tools for a scheduled report
+
+Find the report ID in `/reminders`, then send a command in your private Telegram chat.
+
+| Command | Effect |
+| --- | --- |
+| `/reminders tools ID` | Show the saved tool list or the default setting. |
+| `/reminders tools ID set web_search web_fetch` | Replace the list with these exact tool names. Separate names with spaces. |
+| `/reminders tools ID none` | Run the report with no tools. |
+| `/reminders tools ID clear` | Use the default tools for new runs. |
+
+A report can use a selected tool only when its model, current grants, report settings, and skill permissions allow the call. Literal reminders send their saved text. The tool list applies to reports only.
+
+A scheduled run takes its list on its first dispatch attempt. A manual run takes its list when queued. If you restrict the list again, the change can remove tools from those runs, including retries and approval continuations. Clearing the list or adding tools restores access for new runs. Queue a new run with `/reminders run ID` to use the new settings immediately.
+
+For nested calls, include both the entry point and the tool it calls. For example, use `set codemode web_search` to allow a script to search the web. Delegated tasks must also pass their own tool checks. For MCP, include `mcp` for discovery and trusted calls or `mcp_ask` for calls that require approval. Include each target as `mcp:SERVER:TOOL`, using the names shown by `/mcp tools SERVER`. To read an approved MCP skill, include `mcp` and `mcp_skill:SERVER`. Approval and grant requirements still apply.
+
 ### Check reminder and report history
 
 In your private Telegram chat, send `/status jobs ID` with the ID returned when you scheduled the reminder or report. Use `/reminders` to find the ID of an active or paused job. You can inspect the same job from any conversation.

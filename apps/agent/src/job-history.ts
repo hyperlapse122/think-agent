@@ -111,7 +111,9 @@ export class JobHistory {
 			JSON.stringify(reminder),
 		);
 		if (reminder.mode === "report") {
-			this.runs.snapshotReportBudget(`schedule:${occurrence}`, recurring.tokenCap(id));
+			const run = `schedule:${occurrence}`;
+			this.runs.snapshotReportBudget(run, recurring.tokenCap(id));
+			recurring.reportTools.snapshot(id, run);
 		}
 	}
 
@@ -159,6 +161,7 @@ export class JobHistory {
 					message: host.message,
 					report: (conversation, run, prompt, metadata) => {
 						this.runs.snapshotReportBudget(run, recurring.tokenCap(id));
+						recurring.reportTools.snapshot(id, run);
 						return host.report(conversation, run, prompt, metadata);
 					},
 				}),
