@@ -109,12 +109,16 @@ export function reminderTools(
 	recurring: RecurringReminders,
 	timeZone: string,
 	conversation: string,
+	isOwner: () => boolean,
 ) {
 	return {
 		schedule_reminder: tool({
 			description: `Create a Telegram reminder or a recurring report only on the owner's explicit request. The owner's time zone is ${timeZone}.`,
 			inputSchema,
 			execute: async ({ when, text, mode }) => {
+				if (!isOwner()) {
+					return { error: "Only a turn started by the owner can change reminders." };
+				}
 				const value = when.trim();
 				const local = value.toLowerCase().replaceAll(/\s*,\s*/gu, ",");
 				if (isLocalSchedule(local)) {
@@ -160,9 +164,13 @@ export function reminderTools(
 			],
 		}),
 		cancel_reminder: tool({
-			description: "Cancel an upcoming reminder or report using its ID.",
+			description:
+				"Cancel an upcoming reminder or report using its ID only on the owner's explicit request.",
 			inputSchema: z.object({ id: z.string() }),
 			execute: async ({ id }) => {
+				if (!isOwner()) {
+					return { error: "Only a turn started by the owner can change reminders." };
+				}
 				if (recurring.remove(id)) {
 					await scheduler.reschedule();
 					return { cancelled: true };
