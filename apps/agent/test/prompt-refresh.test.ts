@@ -119,6 +119,11 @@ it("withholds stored tool inputs and outputs from turns and compaction", async (
 	expect(model.background.at(-1)?.prompt).toContain("Order eight shipped.");
 	expect(model.background.at(-1)?.prompt).not.toMatch(/stored-(input|output|approved)-marker/u);
 
+	model.backgroundAnswer = "- guide: password: synthetic";
+	await runInDurableObject(assistant, async (instance) => {
+		expect(await instance.session.compact()).toBeNull();
+	});
+
 	model.backgroundAnswer = "Benign conversation summary.";
 	await runInDurableObject(assistant, async (instance) => {
 		const result = await instance.session.compact();

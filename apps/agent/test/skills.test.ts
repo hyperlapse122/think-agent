@@ -2,10 +2,15 @@ import "../src/index.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { Skills } from "../src/skills.ts";
+import {
+	containsCredential,
+	containsCredentialFields,
+	CREDENTIAL_BLOCKED,
+} from "../src/credential-filter.ts";
 import { exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
-import { ask, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
+import { ask, command, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
 
 vi.mock("../src/model.ts", async () => ({
 	createModel: (await import("./harness.ts")).createModel,
@@ -192,4 +197,120 @@ Write a daily note.`,
 		);
 		expect(output).toEqual({ error: expect.stringContaining("blocked by the instruction scan") });
 	});
+});
+
+it("refuses credential-bearing imports and model proposals without writing or echoing them", async () => {
+	const value = "synthetic-test-credential";
+	const body = `API_KEY="${value}"`;
+	const loads = vi.fn(() => new Response(skill(body)));
+	const sent = fakeTelegram(loads);
+	const url = "https://skills.example.com/SKILL.md";
+	expect(await command(`/skills add ${url}?access_token=${value}`)).toBe(CREDENTIAL_BLOCKED);
+	expect(loads).not.toHaveBeenCalled();
+	expect(await command(`/skills add ${url}`)).toBe(CREDENTIAL_BLOCKED);
+	expect(loads).toHaveBeenCalledTimes(1);
+
+	model.toolCalls.push({
+		toolName: "skills",
+		input: {
+			request: {
+				operation: "propose",
+				name: "briefing",
+				description: "Daily briefing",
+				body: "Check the calendar.",
+				reason: body,
+			},
+		},
+	});
+	await ask(662, "Propose an update", sent);
+	expect(model.prompts.at(-1)).toContain(CREDENTIAL_BLOCKED);
+	expect(model.prompts.some((prompt) => prompt.includes(value))).toBe(false);
+	expect(await command("/skills pending")).toBe("No pending proposals.");
+
+	loads.mockImplementation(
+		() => new Response(skill('Use API_KEY="${API_KEY}" and read the release notes.')),
+	);
+	expect(await command(`/skills add ${url}`)).toContain('API_KEY="${API_KEY}"');
+});
+
+it("withholds legacy proposals and revisions while allowing rejection and clean replacements", async () => {
+	const suspect = "password: synthetic-legacy-value";
+	const assistant = await getAgentByName(exports.Assistant, "legacy-credentials");
+	await runInDurableObject(assistant, async (_, state) => {
+		const draft = {
+			name: "briefing",
+			description: "Daily plan",
+			body: "List meetings",
+			reason: "Follow the calendar",
+		};
+		state.storage.kv.put("skills:v1", {
+			pending: [{ id: "proposal", draft: { ...draft, reason: suspect } }],
+			revisions: [
+				{ id: "clean", name: draft.name, draft },
+				{
+					id: "blocked",
+					name: draft.name,
+					parent: "clean",
+					draft: { ...draft, description: suspect },
+				},
+			],
+		});
+		const skills = new Skills(state.storage.kv);
+		for (const action of ["review", "approve"]) {
+			expect(skills.ownerCommand(`/skills ${action} proposal`)).toBe(
+				`${CREDENTIAL_BLOCKED} Use /skills reject proposal.`,
+			);
+		}
+		expect(JSON.stringify(skills.menu())).not.toContain(suspect);
+		expect(skills.catalog()).toBe("");
+		const execute = skills.tool().execute;
+		const call = { toolCallId: crypto.randomUUID(), messages: [], context: {} };
+		expect(await execute?.({ request: { operation: "list" } }, call)).toEqual([]);
+		expect(await execute?.({ request: { operation: "read", name: draft.name } }, call)).toEqual({
+			error: CREDENTIAL_BLOCKED,
+		});
+		expect(skills.ownerCommand("/skills reject proposal")).toBe("Rejected proposal.");
+
+		const proposed = await execute?.({ request: { operation: "propose", ...draft } }, call);
+		const id = z.object({ pending: z.string() }).parse(proposed).pending;
+		expect(skills.ownerCommand(`/skills approve ${id}`)).toContain("Activated briefing");
+		expect(skills.ownerCommand(`/skills undo ${id}`)).toBe(CREDENTIAL_BLOCKED);
+		expect(skills.catalog()).toContain("Daily plan");
+	});
+});
+it("detects common credential formats and assignments", () => {
+	const cases = [
+		"-----BEGIN OPENSSH PRIVATE KEY-----",
+		"ghp_" + "z".repeat(36),
+		"sk-proj-" + "_z9".repeat(12),
+		"123456789:" + "z".repeat(35),
+		"https://user:synthetic-password@example.test",
+		"https://example.test?client_secret=synthetic-value",
+		'`API_KEY` = "synthetic quoted value"',
+		"Authorization: Bearer synthetic-value",
+		"- guide: password: synthetic",
+	];
+	for (const input of cases) {
+		expect(containsCredential(input)).toBe(true);
+	}
+	expect(containsCredentialFields({ nested: [{ refresh_token: "synthetic-value" }] })).toBe(true);
+});
+
+it("preserves documentation, environment references, and placeholders", () => {
+	const cases = [
+		"Use Basic authentication if the service requires it.",
+		"Find the API key in the settings page.",
+		"Before using the token: check the settings page.",
+		"API_KEY=${API_KEY}",
+		"API_KEY='$API_KEY'",
+		"API_KEY=<paste your key here>",
+		"API_KEY=[redacted]",
+		"Authorization: Bearer YOUR_TOKEN_HERE",
+		"secret=example-value",
+		"Revision sha256:" + "a".repeat(64),
+	];
+	for (const input of cases) {
+		expect(containsCredential(input)).toBe(false);
+	}
+	expect(containsCredentialFields({ api_key: "YOUR_API_KEY" })).toBe(false);
 });

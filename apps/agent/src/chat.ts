@@ -8,6 +8,11 @@ import type { JSONSchema7, ToolSet } from "ai";
 import type { Waiting } from "./approvals.ts";
 import type { BrowserRequest } from "./browser.ts";
 import { bindActions, bindLocalTools } from "./capabilities.ts";
+import {
+	containsCredential,
+	containsCredentialFields,
+	CREDENTIAL_BLOCKED,
+} from "./credential-filter.ts";
 import type { Outgoing } from "./deliveries.ts";
 import {
 	blockedInstruction,
@@ -29,7 +34,9 @@ const MAX_STEPS = 30;
 // Compaction doesn't count what the blocks added to the messages.
 const MAX_REMINDER_CHARS = 40_000;
 const PROMPT_SHAPE_KEY = "prompt-shape";
-const CONTEXT_REMINDER = `These context blocks changed after the system prompt was written. Their current values below replace the ones in the system prompt.\n\n${"═".repeat(46)}\n`;
+const SECTION_RULE = "═".repeat(46);
+const CONTEXT_REMINDER = `These context blocks changed after the system prompt was written. Their current values below replace the ones in the system prompt.\n\n${SECTION_RULE}\n`;
+const SKILLS_SECTION = `${SECTION_RULE}\nSKILLS [readonly]\n${SECTION_RULE}\n`;
 const INSTRUCTION_TOOLS = new Set([
 	"skills",
 	"mcp",
@@ -44,6 +51,36 @@ function scansTool(name: string) {
 	return INSTRUCTION_TOOLS.has(name) || name.startsWith("second_brain__");
 }
 
+function scanSkillSection(text: string) {
+	const start = text.indexOf(SKILLS_SECTION);
+	if (start < 0) {
+		return text;
+	}
+	const body = start + SKILLS_SECTION.length;
+	const next = text.indexOf(`\n\n${SECTION_RULE}\n`, body);
+	const end = next < 0 ? text.length : next;
+	return containsCredential(text.slice(body, end))
+		? text.slice(0, body) + CREDENTIAL_BLOCKED + text.slice(end)
+		: text;
+}
+
+function skillCredential(name: string, input: unknown, value: unknown = input) {
+	return (
+		(name === "skills" || (name === "mcp" && isSkillRead(input))) && containsCredentialFields(value)
+	);
+}
+
+function isSkillRead(input: unknown) {
+	const request =
+		input !== null && typeof input === "object" && "request" in input ? input.request : undefined;
+	return (
+		typeof request === "object" &&
+		request !== null &&
+		"operation" in request &&
+		request.operation === "read_skill"
+	);
+}
+
 function scanCompaction(messages: Array<SessionMessage>) {
 	const scanned = messages.map((message) => ({
 		...message,
@@ -52,9 +89,12 @@ function scanCompaction(messages: Array<SessionMessage>) {
 				isCompactionMessage(message) &&
 				part.type === "text" &&
 				part.text &&
-				blockedInstruction(part.text)
+				(blockedInstruction(part.text) || containsCredential(part.text))
 			) {
-				return { ...part, text: INSTRUCTION_BLOCKED };
+				return {
+					...part,
+					text: containsCredential(part.text) ? CREDENTIAL_BLOCKED : INSTRUCTION_BLOCKED,
+				};
 			}
 			const name =
 				part.type === "dynamic-tool"
@@ -67,8 +107,14 @@ function scanCompaction(messages: Array<SessionMessage>) {
 			}
 			return {
 				...part,
-				...(blockedInstructionFields(part.input) && { input: {} }),
-				...(blockedInstructionFields(part.output) && { output: INSTRUCTION_BLOCKED }),
+				...(blockedInstructionFields(part.input) || skillCredential(name, part.input)
+					? { input: {} }
+					: null),
+				...(skillCredential(name, part.input, part.output)
+					? { output: CREDENTIAL_BLOCKED }
+					: blockedInstructionFields(part.output)
+						? { output: INSTRUCTION_BLOCKED }
+						: null),
 			};
 		}),
 	}));
@@ -208,7 +254,9 @@ export abstract class Chat extends Think<Env> {
 		await super.onStart();
 		// Think keeps the system prompt it recorded with the conversation, so rebuild it once when
 		// its blocks change.
-		const shape = this.env.SECOND_BRAIN ? "soul+memory+skills:scan" : "soul+skills:scan";
+		const shape = this.env.SECOND_BRAIN
+			? "soul+memory+skills:credentials"
+			: "soul+skills:credentials";
 		if (this.ctx.storage.kv.get(PROMPT_SHAPE_KEY) !== shape) {
 			await this.context.refreshSystemPrompt();
 			this.ctx.storage.kv.put(PROMPT_SHAPE_KEY, shape);
@@ -284,7 +332,7 @@ export abstract class Chat extends Think<Env> {
 					maxOutputTokens: 16_000,
 					...modelOptions(selection),
 				});
-				return blockedInstruction(text) ? "" : text;
+				return blockedInstruction(text) || containsCredential(text) ? "" : text;
 			},
 		});
 		return session
@@ -347,8 +395,11 @@ export abstract class Chat extends Think<Env> {
 					.catch(() => console.error("Model settings alert failed")),
 			);
 		}
+		const scanned = scanSkillSection(system);
 		return {
-			...(blockedInstruction(system) && { instructions: this.getSystemPrompt() }),
+			...(blockedInstruction(system)
+				? { instructions: this.getSystemPrompt() }
+				: scanned !== system && { instructions: scanned }),
 			model: createModel(this.env, this.meter, selection),
 			maxOutputTokens: 16_000,
 			maxSteps: MAX_STEPS,
@@ -361,7 +412,11 @@ export abstract class Chat extends Think<Env> {
 			(message) =>
 				message.role === "assistant" &&
 				Array.isArray(message.content) &&
-				message.content.some((part) => part.type === "text" && blockedInstruction(part.text)),
+				message.content.some(
+					(part) =>
+						part.type === "text" &&
+						(blockedInstruction(part.text) || containsCredential(part.text)),
+				),
 		);
 		// Model messages lose the overlay ID during conversion. Match assistant text to the stored overlay.
 		const summaries = suspect
@@ -375,6 +430,17 @@ export abstract class Chat extends Think<Env> {
 				])
 			: undefined;
 		let changed = false;
+		const skillReads = new Set(
+			messages.flatMap((message) =>
+				message.role === "assistant" && Array.isArray(message.content)
+					? message.content.flatMap((part) =>
+							part.type === "tool-call" && part.toolName === "mcp" && isSkillRead(part.input)
+								? [part.toolCallId]
+								: [],
+						)
+					: [],
+			),
+		);
 		const scanned = messages.map((message) => {
 			if (message.role === "user" && Array.isArray(message.content)) {
 				return {
@@ -383,7 +449,7 @@ export abstract class Chat extends Think<Env> {
 						if (
 							part.type !== "text" ||
 							!part.text.startsWith(CONTEXT_REMINDER) ||
-							!blockedInstruction(part.text) ||
+							(!blockedInstruction(part.text) && scanSkillSection(part.text) === part.text) ||
 							this.messages.some(
 								(item) =>
 									item.role === "user" &&
@@ -395,7 +461,12 @@ export abstract class Chat extends Think<Env> {
 							return part;
 						}
 						changed = true;
-						return { ...part, text: INSTRUCTION_BLOCKED };
+						return {
+							...part,
+							text: blockedInstruction(part.text)
+								? INSTRUCTION_BLOCKED
+								: scanSkillSection(part.text),
+						};
 					}),
 				};
 			}
@@ -406,15 +477,18 @@ export abstract class Chat extends Think<Env> {
 						if (
 							part.type === "text" &&
 							summaries?.has(part.text) &&
-							blockedInstruction(part.text)
+							(blockedInstruction(part.text) || containsCredential(part.text))
 						) {
 							changed = true;
-							return { ...part, text: INSTRUCTION_BLOCKED };
+							return {
+								...part,
+								text: containsCredential(part.text) ? CREDENTIAL_BLOCKED : INSTRUCTION_BLOCKED,
+							};
 						}
 						if (
 							part.type !== "tool-call" ||
 							!scansTool(part.toolName) ||
-							!blockedInstructionFields(part.input)
+							(!blockedInstructionFields(part.input) && !skillCredential(part.toolName, part.input))
 						) {
 							return part;
 						}
@@ -429,15 +503,21 @@ export abstract class Chat extends Think<Env> {
 			return {
 				...message,
 				content: message.content.map((part) => {
-					if (
-						part.type !== "tool-result" ||
-						!scansTool(part.toolName) ||
-						!blockedInstructionFields(part.output)
-					) {
+					if (part.type !== "tool-result" || !scansTool(part.toolName)) {
+						return part;
+					}
+					const error =
+						(part.toolName === "skills" || skillReads.has(part.toolCallId)) &&
+						containsCredentialFields(part.output)
+							? CREDENTIAL_BLOCKED
+							: blockedInstructionFields(part.output)
+								? INSTRUCTION_BLOCKED
+								: undefined;
+					if (!error) {
 						return part;
 					}
 					changed = true;
-					return { ...part, output: { type: "error-text" as const, value: INSTRUCTION_BLOCKED } };
+					return { ...part, output: { type: "error-text" as const, value: error } };
 				}),
 			};
 		});
@@ -445,6 +525,9 @@ export abstract class Chat extends Think<Env> {
 	}
 
 	override beforeToolCall({ toolName, input }: Parameters<Think<Env>["beforeToolCall"]>[0]) {
+		if (skillCredential(toolName, input)) {
+			return { action: "substitute" as const, input: {}, output: { error: CREDENTIAL_BLOCKED } };
+		}
 		if (toolName === "mcp_ask") {
 			// Think keeps the original input in model history. Give the approval hook its own copy.
 			return { action: "allow" as const, input: mcpCallSchema.parse(input) };

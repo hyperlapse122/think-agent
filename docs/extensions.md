@@ -109,6 +109,22 @@ and change neither host grants nor executable code. The store accepts up to
 10 pending proposals and 64 revision records before requiring maintenance.
 An additional 64 records are reserved for undo.
 
+## When the credential scan blocks a skill
+
+The scan recognizes common credential formats, inline assignments, and
+authorization headers. Use placeholders such as `<your-api-key>` or
+`${API_KEY}` in skills. Use a URL without credentials to import a file.
+
+- Reject a blocked local proposal with `/skills reject ID` and submit a clean
+  version for review. Use `/skills undo REVISION` if the previous version is
+  clean, or approve a new version to replace the active skill.
+- For MCP skills, drop the skill, remove the credential from the source,
+  and review it again. The agent checks companion files when it reads them.
+
+The scan can miss unfamiliar formats and encodings. It leaves source
+files and historical records in place, including chat transcripts.
+If a real credential appeared in a skill or chat, revoke or rotate it.
+
 ## When the instruction scan blocks content
 
 The agent scans SOUL.md, local skills, MCP skills, and Second Brain notes for

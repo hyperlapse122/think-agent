@@ -3,6 +3,11 @@ import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
 import type { Skill } from "@modelcontextprotocol/client/ext/skills";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import {
+	containsCredential,
+	containsCredentialFields,
+	CREDENTIAL_BLOCKED,
+} from "./credential-filter.ts";
 import { blockedInstruction, INSTRUCTION_BLOCKED, requireScanned } from "./instruction-scan.ts";
 
 /** The skills of one server that the owner turned on, by URI, each with the entry that was approved. */
@@ -53,6 +58,9 @@ function named(skills: Array<Skill>, ref: string) {
 }
 
 function ambiguous(ref: string, skills: Array<Skill>) {
+	if (containsCredential(ref) || skills.some((skill) => containsCredentialFields(skill))) {
+		return CREDENTIAL_BLOCKED;
+	}
 	return `Several skills are named ${ref}. Give the URI:\n${skills.map(({ uri }) => uri).join("\n")}`;
 }
 
@@ -75,7 +83,7 @@ function blockedSkill({ uri, frontmatter }: Skill) {
 /** The lines of the prompt for one server's approved skills. */
 export function skillLines(server: string, approved: ApprovedSkills) {
 	return Object.values(approved)
-		.filter((skill) => !blockedSkill(skill))
+		.filter((skill) => !blockedSkill(skill) && !containsCredentialFields(skill))
 		.map(
 			({ uri, frontmatter }) =>
 				`- server ${server}, uri ${uri}, ${frontmatter.name}: ${oneLine(frontmatter.description, 300)}`,
@@ -89,7 +97,7 @@ export async function offered(client: Client, approved: ApprovedSkills, timeout:
 	const listed = all.filter(({ uri }) => PLAIN_URI.test(uri));
 	const unlisted = await Promise.all(
 		Object.keys(approved)
-			.filter((uri) => !listed.some((skill) => skill.uri === uri))
+			.filter((uri) => !containsCredential(uri) && !listed.some((skill) => skill.uri === uri))
 			.map((uri) =>
 				skills.get(uri, { timeout }).then(
 					({ skill }) => [skill],
@@ -126,6 +134,9 @@ export async function describeSkills(
 	const gone = Object.values(approved).filter(({ uri }) => !found.some((s) => s.uri === uri));
 	const all = [...found, ...gone];
 	const lines = all.map((skill) => {
+		if (containsCredentialFields(skill)) {
+			return CREDENTIAL_BLOCKED;
+		}
 		const { name, description } = skill.frontmatter;
 		const state = gone.includes(skill)
 			? "on, but the server no longer has it"
@@ -147,6 +158,9 @@ export async function showSkill(
 	ref: string,
 	timeout: number,
 ) {
+	if (containsCredential(ref)) {
+		return CREDENTIAL_BLOCKED;
+	}
 	const { skills, found } = await offered(client, approved, timeout);
 	const chosen = await find(skills, found, ref, timeout);
 	const [skill] = chosen;
@@ -156,10 +170,17 @@ export async function showSkill(
 	if (chosen.length > 1) {
 		return ambiguous(ref, chosen);
 	}
+	if (containsCredentialFields(skill)) {
+		return CREDENTIAL_BLOCKED;
+	}
 	if (blockedSkill(skill)) {
 		return INSTRUCTION_BLOCKED;
 	}
-	const { text = "" } = await skills.read(skill, undefined, { timeout });
+	const { text: manifest, bytes } = await skills.read(skill, undefined, { timeout });
+	const text = manifest ?? utf8(bytes) ?? "";
+	if (containsCredential(text)) {
+		return CREDENTIAL_BLOCKED;
+	}
 	if (blockedInstruction(text)) {
 		return INSTRUCTION_BLOCKED;
 	}
@@ -186,6 +207,9 @@ export async function turnOn(
 	{ ref, code }: { ref: string; code: string | undefined },
 	timeout: number,
 ): Promise<string | { added: ApprovedSkills; reply: string }> {
+	if (containsCredential(ref)) {
+		return CREDENTIAL_BLOCKED;
+	}
 	const { skills, found } = await offered(client, approved, timeout);
 	const chosen = ref === "*" ? found : await find(skills, found, ref, timeout);
 	if (chosen.length === 0) {
@@ -197,28 +221,34 @@ export async function turnOn(
 	if (code !== undefined && !chosen.every((skill) => codeOf(skill) === code)) {
 		return `That skill is not what you reviewed. See /mcp skills ${server} ${ref}.`;
 	}
-	const fixed = chosen.filter(({ resources }) => resources !== "dynamic");
-	const refused = chosen
+	const clean = chosen.filter((skill) => !containsCredentialFields(skill));
+	const fixed = clean.filter(({ resources }) => resources !== "dynamic");
+	const refused = clean
 		.filter((skill) => !fixed.includes(skill))
 		.map(
 			({ frontmatter }) =>
 				`${frontmatter.name} can't be turned on: its files can change without notice, so an approval would cover nothing.`,
 		);
-	const allowed = (
-		await Promise.all(
-			fixed.map(async (skill) => {
-				if (blockedSkill(skill)) {
-					return undefined;
-				}
-				const { text, bytes } = await skills.read(skill, undefined, { timeout });
-				const manifest = text ?? utf8(bytes);
-				return manifest !== undefined && !blockedInstruction(manifest) ? skill : undefined;
-			}),
-		)
-	).filter((skill) => skill !== undefined);
-	if (allowed.length !== fixed.length) {
-		refused.push(INSTRUCTION_BLOCKED);
-	}
+	const checked = await Promise.all(
+		fixed.map(async (skill) => {
+			if (blockedSkill(skill)) {
+				return INSTRUCTION_BLOCKED;
+			}
+			const { text, bytes } = await skills.read(skill, undefined, { timeout });
+			const manifest = text ?? utf8(bytes);
+			if (manifest !== undefined && containsCredential(manifest)) {
+				return CREDENTIAL_BLOCKED;
+			}
+			return manifest !== undefined && !blockedInstruction(manifest) ? skill : INSTRUCTION_BLOCKED;
+		}),
+	);
+	const allowed = checked.filter((result) => typeof result !== "string");
+	refused.push(
+		...new Set([
+			...checked.filter((result) => typeof result === "string"),
+			...(clean.length < chosen.length ? [CREDENTIAL_BLOCKED] : []),
+		]),
+	);
 	if (allowed.length === 0) {
 		return refused.join("\n");
 	}
@@ -240,7 +270,7 @@ export function turnOff(
 	const all = Object.values(approved);
 	const chosen = ref === "*" ? all : named(all, ref);
 	if (ref !== "*" && chosen.length === 0) {
-		return `${server} has no skill ${ref} on.`;
+		return containsCredential(ref) ? CREDENTIAL_BLOCKED : `${server} has no skill ${ref} on.`;
 	}
 	if (ref !== "*" && chosen.length > 1) {
 		return ambiguous(ref, chosen);
@@ -249,7 +279,7 @@ export function turnOff(
 		approved: Object.fromEntries(
 			Object.entries(approved).filter(([, skill]) => !chosen.includes(skill)),
 		),
-		reply: `Off: ${chosen.map(({ frontmatter }) => frontmatter.name).join(", ") || "nothing"}`,
+		reply: `Off: ${chosen.map(({ frontmatter }) => (containsCredential(frontmatter.name) ? "[blocked skill]" : frontmatter.name)).join(", ") || "nothing"}`,
 	};
 }
 
@@ -268,11 +298,17 @@ export async function readSkillFile(
 	path: string | undefined,
 	{ timeout, maxChars }: { timeout: number; maxChars: number },
 ) {
+	if (containsCredentialFields(skill) || (path && containsCredential(path))) {
+		throw new Error(CREDENTIAL_BLOCKED);
+	}
 	if (blockedSkill(skill)) {
 		throw new Error(INSTRUCTION_BLOCKED);
 	}
 	const file = await new SkillsClient(client).read(skill, path, { timeout });
 	const text = file.text ?? utf8(file.bytes);
+	if (text !== undefined && containsCredential(text)) {
+		throw new Error(CREDENTIAL_BLOCKED);
+	}
 	requireScanned([path ?? MANIFEST, ...filesOf(skill), text ?? ""].join("\n"));
 	return {
 		uri: skill.uri,
