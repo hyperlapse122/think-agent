@@ -12,9 +12,25 @@ vi.mock("../src/model.ts", async () => ({
 
 resetFakes();
 
+const telegramDelivery = "__cf_delivery:channels:telegram";
 const main = () => getAgentByName(exports.Assistant, "main");
 async function wake() {
 	await runInDurableObject(await main(), () => {});
+}
+
+async function waitForDeliveries() {
+	await vi.waitFor(
+		async () => {
+			const active = await runInDurableObject(await main(), (agent) =>
+				agent.tasks.list({
+					definition: telegramDelivery,
+					status: ["pending", "running"],
+				}),
+			);
+			expect(active).toEqual([]);
+		},
+		{ timeout: 30_000 },
+	);
 }
 
 it(
@@ -41,7 +57,7 @@ it(
 			handler,
 			options,
 		) {
-			if (name !== "__cf_delivery:channels:telegram") {
+			if (name !== telegramDelivery) {
 				return register.call(this, name, handler, options);
 			}
 			register.call(
@@ -71,6 +87,7 @@ it(
 			expect(requests).toBe(2);
 			expect(sent).toHaveLength(1);
 			await ask(492, "second", sent);
+			await waitForDeliveries();
 			expect(sent).toHaveLength(2);
 			expect(sent.every((body) => body.includes("pong"))).toBe(true);
 		} finally {
@@ -80,23 +97,27 @@ it(
 	},
 );
 
-it("answers a waiting message without a resend of an unconfirmed reply after a restart", async () => {
-	const ack = Promise.withResolvers<void>();
-	const sent = fakeTelegram(undefined, ack.promise);
-	try {
-		expect((await deliver(update(501, "first"))).status).toBe(200);
-		await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
-		await abortAllDurableObjects();
-	} finally {
-		ack.resolve();
-	}
+it(
+	"answers a waiting message without a resend of an unconfirmed reply after a restart",
+	{ timeout: 60_000 },
+	async () => {
+		const ack = Promise.withResolvers<void>();
+		const sent = fakeTelegram(undefined, ack.promise);
+		try {
+			expect((await deliver(update(501, "first"))).status).toBe(200);
+			await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
+			await abortAllDurableObjects();
+		} finally {
+			ack.resolve();
+		}
 
-	model.answer = "next answer";
-	expect((await deliver(update(502, "second"))).status).toBe(200);
-	await vi.waitFor(() => expect(sent.join()).toContain("next answer"), { timeout: 10_000 });
-	expect(sent.filter((body) => body.includes("pong"))).toHaveLength(1);
-	expect(sent.filter((body) => body.includes("next answer"))).toHaveLength(1);
-});
+		model.answer = "next answer";
+		expect((await deliver(update(502, "second"))).status).toBe(200);
+		await vi.waitFor(() => expect(sent.join()).toContain("next answer"), { timeout: 10_000 });
+		await waitForDeliveries();
+		expect(sent).toEqual([expect.stringContaining("pong"), expect.stringContaining("next answer")]);
+	},
+);
 
 it(
 	"answers a waiting message after two restarts and no further message",
@@ -127,6 +148,7 @@ it(
 			{ timeout: 20_000 },
 		);
 		await vi.waitFor(() => expect(sent.join()).toContain("waiting reply"), { timeout: 5000 });
+		await waitForDeliveries();
 		expect(sent).toEqual([
 			expect.stringContaining("first reply"),
 			expect.stringContaining("waiting reply"),
