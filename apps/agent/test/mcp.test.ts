@@ -69,8 +69,172 @@ const request = (tool: string) => ({
 	request: { operation: "call", server: "shop", tool, input: { order: "7" } },
 });
 
+const reusableCall = { server: "reuse", tool: "find_order", input: { order: "private-order-27" } };
+
+async function parkMcp(sent: Array<string>, input = reusableCall) {
+	const before = sent.length;
+	const reply = "MCP request " + messageId;
+	model.toolCalls.push({ toolName: "mcp_ask", input });
+	model.answer = reply;
+	try {
+		await ask(messageId++, "Use the shop", sent, reply);
+	} finally {
+		model.answer = "pong";
+	}
+	await vi.waitFor(() => expect(sent.slice(before).join()).toContain("Approval needed"), {
+		timeout: 8000,
+	});
+	const notice = sent.slice(before).find((body) => body.includes("Approval needed")) ?? "";
+	const id = /approve:([\da-f]{8})/u.exec(notice)?.[1];
+	if (!id) {
+		throw new Error("Missing approval ID");
+	}
+	return { id, notice };
+}
+
+async function allowReuse(sent: Array<string>, scope: "conversation" | "always") {
+	const { id, notice } = await parkMcp(sent);
+	expect(notice).toContain("Approve once");
+	expect(notice).toContain("Allow in this conversation");
+	expect(notice).toContain("Allow always");
+	const before = service.calls.length;
+	const delivered = sent.length;
+	model.answer = "MCP approved";
+	if (scope === "conversation") {
+		const press = (owner: number) =>
+			deliver({
+				callback_query: {
+					id: `press-${messageId++}`,
+					data: `conversation:${id}`,
+					from: { id: owner },
+					message: { chat: { type: "private" } },
+				},
+			});
+		expect(await (await press(99)).text()).toBe("");
+		expect(await (await press(42)).json()).toMatchObject({
+			text: expect.stringContaining("Approved. Saved"),
+		});
+	} else {
+		expect(await command(`/approvals always ${id}`)).toContain("Approved. Saved");
+	}
+	await vi.waitFor(() => expect(service.calls).toHaveLength(before + 1), { timeout: 8000 });
+	await vi.waitFor(() => expect(sent.slice(delivered).join()).toContain("MCP approved"), {
+		timeout: 8000,
+	});
+	model.answer = "pong";
+	return id;
+}
+
+it("reuses a conversation approval for the exact call after restart and removes it on reset", async () => {
+	const sent = fakeTelegram(serve);
+	await command("/mcp add reuse https://tools.test/mcp");
+	await command("/mcp allow reuse find_order");
+	await command("/new scoped");
+	const id = await allowReuse(sent, "conversation");
+	const listed = await command("/approvals grants");
+	expect(listed).toContain(`${id} · reuse/find_order · scoped until reset or revoked`);
+	expect(listed).not.toContain(reusableCall.input.order);
+	await abortAllDurableObjects();
+
+	const before = service.calls.length;
+	expect(await call("mcp_ask", reusableCall, sent)).toContain("tools.test did find_order");
+	await command("/new separate");
+	await parkMcp(sent);
+
+	await command("/resume scoped");
+	await parkMcp(sent, { ...reusableCall, input: { order: "different" } });
+
+	await command("/reset scoped confirm");
+	expect(await command("/approvals grants")).toContain("No saved MCP approvals");
+	await parkMcp(sent);
+	expect(service.calls).toHaveLength(before + 1);
+	await command("/reset scoped confirm");
+	await command("/reset separate confirm");
+	await command("/resume main");
+	await command("/mcp remove reuse");
+});
+
+it("keeps an always approval through reset and restricts listing and revocation to the owner", async () => {
+	const sent = fakeTelegram(serve);
+	await command("/mcp add reuse https://tools.test/mcp");
+	await command("/mcp allow reuse find_order");
+	const id = await allowReuse(sent, "always");
+	const before = service.calls.length;
+	await command("/new another");
+	await command("/reset main confirm");
+	for (const text of ["/approvals grants", `/approvals revoke ${id}`]) {
+		const outsider = await deliver(update(messageId++, text, 99));
+		expect(await outsider.text()).toBe("");
+		expect((await deliver(update(messageId++, text), "wrong-secret")).status).toBe(401);
+	}
+	expect(await command("/approvals grants")).toContain("Always until revoked");
+	expect(await call("mcp_ask", reusableCall, sent)).toContain("tools.test did find_order");
+	expect(await command(`/approvals revoke ${id}`)).toBe("Saved MCP approval revoked.");
+	expect(await command("/approvals grants")).toContain("No saved MCP approvals");
+	await parkMcp(sent);
+	expect(service.calls).toHaveLength(before + 1);
+	await command("/reset another confirm");
+	await command("/resume main");
+	await command("/mcp remove reuse");
+});
+
+it("keeps ask mode for unattended turns and invalidates saved grants when tool permission changes", async () => {
+	const sent = fakeTelegram(serve);
+	await command("/mcp add reuse https://tools.test/mcp");
+	await command("/mcp allow reuse find_order");
+	const id = await allowReuse(sent, "always");
+	const before = service.calls.length;
+	const delivered = sent.length;
+	const assistant = await getAgentByName(exports.Assistant, "main");
+	model.toolCalls.push({ toolName: "mcp_ask", input: reusableCall });
+	await assistant.startTurn("event:try-reuse", "Check the order in the background");
+	await vi.waitFor(() => expect(sent.slice(delivered).join()).toContain("Approval needed"), {
+		timeout: 8000,
+	});
+	const notice = sent.slice(delivered).find((body) => body.includes("Approval needed")) ?? "";
+	expect(notice).toContain("Approve once");
+	expect(notice).not.toContain("Allow always");
+	const once = /approve:([\da-f]{8})/u.exec(notice)?.[1];
+	expect(once).toBeDefined();
+	expect(await command(`/approvals always ${once}`)).toContain("supports one-time approval");
+	expect(service.calls).toHaveLength(before);
+
+	await command("/mcp revoke reuse find_order");
+	await command("/mcp allow reuse find_order");
+	await parkMcp(sent);
+	expect(service.calls).toHaveLength(before);
+	await command(`/approvals revoke ${id}`);
+	await command("/reset main confirm");
+	await command("/mcp remove reuse");
+});
+
+it("rechecks a saved grant at transport dispatch when the owner revokes it during the call", async () => {
+	const sent = fakeTelegram(serve);
+	await command("/mcp add reuse https://tools.test/mcp");
+	await command("/mcp allow reuse find_order");
+	const id = await allowReuse(sent, "always");
+	const before = service.calls.length;
+	const assistant = await getAgentByName(exports.Assistant, "main");
+	await runInDurableObject(assistant, (instance) => {
+		const callTool = instance.mcp.callTool.bind(instance.mcp);
+		vi.spyOn(instance.mcp, "callTool").mockImplementationOnce(async (...args) => {
+			expect(await instance.ownerCommand(`/approvals revoke ${id}`, "https://agent.test")).toBe(
+				"Saved MCP approval revoked.",
+			);
+			return callTool(...args);
+		});
+	});
+	await call("mcp_ask", reusableCall, sent);
+	expect(service.calls).toHaveLength(before);
+	expect(await command("/approvals grants")).toContain("No saved MCP approvals");
+	await parkMcp(sent);
+	await command("/reset main confirm");
+	await command("/mcp remove reuse");
+});
+
 it("runs only the tools that the owner allowed, and asks first where told to", async () => {
 	const sent = fakeTelegram(serve);
+	const prior = service.calls.length;
 	expect(await command("/mcp add shop https://tools.test/mcp?key=1")).toContain("without a key");
 	expect(await command("/mcp add shop https://tools.test/mcp")).toBe(
 		"find_order [off] Look up an order\ncancel_order [off] Cancel an order",
@@ -84,7 +248,7 @@ it("runs only the tools that the owner allowed, and asks first where told to", a
 	expect(await call("mcp", request("cancel_order"), sent)).toContain("needs the owner's approval");
 	const code = `await tools.mcp(${JSON.stringify(request("cancel_order"))})`;
 	expect(await call("codemode", { code }, sent)).toContain("needs the owner's approval");
-	expect(service.calls).toEqual(['find_order {"order":"7"}']);
+	expect(service.calls.slice(prior)).toEqual(['find_order {"order":"7"}']);
 
 	model.toolCalls.push({
 		toolName: "mcp_ask",
@@ -101,7 +265,7 @@ it("runs only the tools that the owner allowed, and asks first where told to", a
 	await vi.waitFor(() => expect(sent.join()).toContain("Approval needed"), { timeout: 8000 });
 	// The turn that asked ends on its own, and must not answer for the next test.
 	await vi.waitFor(() => expect(sent.slice(before).join()).toContain("pong"), { timeout: 8000 });
-	expect(service.calls).toHaveLength(1);
+	expect(service.calls).toHaveLength(prior + 1);
 	expect(sent.slice(before).join()).not.toMatch(/"(decision|target)"/u);
 	await abortAllDurableObjects();
 	const id = /approve:([\da-f]{8})/u.exec(sent.join())?.[1];
@@ -114,7 +278,10 @@ it("runs only the tools that the owner allowed, and asks first where told to", a
 	expect(history).toContain(`"toolName":"mcp_ask"`);
 	expect(history).toContain("tools.test did cancel_order");
 	expect(history).not.toMatch(/"(decision|target)"/u);
-	expect(service.calls).toEqual(['find_order {"order":"7"}', 'cancel_order {"order":"7"}']);
+	expect(service.calls.slice(prior)).toEqual([
+		'find_order {"order":"7"}',
+		'cancel_order {"order":"7"}',
+	]);
 });
 
 it("withholds instructions when an approved MCP call resumes", async () => {

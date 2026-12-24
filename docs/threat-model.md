@@ -30,7 +30,15 @@ Think persists and resumes paused actions. The application accepts a single Tele
 | Dispatch a parked action | The scheduled decision must match the recorded execution, conversation and decision state. Think resolves the pending action. If it expired or the conversation was reset, ask for the action again. |
 | Dispatch an MCP action | A tool must be enabled and match the current server and definition. A resumed MCP action must also match the approval's server, definition, grant and input, even if the tool now runs automatically. If the tool is unavailable, reconnect or review its permissions. If the approval is stale, make a fresh request. |
 
-Unattended turns can read the job lists and use the shared tools within their existing limits. MCP tools in ask mode and Second Brain operations outside the automatic list require their own approval. Browser access is scoped to the approved continuation as described above.
+Unattended turns can read the job lists and use the shared tools within their existing limits. MCP tools in ask mode and Second Brain operations outside the automatic list require their own approval in unattended turns. Browser access is scoped to the approved continuation as described above.
+
+## Reusable MCP approvals
+
+The Telegram owner can save an exact ask-mode approval when deciding an action from an owner-started turn. **Allow in this conversation** lasts until reset or revocation. **Allow always** applies across owner-started conversations and survives reset. Both survive a restart. The owner can list and revoke them through the authenticated Telegram webhook.
+
+A saved approval stores an owner-bound keyed fingerprint of the existing MCP approval target. That target covers the server, sign-in and permission generation, tool definition, and exact arguments. The list includes the server, tool, scope, and ID. It omits arguments and fingerprints. Think still stores the pending action input for the original approval.
+
+The agent checks refusal and grant scope after resolving the connection and again before the transport sends the call, including on SDK retries. Reset invalidates a call already preparing to dispatch in that conversation. Revocation invalidates the selected approval before dispatch. Neither can recall a call already sent. A tool in auto mode still follows its configured permission. Delegates and unattended turns cannot use a saved approval.
 
 ## Threats and required controls
 

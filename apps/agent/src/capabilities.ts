@@ -93,10 +93,11 @@ const capabilities: ReadonlyArray<Capability> = [
 	},
 	{
 		shared: ({ mcp }) => ({ mcp }),
-		actions: ({ hub }) => ({
+		actions: ({ hub, conversation }) => ({
 			mcp_ask: mcpAskAction(
-				async (call) => (await hub()).mcpTarget(call),
-				async (call, target) => (await hub()).callMcp(call, target),
+				async (call, run) => (await hub()).prepareMcpApproval(conversation, run, call),
+				async (call, binding, run, signal) =>
+					(await hub()).dispatchMcpApproval(conversation, run, call, binding, signal),
 			),
 		}),
 	},
