@@ -55,7 +55,7 @@ type Capability = {
 	shared?: (bindings: SharedToolBindings) => ToolSet;
 	local?: (bindings: LocalBindings) => ToolSet;
 	namedOutput?: (bindings: NamedBindings) => ToolSet;
-	delegate?: (bindings: WebBindings) => ToolSet | Promise<ToolSet>;
+	delegate?: (bindings: WebBindings, names: Array<string> | null) => ToolSet | Promise<ToolSet>;
 	actions?: (bindings: ChatBindings) => Actions;
 };
 
@@ -120,8 +120,10 @@ const capabilities: ReadonlyArray<Capability> = [
 						}),
 					}
 				: {},
-		delegate: async ({ env: { SECOND_BRAIN: brain } }) =>
-			brain ? secondBrainReads(brain, await readSecondBrain(() => brain.catalog())) : {},
+		delegate: async ({ env: { SECOND_BRAIN: brain } }, names) =>
+			brain && (names === null || names.some((name) => name.startsWith("second_brain__")))
+				? secondBrainReads(brain, await readSecondBrain(() => brain.catalog()))
+				: {},
 		actions: ({ env: { SECOND_BRAIN: brain } }): Actions =>
 			brain ? { memory_admin: memoryAdminAction(brain) } : {},
 	},
@@ -194,12 +196,13 @@ export function bindActions(
 
 export async function bindDelegateTools(
 	bindings: WebBindings,
-	observe: NonNullable<Parameters<typeof guardToolOutputs>[1]>,
+	names: Array<string> | null,
 ): Promise<ToolSet> {
-	const sets = await Promise.all(capabilities.map(({ delegate }) => delegate?.(bindings)));
-	return guardToolOutputs(
-		Object.fromEntries(sets.flatMap((set) => Object.entries(set ?? {}))),
-		observe,
+	const sets = await Promise.all(capabilities.map(({ delegate }) => delegate?.(bindings, names)));
+	return Object.fromEntries(
+		sets.flatMap((set) =>
+			Object.entries(set ?? {}).filter(([name]) => names === null || names.includes(name)),
+		),
 	);
 }
 

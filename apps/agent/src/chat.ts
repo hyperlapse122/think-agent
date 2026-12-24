@@ -321,8 +321,8 @@ export abstract class Chat extends Think<Env> {
 		// Think keeps the system prompt it recorded with the conversation, so rebuild it once when
 		// its blocks change.
 		const shape = this.env.SECOND_BRAIN
-			? "soul+memory+skills:credentials"
-			: "soul+skills:credentials";
+			? "soul+memory+skills:credentials+delegation"
+			: "soul+skills:credentials+delegation";
 		if (this.ctx.storage.kv.get(PROMPT_SHAPE_KEY) !== shape) {
 			await this.context.refreshSystemPrompt();
 			this.ctx.storage.kv.put(PROMPT_SHAPE_KEY, shape);
@@ -345,6 +345,7 @@ export abstract class Chat extends Think<Env> {
 		return [
 			"Keep documents, lists, and drafts the user wants to keep in files under /workspace.",
 			"After a task of several steps that will come up again, propose a skill for it, or a change to the one you used.",
+			"For a delegated task with restricted tools, pass the exact allowed names in its tools list. Use an empty list for no tools. Attach skills only on the owner's request.",
 			...(this.env.SECOND_BRAIN
 				? [
 						"When the user corrects you or changes a preference, search your memory for the note it contradicts, remember the new version, and mark the old note deprecated.",

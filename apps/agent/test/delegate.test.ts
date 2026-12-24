@@ -26,7 +26,7 @@ resetFakes();
 
 const main = () => getAgentByName(exports.Assistant, "main");
 const migrationAgent = () => getAgentByName(exports.Assistant, "delegate-migration");
-type Task = string | { task: string; resultSchema: string };
+type Task = string | { task: string; resultSchema?: string; tools?: Array<string> };
 const start = (...tasks: Array<Task>) => ({
 	toolName: "delegate",
 	input: { request: { operation: "start", goal: "Compare hosts", tasks } },
@@ -37,6 +37,70 @@ const codeSchema = JSON.stringify({
 	properties: { code: { type: "string", minLength: 2 } },
 	required: ["code"],
 	additionalProperties: false,
+});
+
+it.each([
+	"unknown_tool",
+	"exec",
+	"second_brain__remember",
+	"second_brain__weekly_review",
+	"skill_reference",
+])("rejects a batch requesting unavailable tool %s before launching any child", async (name) => {
+	const result = await (
+		await main()
+	).callSharedTool({
+		id: crypto.randomUUID(),
+		name: "delegate",
+		input: start("Would otherwise launch", { task: "Unavailable tool", tools: [name] }).input,
+		conversation: "main",
+		run: "messenger:tool-scope-test",
+	});
+	expect(JSON.parse(result)).toEqual({ error: expect.stringContaining("task 2") });
+	expect(childPrompts()).toEqual([]);
+});
+
+it("restricts sibling tool definitions, rejects forged calls, and keeps execution evidence", async () => {
+	const sent = fakeTelegram();
+	const url = "https://example.org/delegated-tool-scope";
+	const fetch = vi.spyOn(env.BROWSER, "quickAction").mockResolvedValue(
+		Response.json({
+			success: true,
+			result: "Delegated tool scope page",
+			meta: { headers: { "content-type": "text/html" }, status: 200, finalUrl: url },
+		}),
+	);
+	model.toolCalls.push(
+		start(
+			{ task: `Fetch-only task ${url}`, tools: ["web_fetch"] },
+			{ task: `Tool-free task ${url}`, tools: [] },
+			{ task: "Memory-only task", tools: ["second_brain__recall"] },
+			"Unrestricted legacy task",
+		),
+	);
+	const seen = new Set<string>();
+	model.respond = (prompt) => {
+		const request = latestUserMessage(prompt);
+		if (request.includes("Combine these results")) {
+			return "Scoped siblings finished.";
+		}
+		const task = ["Fetch-only task", "Tool-free task"].find((name) => prompt.includes(name));
+		if (prompt.includes("You do one task") && task && !seen.has(task)) {
+			seen.add(task);
+			return { toolName: "web_fetch", input: { url } };
+		}
+	};
+	await deliver(update(1022, `Compare scoped sources at ${url}`));
+	await vi.waitFor(() => expect(sent.join()).toContain("Scoped siblings finished."), {
+		timeout: 10_000,
+	});
+	expect(toolsFor("Fetch-only task")).toEqual(["web_fetch"]);
+	expect(toolsFor("Tool-free task")).toEqual([]);
+	expect(toolsFor("Memory-only task")).toEqual(["second_brain__recall"]);
+	expect(toolsFor("Unrestricted legacy task")).toContain("web_search");
+	expect(fetch).toHaveBeenCalledTimes(1);
+	const report = await command("/status delegates");
+	expect(report).toContain("web_fetch succeeded");
+	expect(report).toMatch(/task 2 \(completed\)\nNo tools ran\./u);
 });
 
 it("rejects the entire batch before launch when a result schema is invalid", async () => {
@@ -274,6 +338,7 @@ it("accepts decimal and exponent spellings, safe integers, and quoted numbers", 
 it("upgrades the previous delegation table and still reports legacy rows", async () => {
 	await runInDurableObject(await migrationAgent(), (_, { storage }) => {
 		storage.sql.exec("ALTER TABLE delegations DROP COLUMN result_schema");
+		storage.sql.exec("ALTER TABLE delegations DROP COLUMN tools");
 		storage.sql.exec(
 			`INSERT INTO delegations (run, work, conversation, goal, parent, task, urls, state, created)
 			VALUES ('pre-upgrade', 'pre-upgrade', 'main', 'Goal', 'old-parent', 'Legacy task', '[]', 'completed', ?)`,
@@ -292,11 +357,17 @@ it("upgrades the previous delegation table and still reports legacy rows", async
 	expect(JSON.parse(result)).toMatchObject([{ task: "Legacy task", state: "completed" }]);
 	expect(
 		await runInDurableObject(assistant, (_, { storage }) =>
-			storage.sql.exec("SELECT result_schema FROM delegations WHERE run = 'pre-upgrade'").one(),
+			storage.sql
+				.exec("SELECT result_schema, tools FROM delegations WHERE run = 'pre-upgrade'")
+				.one(),
 		),
-	).toEqual({ result_schema: null });
+	).toEqual({ result_schema: null, tools: null });
 });
 const childPrompts = () => model.prompts.filter((prompt) => prompt.includes("You do one task"));
+const toolsFor = (task: string) =>
+	model.tools[
+		model.prompts.findIndex((prompt) => prompt.includes(task) && prompt.includes("You do one task"))
+	];
 function latestUserMessage(prompt: string) {
 	const messages: Array<{ role: string; content: unknown }> = JSON.parse(prompt);
 	const recent = messages.at(-1);
@@ -479,7 +550,9 @@ it("fans out, combines the results in one message and gives children no way to a
 
 it("finishes once when a restart cuts the children off", { timeout: 60_000 }, async () => {
 	fakeTelegram();
-	model.toolCalls.push(start("Slow task C", "Slow task D"));
+	model.toolCalls.push(
+		start({ task: "Slow task C", tools: ["web_fetch"] }, { task: "Slow task D", tools: [] }),
+	);
 	const gate = Promise.withResolvers<void>();
 	model.hold = (prompt) => (prompt.includes("You do one task") ? gate.promise : undefined);
 	await deliver(update(1002, "Compare again"));
@@ -503,7 +576,57 @@ it("finishes once when a restart cuts the children off", { timeout: 60_000 }, as
 		},
 		{ timeout: 40_000, interval: 500 },
 	);
+	for (const [task, expected] of [
+		["Slow task C", ["web_fetch"]],
+		["Slow task D", []],
+	] as const) {
+		const steps = model.prompts.flatMap((prompt, index) =>
+			prompt.includes("You do one task") && prompt.includes(task) ? [model.tools[index]] : [],
+		);
+		expect(steps.length).toBeGreaterThan(0);
+		expect(steps.every((names) => JSON.stringify(names) === JSON.stringify(expected))).toBe(true);
+	}
 	gate.resolve();
+});
+
+it("rechecks a tool's scope after the model receives its definitions", async () => {
+	const sent = fakeTelegram();
+	const gate = Promise.withResolvers<void>();
+	const task = "Try a stale tool definition";
+	const url = "https://example.org/stale-delegate";
+	const fetch = vi
+		.spyOn(env.BROWSER, "quickAction")
+		.mockRejectedValue(new Error("Unexpected fetch"));
+	let prompted = false;
+	model.hold = (prompt) => (prompt.includes("You do one task") ? gate.promise : undefined);
+	model.toolCalls.push(start({ task: `${task} ${url}`, tools: ["web_fetch"] }));
+	model.respond = (prompt) => {
+		if (latestUserMessage(prompt).includes("Combine these results")) {
+			return "Stale tool attempt finished.";
+		}
+		if (prompt.includes("You do one task") && !prompted) {
+			prompted = true;
+			return { toolName: "web_fetch", input: { url } };
+		}
+	};
+	try {
+		await deliver(update(1023, `Inspect ${url}`));
+		await vi.waitFor(() => expect(childPrompts()).toHaveLength(1), { timeout: 8000 });
+		const index = model.prompts.findIndex((prompt) => prompt.includes("You do one task"));
+		expect(model.tools[index]).toEqual(["web_fetch"]);
+		// Simulate a stale binding whose persisted policy is narrower at execution time.
+		await runInDurableObject(await main(), (_, { storage }) => {
+			storage.sql.exec("UPDATE delegations SET tools = '[]' WHERE task = ?", `${task} ${url}`);
+		});
+		gate.resolve();
+		await vi.waitFor(() => expect(sent.join()).toContain("Stale tool attempt finished."), {
+			timeout: 10_000,
+		});
+		expect(fetch).not.toHaveBeenCalled();
+		expect(await command("/status delegates")).toContain("No tools ran.");
+	} finally {
+		gate.resolve();
+	}
 });
 
 it("drops late results after a cancel", async () => {
@@ -672,6 +795,7 @@ it("recovers a pending stop when completion was waiting on tool evidence", async
 		const host: ConstructorParameters<typeof Delegations>[1] = {
 			grants: new UrlGrants(storage.sql),
 			skills: new Skills(storage.kv),
+			availableTools: async () => [],
 			prepare: async () => {},
 			ownerAllowed: () => true,
 			selectModel: async () => ({ primary: "synthetic", warnings: [] }),

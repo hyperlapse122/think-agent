@@ -481,6 +481,13 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 		for (const request of [
 			start,
 			{ ...start, tasks: [{ task, skill, resultSchema }] },
+			{
+				...start,
+				tasks: [
+					{ task, skill, resultSchema, tools: ["web_fetch"] },
+					{ task, tools: [] },
+				],
+			},
 			{ operation: "status" },
 			{ operation: "status", id: "work" },
 			{ operation: "cancel", id: "work" },
@@ -493,6 +500,7 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 			{ operation: "cancel" },
 			{ operation: "other" },
 			{ ...start, tasks: [{ task, skill: { name: "museum" } }] },
+			{ ...start, tasks: [{ task, tools: "web_fetch" }] },
 		]) {
 			expect
 				.soft(validate({ request }, schema, "7", {}).valid, JSON.stringify(request))

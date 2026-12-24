@@ -145,6 +145,10 @@ To stop one running task, copy its work ID and task number from that report into
 
 For a task that needs a validated JSON reply, the assistant can pass a `{task, resultSchema}` entry to `delegate` start. `resultSchema` is a JSON string, such as `{"type":"object","properties":{"code":{"type":"string"}},"required":["code"],"additionalProperties":false}`. Plain task strings still return text and can share a batch with structured tasks.
 
+In your private Telegram chat, ask the assistant to restrict each background task to the tools you name. For example, ask “Delegate the lookup for this URL using only `web_fetch`, and delegate the summary without tools.” The assistant sends a `{task, tools: ["web_fetch"]}` entry and a separate `{task, tools: []}` entry. Omit `tools` to use the usual read-only tools. A task can combine `tools` with `resultSchema` or `skill`.
+
+Use exact tool names, such as `web_search`, `web_fetch`, or `second_brain__recall` when available. `skill_reference` requires an approved skill attached to that task. If you omit `skill_reference` from an explicit list, the attachment supplies its procedure only. Unknown or unavailable tools reject the start request. URL grants still apply to `web_fetch`. Each task keeps its own tool list across restarts, and the history records only tools that ran.
+
 The contract uses a subset of JSON Schema draft 7. Every schema node declares one type from `object`, `array`, `string`, `number`, `integer`, `boolean` or `null`. Supported keywords include `title`, `description`, scalar `const` and `enum`, and these type-specific constraints.
 
 | Type              | Constraints                                                                                |
