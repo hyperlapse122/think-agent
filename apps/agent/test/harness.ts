@@ -6,14 +6,18 @@ import { z } from "zod";
 import { meterCalls } from "../src/runs.ts";
 import type { Meter } from "../src/runs.ts";
 
+type ToolCall = { toolName: string; input: unknown };
+
 export const model = {
+	// When interrupted turns can replay, choose the response by prompt instead of call order.
+	respond: undefined as ((prompt: string) => ToolCall | string) | undefined,
 	answer: "pong" as string | Array<string>,
 	prompts: [] as Array<string>,
 	backgroundAnswer: "background result",
 	background: [] as Array<{ prompt: string; tools: number; maxOutputTokens?: number }>,
 	tools: [] as Array<Array<string>>,
 	// The model calls these, one per step, before it answers.
-	toolCalls: [] as Array<{ toolName: string; input: unknown }>,
+	toolCalls: [] as Array<ToolCall>,
 	// A test sets this to keep model calls running, or only those whose prompt it names.
 	hold: undefined as Promise<void> | ((prompt: string) => Promise<void> | undefined) | undefined,
 	// Input tokens that each call reports.
@@ -61,24 +65,24 @@ function fakeModel() {
 			};
 		},
 		doStream: async ({ prompt, tools = [] }) => {
-			model.prompts.push(JSON.stringify(prompt));
+			const serialized = JSON.stringify(prompt);
+			model.prompts.push(serialized);
 			model.tools.push(tools.map((tool) => tool.name).sort());
-			await (typeof model.hold === "function" ? model.hold(JSON.stringify(prompt)) : model.hold);
-			const call = model.toolCalls.shift();
-			const content: Array<Chunk> = call
+			await (typeof model.hold === "function" ? model.hold(serialized) : model.hold);
+			const response = model.respond?.(serialized) ?? model.toolCalls.shift() ?? model.answer;
+			const answer = typeof response === "string" ? [response] : response;
+			const content: Array<Chunk> = !Array.isArray(answer)
 				? [
 						{
 							type: "tool-call",
 							toolCallId: crypto.randomUUID(),
-							toolName: call.toolName,
-							input: JSON.stringify(call.input),
+							toolName: answer.toolName,
+							input: JSON.stringify(answer.input),
 						},
 					]
 				: [
 						{ type: "text-start", id: "1" },
-						...(typeof model.answer === "string" ? [model.answer] : model.answer).map(
-							(delta): Chunk => ({ type: "text-delta", id: "1", delta }),
-						),
+						...answer.map((delta): Chunk => ({ type: "text-delta", id: "1", delta })),
 						{ type: "text-end", id: "1" },
 					];
 			return {
@@ -88,7 +92,7 @@ function fakeModel() {
 						...content,
 						{
 							type: "finish",
-							finishReason: call
+							finishReason: !Array.isArray(answer)
 								? { unified: "tool-calls", raw: "tool_use" }
 								: { unified: "stop", raw: "end_turn" },
 							usage: {
@@ -249,6 +253,7 @@ export function resetFakes() {
 		model.backgroundAnswer = "background result";
 		model.tools.length = 0;
 		model.toolCalls.length = 0;
+		model.respond = undefined;
 		model.hold = undefined;
 		model.inputTokens = 1;
 	});
