@@ -66,6 +66,70 @@ it("sends one message for a key and forgets its text", async () => {
 	expect((await stateOf("once"))?.parts).toBe("[]");
 });
 
+it("recovers the original event on concurrent retries after the launcher rejects", async () => {
+	const texts = telegramThat(accepted);
+	const event = { id: "retry", mode: "notify" as const, text: "original" };
+	const key = "event:retry";
+	await runInDurableObject(await main(), async (agent, { storage }) => {
+		const launch = vi.spyOn(agent.tasks, "run").mockRejectedValueOnce(new Error("launch failed"));
+		try {
+			await expect(agent.enqueueOwnerEvent(event)).rejects.toThrow("launch failed");
+		} finally {
+			launch.mockRestore();
+		}
+		expect(storage.sql.exec("SELECT state FROM deliveries WHERE key = ?", key).one()).toEqual({
+			state: "pending",
+		});
+		const retry = { ...event, text: "replacement" };
+		expect(
+			await Promise.all([agent.enqueueOwnerEvent(retry), agent.enqueueOwnerEvent(retry)]),
+		).toEqual([202, 200]);
+	});
+	await vi.waitFor(async () => expect(await stateOf(key)).toMatchObject({ state: "sent" }));
+	expect(texts).toEqual(["Event: original"]);
+});
+
+it("joins the current pending run and leaves other delivery states alone", async () => {
+	telegramThat(accepted);
+	await runInDurableObject(await main(), async (agent, { storage }) => {
+		const message = { key: "replay", kind: "event" as const, text: "event" };
+		const { id } = storage.sql
+			.exec<{ id: number }>(
+				`INSERT INTO deliveries (key, kind, parts, run, not_before, created, updated)
+			VALUES (?, 'event', '["original"]', 2, ?, ?, ?) RETURNING id`,
+				message.key,
+				Date.now() + 60_000,
+				Date.now(),
+				Date.now(),
+			)
+			.one();
+		const launch = vi.spyOn(agent.tasks, "run");
+		try {
+			expect(await Promise.all([agent.tell(message), agent.tell(message)])).toEqual([false, false]);
+			expect(launch.mock.settledResults).toMatchObject([
+				{ value: { accepted: true } },
+				{ value: { accepted: false } },
+			]);
+			expect(launch).toHaveBeenCalledWith(
+				"deliver@v1",
+				{ id },
+				{ idempotencyKey: `delivery:${id}:2`, retain: false },
+			);
+			launch.mockClear();
+			for (const state of ["sending", "sent", "failed", "uncertain", "cancelled"]) {
+				storage.sql.exec("UPDATE deliveries SET state = ? WHERE id = ?", state, id);
+				expect(await agent.tell(message)).toBe(false);
+				expect(storage.sql.exec("SELECT state FROM deliveries WHERE id = ?", id).one()).toEqual({
+					state,
+				});
+			}
+			expect(launch).not.toHaveBeenCalled();
+		} finally {
+			launch.mockRestore();
+		}
+	});
+});
+
 it("splits a long text and never cuts an emoji", async () => {
 	const texts = telegramThat(accepted);
 	const text = `${"a".repeat(3999)}🎉${"b".repeat(4000)}`;

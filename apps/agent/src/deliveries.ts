@@ -104,10 +104,10 @@ export class Deliveries {
 			now - KEEP_SETTLED_MS,
 			now - KEEP_UNRESOLVED_MS,
 		);
-		const [row] = this.storage.sql
-			.exec<{ id: number }>(
+		const [inserted] = this.storage.sql
+			.exec<{ id: number; run: number }>(
 				`INSERT INTO deliveries (key, kind, parts, buttons, not_before, created, updated,state)
-				VALUES (?, ?, ?, ?, ?, ?, ?,?) ON CONFLICT (key) DO NOTHING RETURNING id`,
+				VALUES (?, ?, ?, ?, ?, ?, ?,?) ON CONFLICT (key) DO NOTHING RETURNING id, run`,
 				key,
 				kind,
 				JSON.stringify(
@@ -122,10 +122,21 @@ export class Deliveries {
 				initial,
 			)
 			.toArray();
-		if (row && initial === "pending") {
-			await this.start(row.id, 1);
+		if (initial === "pending") {
+			// A previous launch may have failed after insertion. A live run joins by id and run.
+			const pending =
+				inserted ??
+				this.storage.sql
+					.exec<{ id: number; run: number }>(
+						"SELECT id, run FROM deliveries WHERE key = ? AND state = 'pending'",
+						key,
+					)
+					.toArray()[0];
+			if (pending) {
+				await this.start(pending.id, pending.run);
+			}
 		}
-		return row !== undefined;
+		return inserted !== undefined;
 	}
 
 	/** The body of the delivery task. */
