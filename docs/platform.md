@@ -361,9 +361,10 @@ To rerun only this check after deployment, use the authenticated checkpoint comm
 
 ### Office document smoke
 
-After deployment, use the authenticated checkpoint command above with
+Deploy runs the Office document probe after the model settings check. To rerun
+it alone, use the authenticated checkpoint command above with
 `Accept: application/vnd.think-agent.documents-smoke+json` and the deployed
-SHA in `If-Match`. This opt-in check uses the existing `POST /owner/smoke` route.
+SHA in `If-Match`.
 
 The Worker prepares two bundled, deflated fixtures through the same code as
 private owner attachments. It compares the full prepared text for a DOCX with
@@ -374,9 +375,15 @@ the CRC in both ZIP headers for one XML entry in each archive and checks that
 the parser rejects both files.
 
 HTTP 200 returns `{"release":"<release-sha>","checks":{"documents":"ok"}}`.
-HTTP 503 returns the same shape with `"documents":"failed"`. Record the verdict
-only when the returned release matches the expected SHA. The probe uses no
-request body, owner files, storage, or external services.
+HTTP 503 returns the same shape with `"documents":"failed"`. Deploy records an
+`Office document smoke` line in the production job log and step summary only
+when the SHA and exact response shape match the HTTP status. A failed verdict
+fails the deployment check. A mismatched release or invalid response also
+fails the check and produces no Office verdict in the summary. The probe uses
+no request body, owner files, storage, or external services.
+
+Use the first successful production Deploy summary containing this line as
+release evidence for the Office extraction check. [Office extraction issue](https://github.com/hyperlapse122/think-agent/issues/348)
 
 Live acceptance still needs a real private Telegram attachment for each
 format, a successful file download and delivery of a model summary, and an
