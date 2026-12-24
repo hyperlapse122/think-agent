@@ -7,7 +7,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/help` | Lists the commands |
 | `/doctor` | Checks deployment bindings, secret availability, providers, and MCP connections |
 | `/model` | Choose the primary model, fallback and effort or restore the deployment defaults |
-| `/status` | Release, waiting and failed deliveries, open approvals, monitors, and recent runs with their tokens, cost, tools and failure |
+| `/status` | Release, deliveries, approvals, monitors, recent runs, and today's model costs and cache hits |
 | `/stop` | Stops the running answers and the delegated tasks of all conversations |
 | `/resume`, `/new`, `/reset`, `/export` | See [Conversations](#conversations) |
 | `/deliveries` | Lists failed and uncertain messages. Add `resend ID` or `dismiss ID` |
@@ -59,7 +59,7 @@ Send `/model` to see the current settings. Choose an Anthropic model, a Workers 
 
 If a saved model disappears or its provider cannot confirm availability, the agent alerts you and uses the deployment default. Your saved choice stays in place so it can work again when the provider recovers.
 
-Restore the defaults to use `ASSISTANT_MODEL`, `ASSISTANT_FALLBACK_MODEL` and `ASSISTANT_EFFORT` again. If `/status` shows an unknown cost, add the model ID to `MODEL_PRICES`. Token budgets still apply.
+Restore the defaults to use `ASSISTANT_MODEL`, `ASSISTANT_FALLBACK_MODEL` and `ASSISTANT_EFFORT` again. Add the model ID to `MODEL_PRICES` to price future calls. Token budgets still apply.
 
 ## Conversations
 
@@ -135,4 +135,10 @@ For a calendar, give the agent its secret iCalendar address and say what to watc
 | An answer stops after a restart | Think says so in the chat. Send the message again. |
 | A bad release | Revert its pull request. Don't destroy Terraform resources, and don't rename the Worker: that loses the Durable Object. |
 
-A cost shows as unknown until `MODEL_PRICES` lists the model. Budgets count tokens, with cached input as a tenth, so they work without prices.
+## Model usage in `/status`
+
+Today's breakdown groups usage by model and purpose across runs started since midnight in `OWNER_TIME_ZONE`. A run that continues past midnight keeps its original day for both budget and reporting. A turn's purpose comes from its origin, such as chat, schedule, or delegate. Compaction and capability checks have their own purpose even when they share a turn's budget. A turn that uses both the primary and fallback shows usage under both models.
+
+Cache hit rate is total cache-read tokens divided by total input tokens in each group. If the model reports no input tokens, the group shows “no input tokens.” The report counts settled calls that returned usage, so failed or interrupted calls without usage may be absent. Prices come from `MODEL_PRICES` when usage is recorded. A missing price appears as unknown, and later changes to prices don't recalculate older costs. Budgets still count tokens, with cached input counting as a tenth.
+
+Usage recorded before this breakdown stays in today's total and in the recent run summaries without model or purpose attribution. Usage details expire with their runs under the same 30-day retention policy. Telegram delivers long status reports as a file.

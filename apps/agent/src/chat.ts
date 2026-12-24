@@ -348,7 +348,7 @@ export abstract class Chat extends Think<Env> {
 						? this.turnModels.selection
 						: await (await this.hub()).resolveModels();
 				const { text } = await generateText({
-					model: createModel(this.env, this.meter, selection),
+					model: createModel(this.env, this.meter, selection, "compaction"),
 					prompt,
 					maxOutputTokens: 16_000,
 					...modelOptions(selection),

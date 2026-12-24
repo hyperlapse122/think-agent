@@ -4,7 +4,7 @@ import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import { Transcript } from "../src/transcript.ts";
-import { ask, fakeTelegram, model, resetFakes, toolResult } from "./harness.ts";
+import { ask, command, fakeTelegram, model, resetFakes, toolResult } from "./harness.ts";
 
 vi.mock("../src/model.ts", async () => ({
 	createModel: (await import("./harness.ts")).createModel,
@@ -30,6 +30,7 @@ it("finds old text by a part of a word after a compaction and a restart", async 
 	});
 	expect(model.background.length).toBeGreaterThan(0);
 	await abortAllDurableObjects();
+	expect(await command("/status")).toContain("compaction · mock-model-id: 0.0% cache hit");
 	await runInDurableObject(await getAgentByName(exports.Assistant, "main"), (_instance, state) => {
 		const transcript = new Transcript(state.storage.sql);
 		expect(transcript.search("배포", 5)).toMatchObject([

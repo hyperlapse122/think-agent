@@ -1,8 +1,9 @@
 import { getAgentByName } from "agents";
-import { streamText } from "ai";
+import { stepCountIs, streamText, tool } from "ai";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vite-plus/test";
+import { z } from "zod";
 import { ApprovalSmokeFacet } from "../src/approval-smoke.ts";
 import { Approvals } from "../src/approvals.ts";
 import { Checkpoints } from "../src/checkpoints.ts";
@@ -17,6 +18,7 @@ import { BudgetError, Runs } from "../src/runs.ts";
 import { smokeCheck } from "../src/smoke.ts";
 import { Transcript } from "../src/transcript.ts";
 import { spyOnGateway } from "./harness.ts";
+import { fixtureResponse } from "./release-fixture.ts";
 
 const checks = {
 	memory: "ok",
@@ -125,7 +127,7 @@ it.each([
 		await runInDurableObject(scratch, async (_, { storage }) => {
 			vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-24T12:00:00Z") });
 			try {
-				const runs = new Runs(storage.sql, { run: test.budget, day: 1000 }, smokePrices, "UTC");
+				const runs = new Runs(storage, { run: test.budget, day: 1000 }, smokePrices, "UTC");
 				runs.setUp();
 				runs.start("fixture", "other");
 				const model = createModel(smokeModelEnv, runs.meter("fixture"));
@@ -173,6 +175,9 @@ it.each([
 					expect(runs.report()).toEqual([
 						"Today: 134 of 1000 budget tokens, $0.0003",
 						"other completed 0s, 152 tokens, $0.0003",
+						"",
+						"Today's model usage by purpose",
+						`other · ${smokeModel}: 16.7% cache hit, $0.0003`,
 					]);
 				} else {
 					expect(text).toBe("");
@@ -197,6 +202,59 @@ it.each([
 		});
 	},
 );
+
+it("attributes successful primary and fallback steps within one tool turn", async () => {
+	const primaryId = smokeModelEnv.ASSISTANT_MODEL;
+	const primary = spyOnGateway()
+		.mockImplementationOnce(async () => fixtureResponse("", { name: "lookup", input: {} }, 40))
+		.mockImplementationOnce(async () =>
+			Response.json(
+				{ type: "error", error: { type: "api_error", message: "Synthetic primary failure" } },
+				{ status: 503 },
+			),
+		);
+	const workersAI: {
+		run(model: typeof smokeModel, input: AiModels[typeof smokeModel]["inputs"]): Promise<Response>;
+	} = env.AI;
+	const fallback = vi.spyOn(workersAI, "run").mockImplementation(async () => fallbackStream());
+	await runInDurableObject(
+		exports.CheckpointSmoke.getByName("mixed-tool-turn"),
+		async (_, { storage }) => {
+			vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-24T12:00:00Z") });
+			try {
+				const prices = { ...smokePrices, [primaryId]: { input: 20, cached: 2, output: 10 } };
+				const runs = new Runs(storage, { run: 1000, day: 1000 }, prices, "UTC");
+				runs.setUp();
+				runs.start("mixed", "chat");
+				const result = streamText({
+					model: createModel(
+						{ ...smokeModelEnv, ASSISTANT_FALLBACK_TOOLS: "true" },
+						runs.meter("mixed"),
+					),
+					prompt: "Look up the fixture.",
+					tools: {
+						lookup: tool({ inputSchema: z.object({}), execute: () => "fixture" }),
+					},
+					stopWhen: stepCountIs(2),
+					maxRetries: 0,
+				});
+				expect(await result.text).toBe("OK");
+				expect(primary).toHaveBeenCalledTimes(2);
+				expect(fallback).toHaveBeenCalledTimes(1);
+				expect(runs.get("mixed")).toMatchObject({ input: 160, cached: 20, output: 48 });
+				expect(runs.report(0)).toEqual([
+					"Today: 190 of 1000 budget tokens, $0.0012",
+					"",
+					"Today's model usage by purpose",
+					`chat · ${smokeModel}: 16.7% cache hit, $0.0003`,
+					`chat · ${primaryId}: 0.0% cache hit, $0.0010`,
+				]);
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
+});
 
 it("checks deployed doctor metadata and the status release without reading owner data", async () => {
 	const provider = spyOnGateway().mockImplementation(async () =>

@@ -83,6 +83,8 @@ it("files a sanitized issue from direct owner text and delivers the URL", async 
 	expect(call?.prompt).toContain(ownerText);
 	expect(call?.prompt).not.toContain("old@example.org");
 	expect(call?.tools).toBe(0);
+	expect(await command("/status")).toContain("capability check · mock-model-id: 0.0% cache hit");
+	expect(model.background).toHaveLength(1);
 });
 
 it("rejects forwarded messages before consulting the classifier", async () => {
