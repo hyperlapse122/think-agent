@@ -17,7 +17,9 @@ const updateSchema = z.looseObject({
 });
 
 export async function hasWebhookSecret(request: Request, secret: string): Promise<boolean> {
-	return secretsMatch(request.headers.get("x-telegram-bot-api-secret-token") ?? "", secret);
+	return (
+		!!secret && secretsMatch(request.headers.get("x-telegram-bot-api-secret-token") ?? "", secret)
+	);
 }
 
 export async function secretsMatch(given: string, secret: string): Promise<boolean> {

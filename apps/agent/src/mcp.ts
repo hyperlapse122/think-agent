@@ -560,6 +560,15 @@ export class McpServers {
 		return this.describeTools(name);
 	}
 
+	diagnosticStates() {
+		return Object.entries(this.entries()).map(([name, entry]) => ({
+			name,
+			disabled: entry.disabled,
+			connection: this.host.mcp.mcpConnections[name]?.connectionState,
+			signIn: !!this.kv.get<RefreshState>(refreshKey(name))?.refused,
+		}));
+	}
+
 	private describe() {
 		const connections = new Map(
 			this.host.mcp.listServers().map(({ id }) => [id, this.host.mcp.mcpConnections[id]]),

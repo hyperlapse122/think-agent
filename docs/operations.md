@@ -5,6 +5,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | Command | Result |
 | --- | --- |
 | `/help` | Lists the commands |
+| `/doctor` | Checks deployment bindings, secret availability, providers, and MCP connections |
 | `/model` | Choose the primary model, fallback and effort or restore the deployment defaults |
 | `/status` | Release, waiting and failed deliveries, open approvals, monitors, and recent runs with their tokens, cost, tools and failure |
 | `/stop` | Stops the running answers and the delegated tasks of all conversations |
@@ -14,6 +15,21 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/browser` | See [Browser sessions](#browser-sessions) |
 | `/soul` | See [Character](#character) |
 | `/skills`, `/mcp` | See [Extensions](extensions.md) |
+
+## Diagnose the deployment
+
+Send `/doctor` in the owner's private Telegram chat. The report shows which bindings and Worker secrets are configured and omits secret values and upstream error text.
+
+| What you see | What it means and what to do |
+| --- | --- |
+| Binding or secret is `configured` | The Worker has a value. If a required binding or secret is `unavailable`, restore it in the deployment settings and redeploy. |
+| Second Brain is `unavailable` | The Worker could not read the service catalog. Check the service binding and the Second Brain Worker. If memory is `disabled`, set `MEMORY_ENABLED=true` and redeploy to enable it. |
+| A model is `reachable` | Its provider returned model metadata. The command stops at the catalog. Use the [deployment smoke check](#deployment-smoke-check) to verify that the deployment's primary model returns an answer and that Exa search works. |
+| A model is `unavailable` | Check the AI binding and AI Gateway credentials for the primary model, then check the selected models in `/model`. A disabled Workers AI fallback can be enabled in `/model`. |
+| An MCP server is `reachable` | The last recorded connection was ready. `/doctor` reads this snapshot without contacting the server. If the server is `unavailable` or its state is `unknown`, use `/mcp reconnect NAME`. Use `/mcp enable NAME` for a disabled server. |
+| A search or speech provider is `unknown` | `/doctor` cannot verify the provider key stored in AI Gateway. Check that key if the provider fails. |
+
+If the bot does not answer, check that `TELEGRAM_WEBHOOK_SECRET` is set on the Worker and matches the secret used to register the webhook. The Worker rejects webhook requests when its secret is unset.
 
 ## Deployment smoke check
 
