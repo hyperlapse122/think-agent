@@ -8,8 +8,8 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/doctor` | Checks deployment bindings, secret availability, providers, and MCP connections |
 | `/model` | Choose models for conversations, compaction, delegation, monitors, scheduled reports, and background skill review. Set fallback and effort or restore deployment defaults. |
 | `/status` | Release, deliveries, approvals, monitors, recent runs, and today's model costs and cache hits |
-| `/status jobs ID` | Shows recent occurrences of one reminder or scheduled report |
-| `/reminders [edit ID TEXT\|pause ID\|resume ID\|cancel ID]` | Lists reminders and scheduled reports, or changes a job by ID |
+| `/status jobs ID` | Shows recent automatic occurrences, manual runs, and delivery evidence for one job |
+| `/reminders [run ID\|reschedule ID WHEN\|edit ID TEXT\|pause ID\|resume ID\|cancel ID]` | Lists reminders and scheduled reports, or acts on a job by ID |
 | `/status delegates [ID]` | Shows tool history for delegated tasks in the open conversation |
 | `/stop` | Stops the running answers and the delegated tasks of all conversations |
 | `/stop delegate WORK TASK` | Stops one delegated task in the open conversation |
@@ -125,13 +125,23 @@ For a one-shot, send the command before the current due time. The new timing tak
 
 If the Worker stops before saving the change, the original schedule stays active. After the change is saved, only the replacement can dispatch. The Worker cleans up unused schedule entries on startup. If you miss the confirmation, check `/reminders` for the saved timing before retrying.
 
+### Run a saved reminder or report now
+
+In your private Telegram chat, send `/reminders run ID`. Find the job ID with `/reminders`. A manual run also works for a paused job. The job keeps its pause state and next automatic occurrence.
+
+The request uses the text, report conversation, and skill revision saved when the command is accepted. An edit or cancellation after acceptance can still leave that manual run queued. A report needs its saved conversation and an active attached revision when it starts. Manual reports follow the same model, budget, tool permissions, and approval rules as automatic reports. A literal reminder sends its text without generating a response.
+
+Each new command message queues a separate run. Telegram redelivery of the same message cannot queue another one. If a command arrives out of order after a newer owner message, send a fresh command. Queued requests survive a Worker restart and expire if dispatch is more than 24 hours late.
+
+Use `/status jobs ID` to check execution and delivery before sending another command. An uncertain Telegram delivery may have arrived. Use `/deliveries` to inspect, dismiss, or explicitly retry an uncertain or failed delivery.
+
 ### Check reminder and report history
 
 In your private Telegram chat, send `/status jobs ID` with the ID returned when you scheduled the reminder or report. Use `/reminders` to find the ID of an active or paused job. You can inspect the same job from any conversation.
 
-The reply shows up to ten occurrences, latest due first, for one-shot reminders, UTC cron jobs, and local wall-clock jobs. Each occurrence shows its due time in UTC, with local time and zone when recorded. Execution shows the callback or report run state and the report's chat when recorded. Delivery shows the last recorded state of the reminder or report output and when it changed. **Accepted by Telegram** means Telegram acknowledged every part. A queued or completed report can still have unknown delivery. Error alerts and approval messages are separate from report output.
+The reply shows up to ten automatic occurrences, latest due first, for one-shot reminders, UTC cron jobs, and local wall-clock jobs. Each occurrence shows its due time in UTC, with local time and zone when recorded. **Manual runs** shows up to ten requests with their request times. Execution shows the callback or report run state and the report's chat when recorded. Delivery shows the last recorded state of the reminder or report output and when it changed. **Accepted by Telegram** means Telegram acknowledged every part. A queued or completed report can still have unknown delivery. Error alerts and approval messages are separate from report output.
 
-Callback and run evidence is available for occurrences due in the last 30 days, including after cancellation or a Worker restart. The delivery queue keeps sent and dismissed records for seven days and failed or uncertain records for 30 days. An occurrence can appear with unknown delivery after its delivery record expires. Older jobs with retained run or delivery records can show partial history. The scheduler skips callbacks more than 24 hours late and does not backfill occurrences it never invokes.
+Callback and run evidence is available for occurrences due and manual runs requested in the last 30 days, including after cancellation or a Worker restart. The delivery queue keeps sent and dismissed records for seven days and failed or uncertain records for 30 days. An occurrence can appear with unknown delivery after its delivery record expires. Older jobs with retained run or delivery records can show partial history. The scheduler skips callbacks more than 24 hours late and does not backfill occurrences it never invokes.
 
 This command reads the scheduler and saved evidence without rerunning the job or retrying delivery. The reply omits reminder text, report output, and failure details.
 

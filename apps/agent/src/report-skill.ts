@@ -22,7 +22,7 @@ export class ReportSkill {
 		const submission = run.startsWith("decision-continue:")
 			? await this.host.continuation(run)
 			: run;
-		const schedule = submission && /^schedule:([\w-]+):\d+$/u.exec(submission)?.[1];
+		const schedule = submission && /^schedule:([\w-]+):(?:manual:)?\d+$/u.exec(submission)?.[1];
 		if (!submission || !schedule) {
 			return;
 		}

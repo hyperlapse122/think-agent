@@ -1,7 +1,7 @@
 import { KEEP_SETTLED_MS, KEEP_UNRESOLVED_MS } from "./deliveries.ts";
 import type { DeliveryState } from "./deliveries.ts";
 import { filterCredentialText } from "./credential-filter.ts";
-import { reminderOccurrence } from "./reminders.ts";
+import { manualReminderOccurrence, manualReminderSchema, reminderOccurrence } from "./reminders.ts";
 import type { Reminder } from "./reminders.ts";
 import { KEEP_RUNS_MS } from "./runs.ts";
 import type { RunStatus } from "./runs.ts";
@@ -27,6 +27,11 @@ type Occurrence = {
 	delivery: DeliveryState | null;
 	delivery_updated: number | null;
 	mode: Reminder["mode"];
+};
+type ManualRun = {
+	id: string;
+	requested: number;
+	payload: string | null;
 };
 
 const MAX_OCCURRENCES = 10;
@@ -54,6 +59,64 @@ export class JobHistory {
 			dispatch TEXT NOT NULL
 		)`);
 		this.sql.exec("CREATE INDEX IF NOT EXISTS job_occurrences_due ON job_occurrences(due)");
+		this.sql.exec(`CREATE TABLE IF NOT EXISTS job_manual_runs (
+			request INTEGER PRIMARY KEY,
+			id TEXT NOT NULL,
+			occurrence TEXT NOT NULL UNIQUE,
+			requested INTEGER NOT NULL,
+			mode TEXT NOT NULL,
+			payload TEXT,
+			conversation TEXT,
+			dispatch TEXT NOT NULL DEFAULT 'observed'
+		)`);
+		this.sql.exec(
+			"CREATE INDEX IF NOT EXISTS job_manual_runs_history ON job_manual_runs(id, request)",
+		);
+	}
+
+	manualRun(request: number) {
+		return this.sql
+			.exec<ManualRun>(
+				"SELECT id, requested, payload FROM job_manual_runs WHERE request = ?",
+				request,
+			)
+			.toArray()[0];
+	}
+
+	queueManual(id: string, request: number, requested: number, reminder: Reminder) {
+		this.sql.exec("DELETE FROM job_manual_runs WHERE requested < ?", requested - KEEP_RUNS_MS);
+		this.sql.exec(
+			`INSERT INTO job_manual_runs (request, id, occurrence, requested, mode, payload)
+			 VALUES (?, ?, ?, ?, ?, ?)`,
+			request,
+			id,
+			manualReminderOccurrence(id, request),
+			requested,
+			reminder.mode,
+			JSON.stringify(reminder),
+		);
+	}
+
+	async dispatchManual(
+		request: number,
+		run: (id: string, reminder: Reminder, at: number) => Promise<"dispatched" | "expired">,
+	) {
+		const entry = this.manualRun(request);
+		if (!entry?.payload) {
+			return;
+		}
+		try {
+			const reminder = manualReminderSchema.parse(JSON.parse(entry.payload));
+			const dispatch = await run(entry.id, reminder, entry.requested);
+			this.sql.exec(
+				"UPDATE job_manual_runs SET dispatch = ?, payload = NULL WHERE request = ?",
+				dispatch,
+				request,
+			);
+		} catch (error) {
+			this.sql.exec("UPDATE job_manual_runs SET dispatch = 'error' WHERE request = ?", request);
+			throw error;
+		}
 	}
 
 	async dispatch(id: string, at: number, job: Job, run: () => Promise<"dispatched" | "expired">) {
@@ -100,10 +163,19 @@ export class JobHistory {
 	}
 
 	startReport(run: string, conversation: string) {
+		const occurrence = run.slice("schedule:".length);
+		if (occurrence.includes(":manual:")) {
+			this.sql.exec(
+				"UPDATE job_manual_runs SET conversation = ? WHERE occurrence = ?",
+				conversation,
+				occurrence,
+			);
+			return;
+		}
 		this.sql.exec(
 			"UPDATE job_occurrences SET conversation = ? WHERE occurrence = ?",
 			conversation,
-			run.slice("schedule:".length),
+			occurrence,
 		);
 	}
 
@@ -163,7 +235,28 @@ export class JobHistory {
 				MAX_OCCURRENCES,
 			)
 			.toArray();
-		if (!active && rows.length === 0) {
+		const manual = this.sql
+			.exec<Occurrence & { request: number }>(
+				`SELECT j.request, j.requested / 1000.0 AS due, j.mode, j.dispatch, j.conversation,
+					NULL AS timing, NULL AS zone, r.status AS execution, r.started, r.ended,
+					d.state AS delivery, d.updated AS delivery_updated
+				FROM job_manual_runs AS j
+				LEFT JOIN runs AS r ON r.id = 'schedule:' || j.occurrence AND r.origin = 'schedule'
+				LEFT JOIN deliveries AS d
+					ON d.key = (CASE j.mode WHEN 'message' THEN 'reminder:' ELSE 'turn:schedule:' END) || j.occurrence
+					AND d.kind = CASE j.mode WHEN 'message' THEN 'reminder' ELSE 'turn' END
+					AND (d.state IN ('pending', 'sending') OR d.updated >= CASE
+						WHEN d.state IN ('sent', 'cancelled') THEN ?4 ELSE ?3 END)
+				WHERE j.id = ?1 AND j.requested >= ?2
+				ORDER BY j.request DESC LIMIT ?5`,
+				id,
+				now - KEEP_RUNS_MS,
+				now - KEEP_UNRESOLVED_MS,
+				now - KEEP_SETTLED_MS,
+				MAX_OCCURRENCES,
+			)
+			.toArray();
+		if (!active && rows.length === 0 && manual.length === 0) {
 			return "No active job or retained history matches that ID. Check the ID in your reminders and reports.";
 		}
 		const paused = active?.status === "paused";
@@ -175,7 +268,12 @@ export class JobHistory {
 			status,
 			...(paused ? [`Use /reminders resume ${id} to start it again.`] : []),
 			...(active?.next === undefined ? [] : [`Next due ${new Date(active.next).toISOString()}`]),
-			...(rows.length ? rows.map(formatOccurrence) : ["No recorded occurrences."]),
+			...rows.map((row) => formatOccurrence(row)),
+			...(manual.length
+				? ["Manual runs", ...manual.map((row) => formatOccurrence(row, row.request))]
+				: rows.length
+					? []
+					: ["No recorded occurrences."]),
 		].join("\n\n");
 	}
 }
@@ -184,7 +282,7 @@ function label(mode: Reminder["mode"]) {
 	return mode === "message" ? "reminder" : "scheduled report";
 }
 
-function formatOccurrence(row: Occurrence) {
+function formatOccurrence(row: Occurrence, request?: number) {
 	const due = new Date(row.due * 1000);
 	const local = row.zone
 		? ` (${new Intl.DateTimeFormat("en-GB", {
@@ -194,7 +292,7 @@ function formatOccurrence(row: Occurrence) {
 			}).format(due)} · ${row.zone})`
 		: "";
 	const dispatch: Record<Dispatch, string> = {
-		observed: "callback recorded, outcome unknown",
+		observed: request === undefined ? "callback recorded, outcome unknown" : "queued for dispatch",
 		dispatched: row.mode === "message" ? "callback completed" : "queued",
 		expired: "skipped after the 24-hour cutoff",
 		error: "dispatch attempt failed",
@@ -207,7 +305,9 @@ function formatOccurrence(row: Occurrence) {
 	const deliveryTime =
 		row.delivery_updated === null ? "" : ` · ${new Date(row.delivery_updated).toISOString()}`;
 	return [
-		`Due ${due.toISOString()}${local} · ${label(row.mode)}${row.timing ? ` · ${row.timing}` : ""}`,
+		request === undefined
+			? `Due ${due.toISOString()}${local} · ${label(row.mode)}${row.timing ? ` · ${row.timing}` : ""}`
+			: `Requested ${due.toISOString()} · ${label(row.mode)} · request ${request}`,
 		`Execution: ${execution}${row.conversation ? ` · chat ${filterCredentialText(row.conversation)}` : ""}${executionTime}`,
 		`Delivery: ${row.delivery ? deliveryLabels[row.delivery] : "unknown"}${deliveryTime}`,
 	].join("\n");

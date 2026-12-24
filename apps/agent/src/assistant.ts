@@ -105,6 +105,8 @@ const DELEGATE_BUDGET_MS = 15 * 60 * 1000;
 const KEEP_DELEGATES_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_REPLY_CHARS = 4000;
 const NO_UPDATE = "NO_UPDATE";
+const LAST_OWNER_MESSAGE = "last-owner-message";
+const REMINDER_RETRY = { maxAttempts: 3, baseDelayMs: 1000, maxDelayMs: 5000 };
 
 // A background turn's ID names what started it, and Think keeps the ID across restarts.
 const ORIGINS = ["schedule", "event", "monitor", "delegate", "client"] as const;
@@ -160,7 +162,7 @@ export class Assistant extends Chat implements Hub {
 			this.schedule(when, "deliverReminder", reminder, {
 				// ReminderState deduplicates creation by public ID and effective text.
 				idempotent: false,
-				retry: { maxAttempts: 3, baseDelayMs: 1000, maxDelayMs: 5000 },
+				retry: REMINDER_RETRY,
 			}),
 		list: () => this.listSchedules(),
 		get: (id) => this.getScheduleById(id),
@@ -713,13 +715,23 @@ export class Assistant extends Chat implements Hub {
 		run: (text, origin, message) => this.ownerCommand(text, origin, message),
 	});
 	async ownerInput(text: string | undefined, origin: string, message: string, direct = true) {
-		const messageId = Number(/^-?\d+:(\d+)$/u.exec(message)?.[1]);
+		const [, chatId, sequence] = /^(-?\d+):(\d+)$/u.exec(message) ?? [];
+		const messageId = Number(sequence);
 		const { kv } = this.ctx.storage;
-		const key = "last-owner-message";
-		const last = kv.get<number>(key) ?? 0;
+		const last = kv.get<number>(LAST_OWNER_MESSAGE) ?? 0;
 		const validId = Number.isSafeInteger(messageId) && messageId > 0;
+		if (text && /^\/reminders\s+run(?:\s|$)/u.test(text)) {
+			if (!direct || !validId || chatId !== this.env.TELEGRAM_OWNER_ID) {
+				return "Type /reminders run ID in your private chat.";
+			}
+			const [, , id, extra] = text.trim().split(/\s+/u);
+			if (!id || !REMINDER_ID.test(id) || extra) {
+				return "Use /reminders run ID. Find the ID in /reminders.";
+			}
+			return this.queueManualReminder(id, messageId);
+		}
 		if (validId && messageId > last) {
-			kv.put(key, messageId);
+			kv.put(LAST_OWNER_MESSAGE, messageId);
 		}
 		if (text && /^\/compact(?:\s|$)/u.test(text)) {
 			if (!direct || !validId) {
@@ -944,28 +956,34 @@ export class Assistant extends Chat implements Hub {
 					}
 					const local = this.recurring.get(id);
 					if (local) {
-						return this.jobs.report(id, {
-							mode: local.mode,
-							timing: "wall-clock",
-							zone: this.env.OWNER_TIME_ZONE,
-							status: this.recurring.status(id),
-						});
+						return this.replyOrFile(
+							this.jobs.report(id, {
+								mode: local.mode,
+								timing: "wall-clock",
+								zone: this.env.OWNER_TIME_ZONE,
+								status: this.recurring.status(id),
+							}),
+							"job-history.txt",
+						);
 					}
 					const schedule = await this.recurring.findSchedule(this.reminderScheduler, id);
-					return this.jobs.report(
-						id,
-						schedule
-							? {
-									mode: schedule.payload.mode,
-									timing: schedule.type === "cron" ? "UTC cron" : "one-shot",
-									status: this.recurring.status(id),
-									next:
-										this.recurring.isCurrent(id, schedule.id, schedule.time * 1000) &&
-										this.recurring.allowsOccurrence(id, schedule.time * 1000)
-											? schedule.time * 1000
-											: undefined,
-								}
-							: undefined,
+					return this.replyOrFile(
+						this.jobs.report(
+							id,
+							schedule
+								? {
+										mode: schedule.payload.mode,
+										timing: schedule.type === "cron" ? "UTC cron" : "one-shot",
+										status: this.recurring.status(id),
+										next:
+											this.recurring.isCurrent(id, schedule.id, schedule.time * 1000) &&
+											this.recurring.allowsOccurrence(id, schedule.time * 1000)
+												? schedule.time * 1000
+												: undefined,
+									}
+								: undefined,
+						),
+						"job-history.txt",
 					);
 				}
 				if (action === "delegates") {
@@ -1518,7 +1536,7 @@ export class Assistant extends Chat implements Hub {
 			return this.replyOrFile(
 				[
 					...rows,
-					"Use /reminders reschedule ID WHEN to change timing or /reminders edit ID TEXT to change text. Use /reminders pause ID, /reminders resume ID, or /reminders cancel ID to manage delivery.",
+					"Use /reminders run ID to run a job now, even when paused. Use /reminders reschedule ID WHEN to change timing or /reminders edit ID TEXT to change text. Use /reminders pause ID, /reminders resume ID, or /reminders cancel ID to manage delivery.",
 				].join("\n\n"),
 				"reminders.txt",
 			);
@@ -1530,7 +1548,7 @@ export class Assistant extends Chat implements Hub {
 			action !== "edit" &&
 			action !== "reschedule"
 		) {
-			return "Use /reminders to list jobs, or add reschedule ID WHEN, edit ID TEXT, pause ID, resume ID, or cancel ID.";
+			return "Use /reminders to list jobs, or add run ID, reschedule ID WHEN, edit ID TEXT, pause ID, resume ID, or cancel ID.";
 		}
 		const argument = action === "edit" ? " TEXT" : action === "reschedule" ? " WHEN" : "";
 		const usage = `/reminders ${action} ID${argument}`;
@@ -1714,6 +1732,68 @@ export class Assistant extends Chat implements Hub {
 			}
 			await this.remind(id, reminder, at, schedule.type === "cron" ? "UTC cron" : "one-shot");
 		});
+	}
+
+	private queueManualReminder(id: string, request: number) {
+		return this.recurring.mutate(async () => {
+			const existing = this.jobs.manualRun(request);
+			const status = `See /status jobs ${id}.`;
+			if (existing?.id === id) {
+				return `This manual run was already queued. ${status}`;
+			}
+			const { kv } = this.ctx.storage;
+			if (existing || request <= (kv.get<number>(LAST_OWNER_MESSAGE) ?? 0)) {
+				return "This run request has expired. Send /reminders run ID again to make a new request.";
+			}
+			const local = this.recurring.get(id);
+			const schedule = local
+				? undefined
+				: await this.recurring.findSchedule(this.reminderScheduler, id);
+			const saved = local ?? schedule?.payload;
+			if (!saved) {
+				return "No reminder or scheduled report matches that ID. Check /reminders.";
+			}
+			const { mode, text, conversation, skill } = saved;
+			const reminder = { mode, text: this.recurring.text(id, text), conversation, skill };
+			const requested = Date.now();
+			// A failed admission can leave an alarm that is already finishing. Arm a fresh one on retry.
+			await this.schedule(0, "deliverManualReminder", request, {
+				idempotent: false,
+				retry: REMINDER_RETRY,
+			});
+			this.ctx.storage.transactionSync(() => {
+				this.jobs.queueManual(id, request, requested, reminder);
+				if (request > (kv.get<number>(LAST_OWNER_MESSAGE) ?? 0)) {
+					kv.put(LAST_OWNER_MESSAGE, request);
+				}
+			});
+			return `Queued a manual run of ${id}. ${status}`;
+		});
+	}
+
+	async deliverManualReminder(request: number) {
+		await this.recurring.mutate(() =>
+			this.jobs.dispatchManual(request, (id, reminder, at) =>
+				dispatchReminder(
+					id,
+					reminder,
+					at,
+					{
+						report: async (conversation = MAIN, run, text, metadata) => {
+							if (this.runs.get(run)) {
+								return;
+							}
+							if (!this.conversations.has(conversation)) {
+								throw new Error("The scheduled report's conversation was removed.");
+							}
+							await (await this.open(conversation)).startTurn(run, text, metadata);
+						},
+						message: (message) => this.tell(message),
+					},
+					request,
+				),
+			),
+		);
 	}
 
 	private remind(id: string, reminder: Reminder, at: number, timing: Timing) {
