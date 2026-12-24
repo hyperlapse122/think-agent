@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { fallbackRoutesSchema } from "./src/fallback-routes.ts";
 
 function isTimeZone(name: string) {
 	try {
@@ -32,6 +33,26 @@ const schema = z.object({
 		.regex(/^@(?:cf|hf)\/[^/]+\/[^/]+$/)
 		.optional(),
 	ASSISTANT_FALLBACK_TOOLS: z.enum(["true", "false"]).default("false"),
+	ASSISTANT_FALLBACK_ROUTES: z
+		.string()
+		.transform((value, context) => {
+			let parsed: unknown;
+			try {
+				parsed = JSON.parse(value);
+			} catch {
+				context.addIssue("Expected a JSON array of fallback routes");
+				return z.NEVER;
+			}
+			const result = fallbackRoutesSchema.safeParse(parsed);
+			if (result.success) {
+				return result.data;
+			}
+			for (const { path, message } of result.error.issues) {
+				context.addIssue({ code: "custom", path, message });
+			}
+			return z.NEVER;
+		})
+		.optional(),
 	ASSISTANT_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().optional(),
 	ASSISTANT_EFFORT: z.enum(["low", "medium", "high", "xhigh", "max"]).default("medium"),
 	MEMORY_ENABLED: z
@@ -77,7 +98,30 @@ const schema = z.object({
 		.refine(isTimeZone, "Not an IANA time zone name, such as UTC or Europe/London"),
 });
 
+const validatedSettings = schema.superRefine((settings, context) => {
+	settings.ASSISTANT_FALLBACK_ROUTES?.forEach(({ id }, index) => {
+		if (!Object.hasOwn(settings.MODEL_PRICES, id)) {
+			context.addIssue({
+				code: "custom",
+				path: ["ASSISTANT_FALLBACK_ROUTES", index, "id"],
+				message: `Add a MODEL_PRICES entry for ${id}`,
+			});
+		}
+	});
+});
+
 /** Reads the settings from environment variables. An empty variable counts as unset. */
 export function readSettings(env: Record<string, string | undefined>) {
-	return schema.parse(Object.fromEntries(Object.entries(env).filter(([, value]) => value !== "")));
+	const settings = validatedSettings.parse(
+		Object.fromEntries(Object.entries(env).filter(([, value]) => value !== "")),
+	);
+	const seen = new Set<string>();
+	settings.ASSISTANT_FALLBACK_ROUTES = settings.ASSISTANT_FALLBACK_ROUTES?.filter(({ id }) => {
+		if (seen.has(id)) {
+			return false;
+		}
+		seen.add(id);
+		return true;
+	});
+	return settings;
 }

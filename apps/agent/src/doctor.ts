@@ -1,5 +1,6 @@
 import type { McpServers } from "./mcp.ts";
-import type { diagnosticModelProbes, ModelSettings } from "./model-settings.ts";
+import { fallbackRoutes, modelMetadataAvailable } from "./model-settings.ts";
+import type { ModelSettings, ModelTarget } from "./model-settings.ts";
 
 const CHECK_TIMEOUT_MS = 5000;
 const REQUIRED_BINDINGS = ["AI", "BROWSER", "LOADER", "SOUL"] as const;
@@ -49,26 +50,46 @@ function mcpLine({
 	return `${name}: unknown. Retry /doctor or use /mcp reconnect ${name}.`;
 }
 
-export async function inspectDoctor(env: Env, probes: ReturnType<typeof diagnosticModelProbes>) {
+export async function inspectDoctor(env: Env, primary: ModelTarget, fallbacks: Array<ModelTarget>) {
 	const brain = env.SECOND_BRAIN;
-	const [primary, fallback, memory] = await Promise.all([
-		env.AI && env.AI_GATEWAY_ID ? reachable(probes.primary) : false,
-		probes.fallback ? !!env.AI && reachable(probes.fallback) : undefined,
+	const [primaryAvailable, fallbackAvailability, memory] = await Promise.all([
+		reachable(() => modelMetadataAvailable(env, primary)),
+		Promise.all(
+			fallbacks.map(async (target) => ({
+				...target,
+				available: await reachable(() => modelMetadataAvailable(env, target)),
+			})),
+		),
 		brain ? reachable(async () => Array.isArray((await brain.catalog()).tools)) : undefined,
 	]);
 	return {
 		bindings: REQUIRED_BINDINGS.map((name) => ({ name, configured: !!env[name] })),
 		secrets: REQUIRED_SECRETS.map((name) => ({ name, configured: !!env[name]?.trim() })),
-		primary,
-		fallback,
+		primary: primaryAvailable,
+		fallbacks: fallbackAvailability,
 		memory,
 	};
 }
 
-export async function doctorReport(env: Env, models: ModelSettings, servers: McpServers) {
-	const { bindings, secrets, primary, fallback, memory } = await inspectDoctor(
+function modelLine(provider: ModelTarget["provider"], label: string, available: boolean) {
+	const source = provider === "anthropic" ? "Anthropic" : "Workers AI";
+	const binding = provider === "anthropic" ? "AI Gateway" : "the AI binding";
+	return available
+		? `${source} ${label}: reachable (model metadata)`
+		: `${source} ${label}: unavailable. Check ${binding} and the model in /model.`;
+}
+
+export async function doctorReport(
+	env: Env,
+	models: ModelSettings,
+	servers: Pick<McpServers, "diagnosticStates">,
+) {
+	const selection = await models.resolve();
+	const provider = selection.provider ?? "anthropic";
+	const { bindings, secrets, primary, fallbacks, memory } = await inspectDoctor(
 		env,
-		models.diagnosticProbes(),
+		{ provider, id: selection.primary },
+		fallbackRoutes(env, selection),
 	);
 	const mcp = servers.diagnosticStates().map(mcpLine);
 	return [
@@ -94,14 +115,13 @@ export async function doctorReport(env: Env, models: ModelSettings, servers: Mcp
 				: `${name}: disabled. Set the Worker secret if needed.`,
 		),
 		"",
-		primary
-			? "Anthropic model: reachable (model metadata)"
-			: "Anthropic model: unavailable. Check the AI Gateway binding and Anthropic credentials, then check /model.",
-		fallback === undefined
-			? "Workers AI fallback: disabled. Choose a fallback in /model to enable it."
-			: fallback
-				? "Workers AI fallback: reachable (model metadata)"
-				: "Workers AI fallback: unavailable. Check the AI binding and choose a listed fallback in /model.",
+		modelLine(provider, "model", primary),
+		...(fallbacks.length
+			? fallbacks.map(({ provider, id, available }) =>
+					modelLine(provider, `fallback (${id})`, available),
+				)
+			: ["Model fallback: disabled. Choose a fallback in /model to enable it."]),
+		...selection.warnings,
 		"Exa: unknown. Check the provider key in AI Gateway if web search fails.",
 		env.WEB_SEARCH_FALLBACK
 			? "Web search fallback: unknown. Check the provider key in AI Gateway if fallback search fails."

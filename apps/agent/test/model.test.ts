@@ -464,4 +464,33 @@ describe("model routing", () => {
 		expect(() => readSettings({ ASSISTANT_MAX_OUTPUT_TOKENS: "-1" })).toThrow();
 		expect(() => readSettings({ ASSISTANT_FALLBACK_MODEL: "not-workers-ai" })).toThrow();
 	});
+
+	it("reads an ordered list of priced routes and keeps the first declaration of a model", () => {
+		const workers = { provider: "workers-ai", id: "@cf/test/text", tools: false };
+		const anthropic = { provider: "anthropic", id: "claude-test", tools: true };
+		const price = { input: 1, cached: 0, output: 2 };
+		const routes = [workers, anthropic, { ...workers, tools: true }];
+		expect(
+			readSettings({
+				ASSISTANT_FALLBACK_ROUTES: JSON.stringify(routes),
+				MODEL_PRICES: JSON.stringify({ [workers.id]: price, [anthropic.id]: price }),
+			}),
+		).toHaveProperty("ASSISTANT_FALLBACK_ROUTES", [workers, anthropic]);
+	});
+
+	it.each([
+		"bad JSON",
+		'[{"provider":"workers-ai","id":"claude-test","tools":true}]',
+		'[{"provider":"anthropic","id":"claude-test","tools":"true"}]',
+		'[{"provider":"anthropic","id":"claude-test"}]',
+		'[{"provider":"anthropic","id":"claude-test","tools":true,"files":true}]',
+		'[{"provider":"workers-ai","id":"@cf/test/text","tools":true}]',
+	])("rejects an invalid or unpriced fallback list (%s)", (routes) => {
+		expect(() =>
+			readSettings({
+				ASSISTANT_FALLBACK_ROUTES: routes,
+				MODEL_PRICES: '{"claude-test":{"input":1,"cached":0,"output":2}}',
+			}),
+		).toThrow("ASSISTANT_FALLBACK_ROUTES");
+	});
 });

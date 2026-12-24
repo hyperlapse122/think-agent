@@ -56,6 +56,7 @@ export default defineConfig({
 			ASSISTANT_MODEL: bindings.text(settings.ASSISTANT_MODEL),
 			ASSISTANT_FALLBACK_MODEL: bindings.text(settings.ASSISTANT_FALLBACK_MODEL ?? ""),
 			ASSISTANT_FALLBACK_TOOLS: bindings.text(settings.ASSISTANT_FALLBACK_TOOLS),
+			ASSISTANT_FALLBACK_ROUTES: bindings.json(settings.ASSISTANT_FALLBACK_ROUTES ?? null),
 			ASSISTANT_MAX_OUTPUT_TOKENS: bindings.text(
 				String(settings.ASSISTANT_MAX_OUTPUT_TOKENS ?? ""),
 			),
