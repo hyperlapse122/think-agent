@@ -38,6 +38,10 @@ export function containsCredential(text: string): boolean {
 	);
 }
 
+export function filterCredentialText(text: string): string {
+	return containsCredential(text) ? CREDENTIAL_BLOCKED : text;
+}
+
 export function containsCredentialFields(value: unknown): boolean {
 	const pending = [value];
 	const seen = new WeakSet<object>();
@@ -48,14 +52,19 @@ export function containsCredentialFields(value: unknown): boolean {
 		}
 		if (item !== null && typeof item === "object" && !seen.has(item)) {
 			seen.add(item);
+			if (item instanceof Error) {
+				pending.push(item.name, item.message, item.stack, item.cause);
+			}
 			for (const [key, entry] of Object.entries(item)) {
-				if (
-					typeof entry === "string" &&
-					CREDENTIAL_KEY.test(key) &&
-					entry.trim() &&
-					!PLACEHOLDER.test(entry.trim())
-				) {
-					return true;
+				if (typeof entry === "string") {
+					const label = key.replaceAll(/([a-z\d])([A-Z])/gu, "$1_$2");
+					const text = entry.trim();
+					if (
+						(CREDENTIAL_KEY.test(label) && text && !PLACEHOLDER.test(text)) ||
+						(/^authorization$/iu.test(key) && containsCredential(`${key}: ${text}`))
+					) {
+						return true;
+					}
 				}
 				pending.push(key, entry);
 			}

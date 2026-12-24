@@ -20,6 +20,7 @@ import type { Namespace } from "./codemode.ts";
 import commands from "./commands.json";
 import { Conversation } from "./conversation.ts";
 import { Conversations } from "./conversations.ts";
+import { filterCredentialText } from "./credential-filter.ts";
 import { Delegate, Delegations } from "./delegate.ts";
 import type { Caller } from "./delegate.ts";
 import { Deliveries } from "./deliveries.ts";
@@ -701,7 +702,7 @@ export class Assistant extends Chat implements Hub {
 		this.runs.finish(
 			runId,
 			completed ? "completed" : "error",
-			completed ? undefined : (reason ?? error),
+			completed ? undefined : this.safeRunError(reason ?? error),
 		);
 		const refused = this.runs.get(runId)?.stop;
 		await this.delegations.finished(
@@ -736,13 +737,17 @@ export class Assistant extends Chat implements Hub {
 		}
 	}
 
+	private safeRunError(error?: string) {
+		return error && filterCredentialText(error.replaceAll(this.env.TELEGRAM_BOT_TOKEN, "[token]"));
+	}
+
 	async endTurn({ conversation, requestId, status, error, text, waiting }: EndedTurn) {
 		const message = capabilityMessageId(requestId);
 		const source = message && this.capabilityMessages.get(message);
 		if (source) {
 			delete source.input;
 		}
-		this.runs.finish(requestId, status, error?.replaceAll(this.env.TELEGRAM_BOT_TOKEN, "[token]"));
+		this.runs.finish(requestId, status, this.safeRunError(error));
 		await this.askForApprovals(conversation, waiting);
 		const run = this.runs.get(requestId);
 		if (run?.status === "budget") {

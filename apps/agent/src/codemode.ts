@@ -11,6 +11,7 @@ import { parseCodemodeSource } from "@earendil-works/pi-codemode/source";
 import { asSchema, tool } from "ai";
 import type { ToolSet } from "ai";
 import { z } from "zod";
+import { checkToolOutput, guardToolOutputs } from "./tool-output.ts";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_OUTPUT_TOKENS = 10_000;
@@ -100,7 +101,8 @@ function formatResult(result: CodemodeResult) {
 		}
 	}
 	if (result.ok && result.value !== undefined) {
-		printed.push(typeof result.value === "string" ? result.value : JSON.stringify(result.value));
+		const value = checkToolOutput(result.value);
+		printed.push(typeof value === "string" ? value : JSON.stringify(value));
 	}
 	const parts =
 		printed.length > 1
@@ -123,7 +125,7 @@ async function sandboxTools(tools: ToolSet, namespaces: Array<Namespace>) {
 		),
 	);
 	return Promise.all(
-		Object.entries(tools).flatMap(([key, offered]) =>
+		Object.entries(guardToolOutputs(tools)).flatMap(([key, offered]) =>
 			// No binding for a tool that code can't run.
 			forAISDKTools({ [key]: offered })().map(async (binding) => {
 				const { description, inputSchema } = offered;
@@ -200,19 +202,21 @@ export function createCodemodeTool({
 			} finally {
 				await sandbox.close();
 			}
+			if (result.ok) {
+				for (const [key, value] of Object.entries(result.storeWrites.set)) {
+					kv.put(STORE_PREFIX + key, value);
+				}
+				for (const key of result.storeWrites.delete) {
+					kv.delete(STORE_PREFIX + key);
+				}
+			}
 			// Half of a cut emoji would stay in the conversation, and it isn't valid in a model request.
 			const output = truncate(
-				formatResult(result),
+				checkToolOutput(formatResult(result)),
 				source.options.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
 			).toWellFormed();
 			if (!result.ok) {
 				throw new Error(output);
-			}
-			for (const [key, value] of Object.entries(result.storeWrites.set)) {
-				kv.put(STORE_PREFIX + key, value);
-			}
-			for (const key of result.storeWrites.delete) {
-				kv.delete(STORE_PREFIX + key);
 			}
 			return output;
 		},

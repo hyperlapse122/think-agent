@@ -1,5 +1,10 @@
 import { tool } from "ai";
 import { z } from "zod";
+import {
+	containsCredential,
+	CREDENTIAL_BLOCKED,
+	filterCredentialText,
+} from "./credential-filter.ts";
 
 const CONTEXT_CHARS = 300;
 const MAX_RESULTS = 20;
@@ -60,7 +65,11 @@ export class Transcript {
 				row.seq,
 			)
 			.toArray();
-		return found && `${found.role}: ${this.text(found).slice(0, CONTEXT_CHARS).toWellFormed()}`;
+		if (!found) {
+			return undefined;
+		}
+		const text = filterCredentialText(this.text(found)).slice(0, CONTEXT_CHARS).toWellFormed();
+		return `${found.role}: ${text}`;
 	}
 
 	search(query: string, limit: number) {
@@ -86,9 +95,11 @@ export class Transcript {
 			results.push({
 				date: new Date(row.created_at).toISOString(),
 				role: row.role,
-				text: text
-					.slice(Math.max(0, at - CONTEXT_CHARS), at + wanted.length + CONTEXT_CHARS)
-					.toWellFormed(),
+				text: containsCredential(text)
+					? CREDENTIAL_BLOCKED
+					: text
+							.slice(Math.max(0, at - CONTEXT_CHARS), at + wanted.length + CONTEXT_CHARS)
+							.toWellFormed(),
 				before: this.neighbor(row, "before"),
 				after: this.neighbor(row, "after"),
 			});

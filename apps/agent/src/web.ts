@@ -1,5 +1,6 @@
 import { webFetchTool } from "agents/webfetch/ai-sdk";
 import { webSearchTool } from "agents/websearch/ai-sdk";
+import { checkToolOutput } from "./tool-output.ts";
 import { createBrowserWebFetch } from "./web-fetch.ts";
 
 const READ_TIMEOUT_MS = 30_000;
@@ -50,7 +51,14 @@ export function primarySearch(env: Env) {
 }
 
 export function webTools(env: Env, grants: UrlGrants) {
-	const fetchPage = webFetchTool({ source: pageSource(env) });
+	const source = pageSource(env);
+	const fetchPage = webFetchTool({
+		source: {
+			async fetch(request, options) {
+				return checkToolOutput(await source.fetch(request, options));
+			},
+		},
+	});
 	const search = primarySearch(env);
 	const provider = env.WEB_SEARCH_FALLBACK;
 	const second =

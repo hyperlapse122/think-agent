@@ -27,6 +27,7 @@ import type { ModelSelection } from "./model-settings.ts";
 import type { Meter, ModelUsage } from "./runs.ts";
 import { Memory } from "./second-brain.ts";
 import { Soul, soulBlock } from "./soul.ts";
+import { guardWorkspaceOutputs, scanModelToolOutputs } from "./tool-output.ts";
 import { Transcript } from "./transcript.ts";
 
 const COMPACT_AFTER_TOKENS = 60_000;
@@ -64,9 +65,9 @@ function scanSkillSection(text: string) {
 		: text;
 }
 
-function skillCredential(name: string, input: unknown, value: unknown = input) {
+function skillCredential(name: string, input: unknown) {
 	return (
-		(name === "skills" || (name === "mcp" && isSkillRead(input))) && containsCredentialFields(value)
+		(name === "skills" || (name === "mcp" && isSkillRead(input))) && containsCredentialFields(input)
 	);
 }
 
@@ -102,17 +103,22 @@ function scanCompaction(messages: Array<SessionMessage>) {
 					: part.type.startsWith("tool-")
 						? part.type.slice(5)
 						: undefined;
-			if (!name || !scansTool(name)) {
+			if (!name) {
 				return part;
 			}
+			const instructionTool = scansTool(name);
 			return {
 				...part,
-				...(blockedInstructionFields(part.input) || skillCredential(name, part.input)
+				...(instructionTool &&
+				(blockedInstructionFields(part.input) || skillCredential(name, part.input))
 					? { input: {} }
 					: null),
-				...(skillCredential(name, part.input, part.output)
+				...("errorText" in part && containsCredentialFields(part.errorText)
+					? { errorText: CREDENTIAL_BLOCKED }
+					: null),
+				...(containsCredentialFields(part.output)
 					? { output: CREDENTIAL_BLOCKED }
-					: blockedInstructionFields(part.output)
+					: instructionTool && blockedInstructionFields(part.output)
 						? { output: INSTRUCTION_BLOCKED }
 						: null),
 			};
@@ -400,6 +406,7 @@ export abstract class Chat extends Think<Env> {
 			...(blockedInstruction(system)
 				? { instructions: this.getSystemPrompt() }
 				: scanned !== system && { instructions: scanned }),
+			tools: guardWorkspaceOutputs(tools),
 			model: createModel(this.env, this.meter, selection),
 			maxOutputTokens: 16_000,
 			maxSteps: MAX_STEPS,
@@ -430,17 +437,8 @@ export abstract class Chat extends Think<Env> {
 				])
 			: undefined;
 		let changed = false;
-		const skillReads = new Set(
-			messages.flatMap((message) =>
-				message.role === "assistant" && Array.isArray(message.content)
-					? message.content.flatMap((part) =>
-							part.type === "tool-call" && part.toolName === "mcp" && isSkillRead(part.input)
-								? [part.toolCallId]
-								: [],
-						)
-					: [],
-			),
-		);
+		const filtered = scanModelToolOutputs(messages, this.messages);
+		messages = filtered?.messages ?? messages;
 		const scanned = messages.map((message) => {
 			if (message.role === "user" && Array.isArray(message.content)) {
 				return {
@@ -506,22 +504,15 @@ export abstract class Chat extends Think<Env> {
 					if (part.type !== "tool-result" || !scansTool(part.toolName)) {
 						return part;
 					}
-					const error =
-						(part.toolName === "skills" || skillReads.has(part.toolCallId)) &&
-						containsCredentialFields(part.output)
-							? CREDENTIAL_BLOCKED
-							: blockedInstructionFields(part.output)
-								? INSTRUCTION_BLOCKED
-								: undefined;
-					if (!error) {
+					if (!blockedInstructionFields(part.output)) {
 						return part;
 					}
 					changed = true;
-					return { ...part, output: { type: "error-text" as const, value: error } };
+					return { ...part, output: { type: "error-text" as const, value: INSTRUCTION_BLOCKED } };
 				}),
 			};
 		});
-		return changed ? { messages: scanned } : undefined;
+		return changed ? { messages: scanned } : filtered;
 	}
 
 	override beforeToolCall({ toolName, input }: Parameters<Think<Env>["beforeToolCall"]>[0]) {
