@@ -110,6 +110,12 @@ case "$*" in
 			verdict=${MODELS_PROBE:-ok}
 			[[ -s $MOCK_DIR/skills-attempts ]]
 			;;
+		*'Accept: application/vnd.think-agent.documents-smoke+json'*)
+			fixture=documents
+			verdict=${DOCUMENTS_PROBE:-ok}
+			[[ $* == *'-X POST'* ]]
+			[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == 'Model settings smoke: '* ]]
+			;;
 		*'Accept: application/vnd.think-agent.transcript-smoke+json'*)
 			fixture=transcript
 			verdict=${TRANSCRIPT_PROBE:-ok}
@@ -223,6 +229,7 @@ run_smoke() {
 	: >"$MOCK_DIR/events-attempts"
 	: >"$MOCK_DIR/skills-attempts"
 	: >"$MOCK_DIR/models-attempts"
+	: >"$MOCK_DIR/documents-attempts"
 	: >"$GITHUB_STEP_SUMMARY"
 	BASH_ENV="$mock_dir/clock" WEBHOOK_INFO=$1 bash "$smoke" "$origin" test-sha
 }
@@ -287,7 +294,13 @@ expect_success() {
 		exit 1
 	fi
 	[[ $(wc -l <"$MOCK_DIR/models-attempts") == 1 ]]
-	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`"$'\n'"Approval smoke: \`$approvals\`"$'\n'"MCP grant smoke: \`$grants\`"$'\n'"Event smoke: \`$events\`"$'\n'"Skills smoke: \`$skills\`"$'\n'"Model settings smoke: \`$models\`" ]]
+	local documents='{"release":"test-sha","checks":{"documents":"ok"}}'
+	if [[ $output != *"Office document smoke: $documents"* ]]; then
+		echo "$label should record a release-matched Office document pass" >&2
+		exit 1
+	fi
+	[[ $(wc -l <"$MOCK_DIR/documents-attempts") == 1 ]]
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`"$'\n'"Approval smoke: \`$approvals\`"$'\n'"MCP grant smoke: \`$grants\`"$'\n'"Event smoke: \`$events\`"$'\n'"Skills smoke: \`$skills\`"$'\n'"Model settings smoke: \`$models\`"$'\n'"Office document smoke: \`$documents\`" ]]
 	[[ $(wc -l <"$mcp_grant_attempts") == 1 ]]
 	[[ $(wc -l <"$checkpoint_attempts") == 1 && $(wc -l <"$transcript_attempts") == "$expected_transcripts" ]]
 	[[ $(wc -l <"$conversation_attempts") == 1 && $(wc -l <"$approval_attempts") == 1 ]]
@@ -486,9 +499,21 @@ models_failure='{"release":"test-sha","checks":{"models":"failed"},"stage":"cata
 MODELS_PROBE=models-catalog expect_failure 'Live catalog unavailable' "$healthy" "Model settings smoke: $models_failure"
 [[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "Model settings smoke: \`$models_failure\`" ]]
 [[ $(wc -l <"$MOCK_DIR/models-attempts") == 1 ]]
+[[ ! -s $MOCK_DIR/documents-attempts ]]
 for probe in failed 'models-private detail' wrong-release false-pass extra-fields timeout; do
 	MODELS_PROBE=$probe expect_failure "$probe" "$healthy" 'Model settings smoke'
 	[[ $(cat "$GITHUB_STEP_SUMMARY") != *'Model settings smoke'* ]]
 	[[ $(wc -l <"$MOCK_DIR/models-attempts") == 1 ]]
+	[[ ! -s $MOCK_DIR/documents-attempts ]]
+done
+models_pass='{"release":"test-sha","checks":{"models":"ok"}}'
+documents_failure='{"release":"test-sha","checks":{"documents":"failed"}}'
+DOCUMENTS_PROBE=failed expect_failure 'Office extraction failed' "$healthy" "Office document smoke: $documents_failure"
+[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "Office document smoke: \`$documents_failure\`" ]]
+expect_fixture_attempts failed "$MOCK_DIR/documents-attempts"
+for probe in wrong-release false-pass unexpected-status extra-fields extra-document invalid; do
+	DOCUMENTS_PROBE=$probe expect_failure "Office document $probe" "$healthy" 'Office document smoke received an invalid release or response'
+	[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "Model settings smoke: \`$models_pass\`" ]]
+	expect_fixture_attempts "$probe" "$MOCK_DIR/documents-attempts"
 done
 echo 'Deploy smoke checks passed.'
