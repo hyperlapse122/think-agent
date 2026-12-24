@@ -215,9 +215,7 @@ export abstract class Chat extends Think<Env> {
 		}
 		this.hasStarted = true;
 		// The Assistant and a named conversation call each other, and neither answers in onStart().
-		this.ctx.waitUntil(
-			this.askAgain().catch((error: unknown) => console.error("Approvals did not resume", error)),
-		);
+		this.ctx.waitUntil(this.askAgain().catch(() => console.error("Approvals did not resume")));
 	}
 
 	/** Asks for what still waits. A restart can come between a turn's pause and its request. */
@@ -360,7 +358,7 @@ export abstract class Chat extends Think<Env> {
 						kind: "alert",
 						text: selection.warnings.join("\n"),
 					})
-					.catch((error: unknown) => console.error("Model settings alert failed", error)),
+					.catch(() => console.error("Model settings alert failed")),
 			);
 		}
 		return {

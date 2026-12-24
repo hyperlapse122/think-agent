@@ -292,12 +292,14 @@ it("fetches the page directly when Browser Run is over its quota", async () => {
 	);
 	vi.spyOn(env.BROWSER, "quickAction").mockImplementation(async () =>
 		Response.json(
-			{ success: false, errors: [{ code: 2001, message: "Rate limit exceeded" }] },
+			{ success: false, errors: [{ code: 1_234_567_890, message: "Bearer synthetic-token" }] },
 			{ status: 429 },
 		),
 	);
 
+	const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
 	await askToFetch(18, "https://example.com/busy", sent);
+	expect(warnings).toHaveBeenCalledExactlyOnceWith("Browser Run failed", 429);
 
 	expect(model.prompts[1]).toContain("Served as is");
 });

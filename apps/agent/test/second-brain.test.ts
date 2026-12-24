@@ -39,7 +39,14 @@ function runScripts(...scripts: Array<string>) {
 // This test comes first: the first message to a new object takes a different path through Think.
 it("tells the owner that it can't reach Second Brain, instead of answering without it", async () => {
 	const sent = fakeTelegram();
+	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
 	await otherAgent("test_outage", { unavailable: true });
+	if (!env.SECOND_BRAIN) {
+		throw new Error("Missing Second Brain binding");
+	}
+	vi.spyOn(env.SECOND_BRAIN, "catalog").mockRejectedValueOnce(
+		new Error("Bearer synthetic-token: private catalog payload"),
+	);
 
 	for (const id of [100, 101]) {
 		const before = sent.length;
@@ -52,7 +59,9 @@ it("tells the owner that it can't reach Second Brain, instead of answering witho
 	await scheduler.wait(1500);
 	expect(sent).toHaveLength(2);
 	expect(model.prompts).toHaveLength(0);
-
+	const failures = errors.mock.calls.filter(([event]) => event === "Second Brain's catalog failed");
+	expect(failures.length).toBeGreaterThan(0);
+	expect(failures.every((args) => args.length === 1)).toBe(true);
 	await otherAgent("test_outage", { unavailable: false });
 	await ask(102, "And now?", sent);
 });

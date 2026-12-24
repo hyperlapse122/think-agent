@@ -467,9 +467,9 @@ export class Assistant extends Chat implements Hub {
 		await super.onStart();
 		try {
 			await migrate(this, this.ctx.storage, this.events);
-		} catch (error) {
+		} catch {
 			// The next start tries again. The agent must answer meanwhile.
-			console.error("Migration failed", error);
+			console.error("Migration failed");
 		}
 		this.mcp.configureOAuthCallback({
 			customHandler: ({ authSuccess }) =>
@@ -482,7 +482,7 @@ export class Assistant extends Chat implements Hub {
 		this.ctx.waitUntil(
 			this.delegations
 				.resume((run) => this.hasAgentToolRun(Delegate, run))
-				.catch((error: unknown) => console.error("Delegated tasks did not resume", error)),
+				.catch(() => console.error("Delegated tasks did not resume")),
 		);
 	}
 
@@ -546,8 +546,8 @@ export class Assistant extends Chat implements Hub {
 						(await this.dynamicAgents.get(Conversation, name)).cancelAllChats(),
 					),
 				);
-				await this.browsers.close().catch((error: unknown) => {
-					console.error("The browser did not close", error);
+				await this.browsers.close().catch(() => {
+					console.error("The browser did not close");
 				});
 				const delegated = await this.delegations.cancel();
 				return delegated ? `Stopped, with ${delegated} delegated tasks.` : "Stopped.";
@@ -937,10 +937,10 @@ export class Assistant extends Chat implements Hub {
 		try {
 			this.namespaces = [secondBrainNamespace(brain, await readSecondBrain(() => brain.catalog()))];
 			return true;
-		} catch (error) {
+		} catch {
 			// Think also builds the tools to follow a conversation, where a throw drops the message
 			// without a word. beforeTurn() fails a turn that has no codemode tool.
-			console.error("Second Brain's catalog failed", error);
+			console.error("Second Brain's catalog failed");
 			return false;
 		}
 	}

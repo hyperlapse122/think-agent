@@ -336,7 +336,7 @@ export class Memory {
 	}
 
 	/** Reads the workspace for the prompt. Undefined means that it failed or took too long. */
-	private async read(name: string, input: Record<string, string | number>) {
+	private async read(name: "recall" | "list_recent", input: Record<string, string | number>) {
 		try {
 			const result = await Promise.race([
 				readSecondBrain(() => this.brain.call(name, { ...input, workspace: this.workspace })),
