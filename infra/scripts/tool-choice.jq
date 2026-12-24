@@ -17,6 +17,7 @@ def memory: .scenario | IN("memory-recall", "memory-isolation");
 def skill: .scenario == "skill-use";
 def correction: .scenario == "memory-correction";
 def delegation: .scenario == "delegation";
+def page: .scenario | IN("page-1", "page-2");
 
 map(select(
   ((.scenario | IN("page-1", "page-2", "control-1", "control-2")) or memory or correction or skill or delegation) and
@@ -28,10 +29,11 @@ map(select(
    elif correction then true
    elif skill then all(.loaded, .isolated; type == "boolean")
    elif delegation then all(.delegated, .scoped, .childResult; type == "boolean") and (.completions | count)
+   elif page then (.webFetches | count) and all(.publicSource, .marker, .cited, .isolated; type == "boolean")
    else (.webFetches | count) end) and
   all(.input, .cached, .output; optional_count) and
   (.assertion | IN(null, "setup", "delivery", "transport", "run", "status", "answer",
-                   "model", "usage", "tools", "page", "search", "requests", "retrieval", "isolation",
+                   "model", "usage", "tools", "page", "search", "requests", "retrieval", "isolation", "citation",
                    "restart", "workspace", "write", "deprecation", "provenance", "skill-load",
                    "delegation", "scope", "child-result", "completion"))
 ) | {
@@ -42,4 +44,4 @@ elif delegation then {delegated, scoped, childResult, completions} elif correcti
   operation: (if (.operation | IN("codemode", "discovery", "error", "other")) then .operation else null end),
   writes: (if (.writes | type == "object" and (.remembered | count) and (.deprecated | count))
            then (.writes | {remembered, deprecated}) else null end)
-} else {webFetches} end))
+} elif page then {webFetches, publicSource, marker, cited, isolated} else {webFetches} end))

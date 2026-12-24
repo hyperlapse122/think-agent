@@ -4,6 +4,7 @@ set -euo pipefail
 jq -s --arg release abc -f infra/scripts/tool-choice.jq <<'ROW' | jq -e '
   length == 1 and
   .[0].assertion == "transport" and
+  (.[0] | .publicSource == false and .marker == false and .cited == false and .isolated == false) and
   .[0].provider == [
     {stage:"budget", http:200, counted:6001},
     {stage:"generation", http:200, counted:6000,
@@ -15,7 +16,8 @@ jq -s --arg release abc -f infra/scripts/tool-choice.jq <<'ROW' | jq -e '
 {
   "scenario":"page-1", "verdict":"fail", "release":"abc", "model":"claude-sonnet-5-6",
   "date":"2026-12-24T01:02:03.000Z", "requests":1, "webFetches":0, "assertion":"transport",
-  "prompt":"private", "provider":[
+  "publicSource":false, "marker":false, "cited":false, "isolated":false,
+  "prompt":"private", "source":"private", "body":"private", "provider":[
     {"stage":"budget", "http":200, "counted":6001, "message":"private"},
     {"stage":"private", "http":200, "counted":1},
     {"stage":"generation", "http":"private", "counted":1},
@@ -134,7 +136,10 @@ ROW
 release_rows=$(jq -n '
   def generation($reserved): {stage:"generation", http:200, counted:10000, spend:{
     reserved:$reserved, actual:5000000, committed:100000000}};
-  ["control-1", "control-2", "page-1", "page-2"] | map({scenario: ., verdict:"pass"}) +
+  ["control-1", "control-2"] | map({scenario: ., verdict:"pass"}) +
+  (["page-1", "page-2"] | map({scenario: ., verdict:"pass", assertion:null,
+    requests:2, webFetches:1, publicSource:true, cited:true, marker:true, isolated:true,
+    provider:[generation(34120000), generation(34120000)]})) +
   (["memory-recall", "memory-isolation"] | map({scenario: ., verdict:"pass", requests:1,
     recalled:(. == "memory-recall"), provider:[generation(37620000)]})) +
   [{scenario:"memory-correction", verdict:"pass", requests:3,
@@ -147,6 +152,9 @@ release_rows=$(jq -n '
 ')
 jq -e -f infra/scripts/tool-choice-release.jq <<<"$release_rows" >/dev/null
 for alteration in \
+  'del(.[2].publicSource)' '.[2].publicSource = false' '.[2].cited = false' \
+  '.[2].marker = false' '.[2].isolated = false' '.[3].webFetches = 2' \
+  '.[3].requests = 3' '.[3].provider[1].stage = "budget"' \
   'del(.[7])' 'del(.[0])' '. + [.[7]]' '.[7].loaded = false' 'del(.[7].isolated)' \
   '.[7].provider[0].spend.actual = null' '.[7].provider[0].spend.committed = 210000001' \
   '.[7].provider[0].spend.reserved -= 1' \
@@ -155,6 +163,7 @@ for alteration in \
   '.[8].provider[4].spend.actual = null' '.[8].provider[4].spend.reserved -= 1' \
   '.[8].provider[4].spend.committed = 210000001'; do
   if jq "$alteration" <<<"$release_rows" | jq -e -f infra/scripts/tool-choice-release.jq >/dev/null; then
+    printf 'Release gate accepted invalid evidence: %s\n' "$alteration" >&2
     exit 1
   fi
 done
