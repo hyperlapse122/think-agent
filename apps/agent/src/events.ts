@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Outgoing } from "./deliveries.ts";
 import { secretsMatch } from "./telegram.ts";
 
 export const EVENT_PATH = "/events/webhook";
@@ -89,6 +90,21 @@ export class EventLog {
 		} finally {
 			this.starting.delete(id);
 		}
+	}
+
+	admit(
+		event: OwnerEvent,
+		notify: (message: Outgoing) => Promise<boolean>,
+		startTask: (key: string, prompt: string) => Promise<void>,
+	) {
+		return this.accept(event, async ({ id, text, mode }) => {
+			const key = `event:${id}`;
+			if (mode === "task") {
+				await startTask(key, `An event from the owner's own system asks: ${text}`);
+			} else {
+				await notify({ key, kind: "event", text: `Event: ${text}` });
+			}
+		});
 	}
 
 	add(id: string, created = Date.now()) {

@@ -995,13 +995,11 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	enqueueOwnerEvent(event: OwnerEvent) {
-		return this.events.accept(event, async ({ id, text, mode }) => {
-			if (mode === "task") {
-				await this.startTurn(`event:${id}`, `An event from the owner's own system asks: ${text}`);
-			} else {
-				await this.tell({ key: `event:${id}`, kind: "event", text: `Event: ${text}` });
-			}
-		});
+		return this.events.admit(
+			event,
+			(message) => this.tell(message),
+			(key, prompt) => this.startTurn(key, prompt),
+		);
 	}
 
 	async deliverReminder(reminder: Reminder, schedule: ReminderSchedule) {

@@ -233,6 +233,14 @@ To rerun the probe alone, use the checkpoint command above with `Accept: applica
 
 The probe verifies internal policy on the deployed Worker with synthetic inputs. The live acceptance procedure still requires interactive owner approval in Telegram and a call to an external MCP server. [Live acceptance procedure](parity-acceptance.md)
 
+### Event admission smoke check
+
+Deploy runs the event probe after the saved MCP grant probe. It submits synthetic requests through the production event webhook handler. The probe requires an invalid credential to leave the queue empty. It then checks that concurrent notification and task submissions with the same ID produce one pending notification with the original text. It simulates a launcher rejection and a lost acknowledgement after a successful launch request. In each case, a retry must request one more launch with the original delivery ID, run number, and queued text. The probe fills the admission window and verifies 50 distinct deliveries. At capacity, the probe requires a new ID to return HTTP 429 and an accepted ID to return HTTP 200.
+
+The probe uses one fixed `EventSmoke` Durable Object with its own SQLite storage and a local delivery launcher. It uses synthetic event credentials and makes no model or Telegram calls. The object serializes runs, clears storage after each run, and arms a 60-second cleanup alarm before writing.
+
+To rerun the probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.events-smoke+json`. HTTP 200 returns `{"release":"<release-sha>","checks":{"events":"ok"}}`. HTTP 503 returns `events: "failed"`. Deploy requires the expected release and exact response format. The log and step summary record only the release and verdict. Use the live procedure to verify Telegram delivery, calendars, and monitors. [Live acceptance procedure](parity-acceptance.md)
+
 ### Releases
 
 Before publishing, the live tool-choice check runs two page lookups and two controls with Claude Sonnet 5.6. Each lookup gets two model calls and each control gets one. The check counts the full prompt before each call and rejects estimates over 11,600 input tokens. It caps each response at 512 tokens and permits only five-minute cache writes.
