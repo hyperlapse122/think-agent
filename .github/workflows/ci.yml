@@ -54,6 +54,9 @@ jobs:
       - name: Test release evidence filter
         working-directory: .
         run: bash infra/test/tool-choice.sh
+      - name: Check parity acceptance reader
+        working-directory: .
+        run: node --test scripts/parity-acceptance.test.mjs
       - name: Build
         if: ${{ !cancelled() }}
         run: pnpm exec cf build
