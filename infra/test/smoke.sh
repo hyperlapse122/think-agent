@@ -123,6 +123,8 @@ case "$*" in
 	stale) printf '\n412'; exit 0 ;;
 	auth) printf '\n401'; exit 0 ;;
 	unexpected) printf 'unknown\n412'; exit 0 ;;
+	nul) printf '\0\n412'; exit 0 ;;
+	mixed) printf '\0private detail\0\n412'; exit 0 ;;
 	timeout) exit 28 ;;
 	wrong-release) release=old ;;
 	provider-error) printf '{"release":"test-sha","checks":{"memory":"ok","gateway":"failed","search":"ok"}}\n503'; exit 0 ;;
@@ -246,7 +248,7 @@ PROBE=transient expect_success 'Release propagation' "$healthy"
 [[ $(wc -l <"$attempts") == 2 ]]
 PROBE=stale expect_failure 'Persistent release mismatch' "$healthy" 'HTTP 412'
 [[ $(wc -l <"$attempts") == 6 ]]
-for probe in auth unexpected timeout wrong-release provider-error; do
+for probe in auth unexpected nul mixed timeout wrong-release provider-error; do
 	PROBE=$probe expect_failure "$probe" "$healthy" 'Worker'
 	[[ $(wc -l <"$attempts") == 1 ]]
 	[[ ! -s $checkpoint_attempts && ! -s $transcript_attempts && ! -s $GITHUB_STEP_SUMMARY ]]
