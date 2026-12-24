@@ -583,6 +583,7 @@ function deploymentDiagnostics(deployment: Env) {
 		skills: unexpectedFixture,
 		releases: unexpectedFixture,
 		events: unexpectedFixture,
+		models: unexpectedFixture,
 	});
 }
 
@@ -1701,6 +1702,7 @@ it("reports a transcript RPC rejection without exposing the error", async () => 
 	const response = await smokeCheck(request, env, {
 		releases: unexpectedFixture,
 		events: unexpectedFixture,
+		models: unexpectedFixture,
 		checkpoints: unexpectedFixture,
 		transcript: () => Promise.reject(new Error("private RPC failure")),
 		conversations: unexpectedFixture,
@@ -2251,6 +2253,7 @@ it.each(["approvals", "checkpoints"] as const)("sanitizes %s RPC failures", asyn
 		const response = await smokeCheck(request, env, {
 			releases: unexpectedFixture,
 			events: unexpectedFixture,
+			models: unexpectedFixture,
 			checkpoints: fixture === "checkpoints" ? calls : unexpectedFixture,
 			transcript: unexpectedFixture,
 			conversations: unexpectedFixture,

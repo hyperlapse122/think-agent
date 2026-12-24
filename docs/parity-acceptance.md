@@ -14,6 +14,8 @@ The reader checks main's Deploy history before and after collecting evidence. An
 
 The real-model step uses Anthropic with synthetic fixtures for Telegram, Second Brain, skills and delegation. Its job reference covers tool choice, memory recall, memory isolation, memory correction, skill use and delegation. The production smoke step checks the actual webhook registration and rejection, the primary model gateway, and primary search. The smoke step also checks live Second Brain reads when the binding is enabled. A passing production step alone does not identify the binding mode. These results cover parts of several parity rows. Each complete live row needs its own result.
 
+The release-matched `Model settings smoke` verdict covers the deployed `/model` menu and next-turn selection against catalog metadata in isolated storage. It does not provide evidence of private Telegram delivery, generation with the selected model, or a live fallback retry.
+
 ## Record a row result
 
 Use the procedures below to evaluate already authorized live evidence. Where a procedure needs a new production write, a chargeable call, real account data, or an unavailable integration, leave the row blocked under [#87](https://github.com/hyperlapse122/think-agent/issues/87). Use the listed offline suites in [the parity matrix](parity.md) to rehearse missing scenarios with fixtures. Run one suite per command, for example `pnpm --filter @h82/agent run test test/telegram-restarts.test.ts`.

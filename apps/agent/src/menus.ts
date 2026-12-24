@@ -28,16 +28,18 @@ function choice(label: string, command: string, options: Partial<Action> = {}): 
 export class Menus {
 	constructor(
 		private sql: SqlStorage,
-		private host: {
-			servers: McpServers;
-			models: ModelSettings;
-			conversations: Conversations;
-			skills: Skills;
-			approvals: Approvals;
-			browsers: BrowserSessions;
-			soul: Soul;
-			run: (command: string, origin: string, message?: string) => Promise<Reply>;
-		},
+		private host:
+			| { models: ModelSettings }
+			| {
+					servers: McpServers;
+					models: ModelSettings;
+					conversations: Conversations;
+					skills: Skills;
+					approvals: Approvals;
+					browsers: BrowserSessions;
+					soul: Soul;
+					run: (command: string, origin: string, message?: string) => Promise<Reply>;
+			  },
 	) {}
 	setUp() {
 		this.sql.exec(
@@ -132,7 +134,7 @@ export class Menus {
 		}
 		const command = pending.command + " " + text;
 		const [, verb, name] = command.split(/\s+/u);
-		if (command.startsWith("/mcp ") && verb === "add" && name) {
+		if ("servers" in this.host && command.startsWith("/mcp ") && verb === "add" && name) {
 			const menu = this.host.servers.menu(name);
 			if (menu.entry) {
 				return this.open({ command, version: menu.version, confirm: true }, origin, message);
@@ -323,11 +325,14 @@ export class Menus {
 	private async open(action: Action, origin: string, message?: string): Promise<Reply> {
 		const { command, version, ask, confirm } = action;
 		const [verb, sub, name = "", ref] = command.split(/\s+/u);
-		const { servers, skills, conversations, approvals, browsers, soul, run } = this.host;
 		const root = verb ?? "/help";
 		if (root === "/model") {
 			return this.modelMenu(action, message?.startsWith("menu:") === true);
 		}
+		if (!("run" in this.host)) {
+			throw new Error("Only model menus are available");
+		}
+		const { servers, skills, conversations, approvals, browsers, soul, run } = this.host;
 		if (
 			message?.startsWith("menu:") &&
 			sub &&

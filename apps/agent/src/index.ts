@@ -18,6 +18,7 @@ export { ThinkMessengerStateAgent } from "@cloudflare/think/messengers";
 export { ApprovalSmoke, ApprovalSmokeFacet } from "./approval-smoke.ts";
 export { Assistant } from "./assistant.ts";
 export { CheckpointSmoke } from "./checkpoint-smoke.ts";
+export { ModelSmoke } from "./model-smoke.ts";
 export { EventSmoke } from "./event-smoke.ts";
 export { ConversationSmoke, ConversationSmokeFacet } from "./conversation-smoke.ts";
 export { Conversation } from "./conversation.ts";
@@ -46,6 +47,7 @@ export default {
 			);
 		}
 		if ((request.method === "POST" || request.method === "GET") && pathname === SMOKE_PATH) {
+			const models = () => ctx.exports.ModelSmoke.getByName("models-smoke");
 			const events = () => ctx.exports.EventSmoke.getByName("events-smoke");
 			const checkpoints = () => ctx.exports.CheckpointSmoke.getByName("checkpoints-smoke");
 			const skills = () => ctx.exports.SkillSmoke.getByName("skills-smoke");
@@ -56,6 +58,7 @@ export default {
 				releases: () =>
 					Promise.all([
 						events().smokeRelease(),
+						models().smokeRelease(),
 						checkpoints().smokeRelease(),
 						skills().smokeRelease(),
 						transcript().smokeRelease(),
@@ -63,6 +66,7 @@ export default {
 						ctx.exports.ApprovalSmoke.getByName(MCP_GRANT_SMOKE).smokeRelease(),
 						ctx.exports.ConversationSmoke.getByName(conversationName).smokeRelease(),
 					]),
+				models: (release) => models().run(release),
 				events: (release) => events().run(release, true),
 				approvals: async (release) =>
 					(await getAgentByName(ctx.exports.ApprovalSmoke, approvalName)).run(release, true),
