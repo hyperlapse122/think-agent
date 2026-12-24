@@ -542,24 +542,7 @@ it.each([
 				]
 			: [],
 	);
-	const request = new Request("https://agent.test/owner/smoke", {
-		method: "POST",
-		headers: {
-			accept: "application/vnd.think-agent.diagnostics-smoke+json",
-			authorization: "Bearer client-secret",
-			"if-match": `"${release}"`,
-		},
-	});
-	const response = await smokeCheck(request, deployment, {
-		checkpoints: unexpectedFixture,
-		transcript: unexpectedFixture,
-		conversations: unexpectedFixture,
-		approvals: unexpectedFixture,
-		"mcp-grants": unexpectedFixture,
-		skills: unexpectedFixture,
-		releases: unexpectedFixture,
-		events: unexpectedFixture,
-	});
+	const response = await deploymentDiagnostics(deployment);
 	expect(response.status).toBe(test.code);
 	expect(await response.json()).toEqual({
 		release,
@@ -570,6 +553,105 @@ it.each([
 		search: fallbackModel,
 		task: "Text Generation",
 	});
+});
+
+function deploymentDiagnostics(deployment: Env) {
+	const request = new Request("https://agent.test/owner/smoke", {
+		method: "POST",
+		headers: {
+			accept: "application/vnd.think-agent.diagnostics-smoke+json",
+			authorization: "Bearer client-secret",
+			"if-match": `"${deployment.RELEASE_SHA}"`,
+		},
+	});
+	return smokeCheck(request, deployment, {
+		checkpoints: unexpectedFixture,
+		transcript: unexpectedFixture,
+		conversations: unexpectedFixture,
+		approvals: unexpectedFixture,
+		"mcp-grants": unexpectedFixture,
+		skills: unexpectedFixture,
+		releases: unexpectedFixture,
+		events: unexpectedFixture,
+	});
+}
+
+it.each([
+	{ outcome: "mixed providers", fallback: "ok" },
+	{ outcome: "inaccessible Anthropic fallback", fallback: "failed" },
+	{ outcome: "unlisted Workers AI fallback", fallback: "failed" },
+	{ outcome: "explicit empty list", fallback: "disabled" },
+	{ outcome: "duplicate primary only", fallback: "disabled" },
+	{ outcome: "malformed routes", fallback: "failed" },
+	{ outcome: "missing price", fallback: "failed" },
+] as const)("checks deployment fallback metadata for $outcome", async ({ outcome, fallback }) => {
+	const release = "0123456789abcdef0123456789abcdef01234567";
+	const primary = "claude-test-primary";
+	const duplicatePrimary = { provider: "anthropic" as const, id: primary, tools: true };
+	const mixed = [duplicatePrimary, ...orderedModelEnv.ASSISTANT_FALLBACK_ROUTES];
+	const targets = outcome === "explicit empty list" ? [] : mixed;
+	const deployment = {
+		...orderedModelEnv,
+		RELEASE_SHA: release,
+		SECOND_BRAIN: undefined,
+		ASSISTANT_MODEL: primary,
+		ASSISTANT_FALLBACK_MODEL: "@cf/test/legacy",
+		ASSISTANT_FALLBACK_ROUTES: outcome === "duplicate primary only" ? [duplicatePrimary] : targets,
+		MODEL_PRICES: {
+			...(outcome === "missing price" ? smokePrices : orderedModelEnv.MODEL_PRICES),
+			[primary]: orderedPrice,
+		},
+	};
+	if (outcome === "malformed routes") {
+		Object.assign(deployment, { ASSISTANT_FALLBACK_ROUTES: [{ id: "private detail" }] });
+	}
+	const requests: Array<string> = [];
+	const gateway = spyOnGateway().mockImplementation(async (url, init) => {
+		const path = new URL(String(url)).pathname;
+		expect(init?.method).toBe("GET");
+		expect(path).toContain("/anthropic/v1/models/");
+		const model = path.split("/").at(-1) ?? "";
+		requests.push(model);
+		if (model === orderedClaude && outcome === "inaccessible Anthropic fallback") {
+			return new Response("private detail", { status: 403 });
+		}
+		return Response.json({ id: model, display_name: "private label" });
+	});
+	const models = vi.spyOn(env.AI, "models").mockImplementation(async ({ search } = {}) => {
+		requests.push(search ?? "");
+		return search === smokeModel && outcome !== "unlisted Workers AI fallback"
+			? [
+					{
+						name: smokeModel,
+						id: "test",
+						source: 1,
+						description: "private fallback label",
+						task: { id: "text", name: "Text Generation", description: "" },
+						tags: [],
+						properties: [],
+					},
+				]
+			: [];
+	});
+	const inference = vi.spyOn(env.AI, "run").mockRejectedValue(new Error("Unexpected inference"));
+	const response = await deploymentDiagnostics(deployment);
+	const diagnostics = fallback === "failed" ? "failed" : "ok";
+	expect(response.status).toBe(diagnostics === "ok" ? 200 : 503);
+	expect(await response.json()).toEqual({
+		release,
+		statusRelease: "Release 0123456789ab",
+		checks: { diagnostics, memory: "disabled", fallback },
+	});
+	const hasRoutes =
+		outcome === "mixed providers" ||
+		outcome === "inaccessible Anthropic fallback" ||
+		outcome === "unlisted Workers AI fallback";
+	expect(requests).toEqual(hasRoutes ? [primary, smokeModel, orderedClaude] : [primary]);
+	expect(gateway).toHaveBeenCalledTimes(hasRoutes ? 2 : 1);
+	if (hasRoutes) {
+		expect(models).toHaveBeenCalledExactlyOnceWith({ search: smokeModel, task: "Text Generation" });
+	}
+	expect(inference).not.toHaveBeenCalled();
 });
 
 function transcriptSmoke() {

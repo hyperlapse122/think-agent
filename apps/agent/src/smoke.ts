@@ -5,6 +5,7 @@ import { checkpointStages } from "./checkpoint-smoke.ts";
 import { inspectDoctor } from "./doctor.ts";
 import type { EventStage } from "./event-smoke.ts";
 import { primaryModel } from "./model.ts";
+import { deploymentDiagnosticFallbacks } from "./fallback-routes.ts";
 import { statusRelease } from "./release.ts";
 import { secretsMatch } from "./telegram.ts";
 import { transcriptStages } from "./transcript-smoke.ts";
@@ -104,13 +105,18 @@ export async function smokeCheck(
 	}
 	const accept = request.headers.get("accept") ?? "";
 	if (accept === "application/vnd.think-agent.diagnostics-smoke+json") {
-		const legacyFallback = env.ASSISTANT_FALLBACK_MODEL;
+		const targets = deploymentDiagnosticFallbacks(env);
 		const { bindings, secrets, primary, fallbacks, memory } = await inspectDoctor(
 			env,
 			{ provider: "anthropic", id: env.ASSISTANT_MODEL },
-			legacyFallback ? [{ provider: "workers-ai", id: legacyFallback }] : [],
+			targets ?? [],
 		);
-		const fallback = fallbacks[0]?.available;
+		const fallback =
+			targets === undefined
+				? false
+				: fallbacks.length > 0
+					? fallbacks.every(({ available }) => available)
+					: undefined;
 		const ok =
 			primary &&
 			bindings.every(({ configured }) => configured) &&

@@ -1,6 +1,8 @@
 import type { McpServers } from "./mcp.ts";
-import { fallbackRoutes, modelMetadataAvailable } from "./model-settings.ts";
-import type { ModelSettings, ModelTarget } from "./model-settings.ts";
+import { fallbackRoutes } from "./fallback-routes.ts";
+import type { ModelTarget } from "./fallback-routes.ts";
+import { modelMetadataAvailable } from "./model-settings.ts";
+import type { ModelSettings } from "./model-settings.ts";
 
 const CHECK_TIMEOUT_MS = 5000;
 const REQUIRED_BINDINGS = ["AI", "BROWSER", "LOADER", "SOUL"] as const;
