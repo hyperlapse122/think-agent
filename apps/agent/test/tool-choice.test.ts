@@ -125,6 +125,9 @@ it.each([
 					throw new Error("The model did not receive the fixture result");
 				}
 				if (!live) {
+					expect
+						.soft(body.length, "offline release request characters")
+						.toBeLessThanOrEqual(26_500);
 					return fixtureResponse(
 						lookup ? `${marker}\n${url}` : control,
 						lookup && requests === 1 ? url : undefined,

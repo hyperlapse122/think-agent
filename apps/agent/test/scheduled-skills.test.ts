@@ -207,6 +207,18 @@ it("runs an attached one-off report through the SDK alarm", async () => {
 	await vi.waitFor(async () => expect(await (await main()).getScheduleById(id)).toBeUndefined());
 });
 
+it("validates skill names and revisions after a named chat forwards a report", async () => {
+	const sent = fakeTelegram();
+	expect(await command("/new report-validation")).toContain("report-validation");
+	for (const skill of [
+		{ name: "invalid name", revision: crypto.randomUUID() },
+		{ name: "inspection", revision: "invalid" },
+	]) {
+		expect(await schedule(sent, { text: "Inspect the depot", skill })).toContain("Invalid input");
+	}
+	await command("/resume main");
+});
+
 it("rejects literal, missing, archived and unsafe attachments", async () => {
 	const sent = fakeTelegram();
 	const skill = await approve(sent, "invalid-inspection");

@@ -230,6 +230,11 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 			seen.add(phase);
 			check = "transport";
 			if (!live) {
+				if (!fault) {
+					expect
+						.soft(body.length, "offline release request characters")
+						.toBeLessThanOrEqual(27_000);
+				}
 				return fixture(phase);
 			}
 			if (!hasProvider(env)) {

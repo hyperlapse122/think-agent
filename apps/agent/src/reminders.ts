@@ -29,10 +29,12 @@ const inputSchema = z.object({
 	mode: z
 		.enum(["message", "report"])
 		.describe("Send literal text, or start a turn with all tools that does what the text asks"),
-	skill: skillRevisionSchema
+	skill: z
+		.object({ name: z.string(), revision: z.string() })
+		.pipe(skillRevisionSchema)
 		.optional()
 		.describe(
-			"For a report only, attach a local skill on explicit owner request. Get its name and exact approved revision from the skills tool.",
+			"Reports only, on explicit owner request. Copy name and exact approved revision from skills.",
 		),
 });
 
