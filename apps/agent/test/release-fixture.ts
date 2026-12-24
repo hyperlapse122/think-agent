@@ -1,7 +1,7 @@
 import { choiceModel } from "./tool-choice-provider.ts";
 
-export function fixtureResponse(answer: string, url?: string) {
-	const usage = { input_tokens: 120, output_tokens: 16 };
+export function fixtureResponse(answer: string, url?: string, inputTokens = 120) {
+	const usage = { input_tokens: inputTokens, output_tokens: 16 };
 	const events = [
 		{
 			type: "message_start",

@@ -7,7 +7,7 @@ import { command, deliver, fakeTelegram, resetFakes, spyOnGateway, update } from
 import {
 	choiceModel as model,
 	parseChoiceRequest,
-	maxInput,
+	releaseLimits,
 	maxOutput,
 } from "./tool-choice-provider.ts";
 
@@ -163,7 +163,7 @@ it.each([
 			expect(run?.model).toBe(model);
 			assertion = "usage";
 			expect(run?.input).toBeGreaterThan(0);
-			expect(run?.input).toBeLessThanOrEqual(maxInput * steps);
+			expect(run?.input).toBeLessThanOrEqual(releaseLimits.toolChoice.maxInput * steps);
 			expect(run?.output).toBeGreaterThan(0);
 			expect(run?.output).toBeLessThanOrEqual(maxOutput * steps);
 			assertion = "tools";

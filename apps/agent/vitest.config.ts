@@ -1,11 +1,11 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite-plus";
+import type { ReleaseProfile } from "./test/tool-choice-provider.ts";
 import {
 	choiceModel,
 	createReleaseLedger,
 	maxOutput,
-	recallCalls,
 	releaseProvider,
 } from "./test/tool-choice-provider.ts";
 
@@ -72,13 +72,15 @@ const releaseModel = {
 	ASSISTANT_MAX_OUTPUT_TOKENS: String(maxOutput),
 };
 const liveEnv = { TOOL_CHOICE_LIVE: live ? "1" : "" };
-const provider = (callLimit?: number): Record<string, (request: Request) => Promise<Response>> =>
+const provider = (
+	profile: ReleaseProfile,
+): Record<string, (request: Request) => Promise<Response>> =>
 	live
 		? {
 				TOOL_CHOICE_PROVIDER: releaseProvider(
 					process.env.TOOL_CHOICE_ANTHROPIC_KEY,
 					releaseLedger,
-					callLimit,
+					profile,
 				),
 			}
 		: {};
@@ -138,7 +140,9 @@ export default defineConfig({
 				test: { name: "owner-media", include: ["test/owner-media.test.ts"], testTimeout },
 			},
 			{
-				plugins: [worker("test/memory-off.config.ts", [], "false", releaseModel, provider())],
+				plugins: [
+					worker("test/memory-off.config.ts", [], "false", releaseModel, provider("toolChoice")),
+				],
 				test: {
 					name: "tool-choice",
 					include: ["test/tool-choice.test.ts"],
@@ -153,7 +157,7 @@ export default defineConfig({
 						[secondBrain],
 						"false",
 						{ ...releaseModel, SECOND_BRAIN_CONTEXT_WORKSPACE: "release-fixture" },
-						provider(recallCalls),
+						provider("memory"),
 					),
 				],
 				test: {
