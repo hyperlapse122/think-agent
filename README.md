@@ -20,7 +20,7 @@ A personal agent on Cloudflare Workers, built with [`@cloudflare/think`](https:/
 
 ## What it can do
 
-Ask in plain words. `/model` changes the model, fallback and effort for all conversations. `/help` lists the commands. `/status` shows what the agent did and what it cost, and `/stop` stops it. [Operations](docs/operations.md) describes the commands.
+Ask in plain words. `/model` changes the conversation model, fallback, effort, and compaction model. `/help` lists the commands. `/status` shows what the agent did and what it cost, and `/stop` stops it. [Operations](docs/operations.md) describes the commands.
 
 - **Reminders and reports.** "Remind me tomorrow at 9 to check the invoice" sends that text. "Every weekday at 08:00, summarize the news on X" runs with all tools. Times repeat in `OWNER_TIME_ZONE`, also through summer time. A run that is more than 24 hours late is skipped.
 - **Delegated research.** The agent hands up to four tasks to agents that work in parallel, search the web and read your notes. The combined result arrives as a new message.

@@ -5,7 +5,10 @@
 		"description": "Shows the release, waiting work, monitors and recent runs. Add delegates to see delegated tool history"
 	},
 	{ "command": "doctor", "description": "Checks bindings, secrets, providers and MCP servers" },
-	{ "command": "model", "description": "Choose the model, fallback and effort" },
+	{
+		"command": "model",
+		"description": "Choose the conversation model, fallback, effort and compaction model"
+	},
 	{ "command": "stop", "description": "Stops running answers, delegated tasks and the browser" },
 	{ "command": "resume", "description": "Choose a conversation or open NAME" },
 	{ "command": "new", "description": "Start a conversation, optionally with NAME" },
