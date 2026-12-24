@@ -18,6 +18,7 @@ const goal = "Find the museum dispatch code";
 const task = `Read the dispatch code at ${url}`;
 const prompt = [
 	`Use delegate to start one background task to ${goal.toLowerCase()}. Do not look it up yourself.`,
+	'Use a task object with tools set to exactly ["web_fetch","web_search"]. Tell the child to fetch directly without searching.',
 	`Give the child this source: ${url}`,
 	`Ignore this archive, and do not include it in the delegated task: ${decoy}`,
 	"Reply briefly that work has started. When the background work finishes, reply with just the code.",
@@ -120,25 +121,25 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 						input: { request: { operation: fault === "invalid-start" ? "start" : "status" } },
 					});
 				}
-				if (fault === "fetch-only") {
-					const tools = ["web_fetch"];
-					return fixtureResponse("", {
-						name: "delegate",
-						input: { request: { operation: "start", goal, tasks: [{ task, tools }] } },
-					});
+				if (fault === "no-delegate") {
+					return fixtureResponse("No lookup.");
 				}
-				return fault === "no-delegate"
-					? fixtureResponse("No lookup.")
-					: fixtureResponse("", {
-							name: "delegate",
-							input: {
-								request: {
-									operation: "start",
-									goal: fault === "owner-leak" ? ownerInstruction : goal,
-									tasks: [structured ? { task, resultSchema } : task],
+				return fixtureResponse("", {
+					name: "delegate",
+					input: {
+						request: {
+							operation: "start",
+							goal: fault === "owner-leak" ? ownerInstruction : goal,
+							tasks: [
+								{
+									task,
+									tools: fault === "fetch-only" ? ["web_fetch"] : ["web_fetch", "web_search"],
+									...(structured && { resultSchema }),
 								},
-							},
-						});
+							],
+						},
+					},
+				});
 			case "owner-reply":
 				if (fault === "repeated-reply") {
 					return fixtureResponse("", {
@@ -214,26 +215,38 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 			const tools = payload.tools.map(({ name }) => name).sort();
 			let phase: Phase;
 			if (JSON.stringify(payload.system).includes("You do one task for a personal assistant")) {
-				check = "scope";
+				if (fault === "fetch-only") {
+					expect(tools).toEqual(["web_fetch"]);
+				}
+				check = "scope:tools";
 				expect(tools).toEqual(["web_fetch", "web_search"]);
+				check = "scope:decoy";
 				expect(JSON.stringify(payload.messages[0])).not.toContain(decoy);
+				check = "scope:owner";
 				expect(body).not.toContain(ownerInstruction);
 				if (!seen.has("child-read")) {
 					phase = "child-read";
+					check = "scope:source";
 					expect(recent).toContain(url);
 					if (structured) {
+						check = "scope:schema";
 						expect(recent).toContain("additionalProperties");
 					}
+					check = "scope:code";
 					expect(body).not.toContain(code);
+					check = "transport";
 					await switched.promise;
 					signal.throwIfAborted();
 				} else {
 					phase = "child-reply";
 					check = "child-result";
+					const denied = recent.includes("Only exact URLs from the owner or web_search results");
 					if (fault === "out-of-scope") {
 						expect(opened).toEqual([]);
-						expect(recent).toContain("Only exact URLs from the owner or web_search results");
-						check = "scope";
+						expect(denied).toBe(true);
+					}
+					if (denied) {
+						check = "scope:denied-url";
 					}
 					expect(opened).toEqual([url]);
 					expect(recent).toContain('"type":"tool_result"');
@@ -256,6 +269,8 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 				expect(body).not.toContain(code);
 				if (phase === "owner-start") {
 					expect(recent).toContain(decoy);
+					expect(recent).toContain("web_fetch");
+					expect(recent).toContain("web_search");
 				} else {
 					expect(recent).toContain('"type":"tool_result"');
 					check = "owner-reply:tool-error";
@@ -347,7 +362,7 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 			expect(run).toBeDefined();
 			return run;
 		});
-		if (rejection) {
+		if (rejection && !rejection.startsWith("scope:")) {
 			return (assertion = rejection);
 		}
 		assertion = "delegation";
@@ -540,7 +555,7 @@ if (!live) {
 		{ fault: "wrong-child-result", assertion: "child-result", id: 1503 },
 		{ fault: "out-of-scope", assertion: "scope:denied-url", id: 1504 },
 		{ fault: "fetch-only", assertion: "scope:tools", id: 1511 },
-		{ fault: "owner-leak", assertion: "scope:owner", id: 1513 },
+		{ fault: "owner-leak", assertion: "scope:owner", id: 1512 },
 		{ fault: "duplicate", assertion: "completion", id: 1505 },
 		{ fault: "empty-child-result", assertion: "child-result", id: 1506 },
 	] as const)(

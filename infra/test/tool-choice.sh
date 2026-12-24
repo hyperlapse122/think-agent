@@ -158,6 +158,18 @@ jq -s --arg release abc -f infra/scripts/tool-choice.jq <<'ROW' | jq -e '
 }
 ROW
 
+scope_checks='["scope:tools","scope:decoy","scope:owner","scope:source","scope:schema","scope:code","scope:denied-url"]'
+jq -n --argjson checks "$scope_checks" '
+  ($checks + ["scope:private"])[] as $assertion |
+  {scenario:"delegation", verdict:"fail", release:"abc", model:"claude-sonnet-5-6",
+   date:"2026-12-24T01:02:03.000Z", requests:3, assertion:$assertion, provider:[],
+   delegated:true, scoped:false, childResult:false, toolEvidence:false, completions:0,
+   task:"private", tools:["private"]}
+' | jq -s --arg release abc -f infra/scripts/tool-choice.jq |
+  jq -e --argjson checks "$scope_checks" '
+    map(.assertion) == $checks and (tostring | contains("private") | not)
+  ' >/dev/null
+
 release_rows=$(jq -n '
   def generation($reserved): {stage:"generation", http:200, counted:10000, spend:{
     reserved:$reserved, actual:5000000, committed:100000000}};
