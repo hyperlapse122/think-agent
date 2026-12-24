@@ -231,6 +231,13 @@ export class McpServers {
 		);
 	}
 
+	invalidateApprovals(server: string) {
+		const entry = this.entries()[server];
+		if (entry) {
+			this.save(server, { ...entry, generation: crypto.randomUUID() });
+		}
+	}
+
 	async approvalTarget(call: McpCall) {
 		await this.host.mcp.waitForConnections({ timeout: CONNECT_MS });
 		return this.currentTarget(call);

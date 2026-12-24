@@ -6,6 +6,7 @@ import {
 	SseError,
 	RegistrationRejectedError,
 } from "@modelcontextprotocol/client";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 
 export const MCP_CALLBACK_PATH = "/mcp/callback";
@@ -36,6 +37,7 @@ const clientsSchema = z.record(
 	z.object({ client_id: z.string().min(1), client_secret: z.string().min(1).optional() }),
 );
 const withoutSlash = (issuer: string) => issuer.replace(/\/$/u, "");
+const codeExchange = new AsyncLocalStorage<McpOAuthProvider>();
 const authorizationQueues = new WeakMap<DurableObjectStorage, Map<string, Promise<void>>>();
 
 /** The clients that the owner registered by hand, by issuer. A bad value must not stop the agent. */
@@ -67,6 +69,7 @@ type Tokens = Parameters<DurableObjectOAuthClientProvider["saveTokens"]>[0];
 export class McpOAuthProvider extends DurableObjectOAuthClientProvider {
 	private readonly registered: ReturnType<typeof readClients>;
 
+	invalidateApprovals?: (server: string) => void;
 	scheduleRefresh?: (server: string, state: RefreshState) => Promise<void>;
 	private refreshFetch?: typeof fetch;
 	setRefreshFetch(request: typeof fetch) {
@@ -92,6 +95,11 @@ export class McpOAuthProvider extends DurableObjectOAuthClientProvider {
 	}
 
 	override async saveTokens(tokens: Tokens, context?: { issuer: string }) {
+		// A code exchange can switch accounts. Invalidate before the SDK publishes the tokens,
+		// even if the Worker restarts before the callback finishes.
+		if (codeExchange.getStore() === this) {
+			this.invalidateApprovals?.(this.serverId);
+		}
 		const scope =
 			tokens.scope ??
 			this.storage.kv.get<string>("mcp-grant:" + this.serverId) ??
@@ -217,7 +225,9 @@ export class McpOAuthProvider extends DurableObjectOAuthClientProvider {
 	}
 
 	override async runWithCodeVerifierState<T>(state: string, callback: () => Promise<T>) {
-		const result = await super.runWithCodeVerifierState(state, callback);
+		const result = await codeExchange.run(this, () =>
+			super.runWithCodeVerifierState(state, callback),
+		);
 		this.exchanged?.(state);
 		return result;
 	}

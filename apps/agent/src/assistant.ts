@@ -204,6 +204,7 @@ export class Assistant extends Chat implements Hub {
 			(state) => this.signIns.exchanged(state),
 		);
 		provider.scopesForServer = (server) => this.servers.scopeForServer(server);
+		provider.invalidateApprovals = (server) => this.servers.invalidateApprovals(server);
 		provider.scheduleRefresh = (server, state) => this.planRefresh(server, state);
 		return provider;
 	}
