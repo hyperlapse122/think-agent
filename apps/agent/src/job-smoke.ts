@@ -1,8 +1,10 @@
 import type { ThinkScheduledTask } from "@cloudflare/think";
+import { routeModel } from "@h82/models";
 import { JobHistory } from "./job-history.ts";
 import { ReminderState } from "./reminders.ts";
 import type { ReminderDispatchHost, ReminderScheduler, ScheduledReport } from "./reminders.ts";
 import { ReportSkill } from "./report-skill.ts";
+import { BudgetError, meterCalls, Runs } from "./runs.ts";
 import type { SkillRevision, Skills } from "./skills.ts";
 
 const conversation = "job-smoke-report";
@@ -11,6 +13,11 @@ const editedText = "Count the sealed parcels.";
 const originalSchedule = "every day at 08:00";
 const editedSchedule = "every day at 09:00";
 const request = 4;
+const manualCap = 90;
+const automaticCap = 120;
+const limits = { run: 200, day: 220 };
+const interrupted = new Error("Synthetic report submission interrupted");
+type Generation = Awaited<ReturnType<ReturnType<typeof routeModel>["doGenerate"]>>;
 
 function check(condition: unknown): asserts condition {
 	if (!condition) {
@@ -20,6 +27,46 @@ function check(condition: unknown): asserts condition {
 
 function unexpected(): never {
 	throw new Error("Unexpected scheduled job smoke boundary");
+}
+
+function attempt(runs: Runs, run: string, estimate: number, generate: () => Generation) {
+	const model = routeModel(
+		{
+			specificationVersion: "v4",
+			provider: "local",
+			modelId: "synthetic-report",
+			supportedUrls: {},
+			doGenerate: async () => generate(),
+			doStream: unexpected,
+		},
+		{ meter: meterCalls(runs.meter(run)) },
+	);
+	// The serialized empty prompt contributes one token to the estimate.
+	return model.doGenerate({ prompt: [], maxOutputTokens: estimate - 1 });
+}
+
+function generation(input: number, cached: number, output?: number): Generation {
+	return {
+		content: [],
+		finishReason: { unified: "stop", raw: undefined },
+		usage: {
+			inputTokens: { total: input, noCache: input - cached, cacheRead: cached, cacheWrite: 0 },
+			outputTokens: { total: output, text: output, reasoning: undefined },
+		},
+		warnings: [],
+	};
+}
+
+async function expectBudget(runs: Runs, run: string, call: PromiseLike<unknown>, reason: string) {
+	try {
+		await call;
+	} catch (error) {
+		const row = runs.get(run);
+		check(error instanceof BudgetError && error.message === reason);
+		check(row?.status === "budget" && row.stop === reason);
+		return;
+	}
+	unexpected();
 }
 
 async function fire(taskId: string, task: ThinkScheduledTask, at: number) {
@@ -42,9 +89,11 @@ export async function exerciseSavedReport(
 ) {
 	const { kv, sql } = storage;
 	const recurring = new ReminderState(storage, "UTC");
-	const jobs = new JobHistory(sql);
+	const runs = new Runs(storage, limits, {}, "UTC");
+	const jobs = new JobHistory(sql, runs);
 	recurring.setUp();
 	jobs.setUp();
+	runs.setUp();
 
 	let schedulerRefreshes = 0;
 	const scheduler: ReminderScheduler = {
@@ -68,7 +117,7 @@ export async function exerciseSavedReport(
 	check(original);
 
 	const reopened = new ReminderState(storage, "UTC");
-	const history = new JobHistory(sql);
+	const history = new JobHistory(sql, runs);
 	const host: ReminderDispatchHost = {
 		message: unexpected,
 		report: async (target, run, text, metadata) => {
@@ -80,9 +129,9 @@ export async function exerciseSavedReport(
 			history.startReport(run, target);
 		},
 	};
-	const tasks = (state: ReminderState) =>
+	const tasks = (state: ReminderState, dispatch = history, receiver = host) =>
 		state.schedules((id, reminder, at) =>
-			history.dispatchScheduled(id, reminder, at, "wall-clock", state, host),
+			dispatch.dispatchScheduled(id, reminder, at, "wall-clock", state, receiver),
 		);
 	const stale = tasks(recurring)[id];
 	check(stale?.schedule === originalSchedule);
@@ -110,11 +159,15 @@ export async function exerciseSavedReport(
 	await fire(backend, task, at);
 	check(automaticHistory().length === 0 && !readSubmission(scheduledKey));
 
-	jobs.queueManual(id, request, at, { ...saved, text: reopened.text(id, saved.text) });
+	recurring.setTokenCap(id, manualCap);
+	check(reopened.tokenCap(id) === manualCap);
+	const payload = { ...saved, text: reopened.text(id, saved.text) };
+	storage.transactionSync(() => jobs.queueManual(id, request, at, payload, reopened));
+	reopened.setTokenCap(id, automaticCap);
 	check(history.manualRun(request)?.payload);
 	await history.dispatchManual(request, host);
 	check(history.manualRun(request)?.payload === null);
-	await new JobHistory(sql).dispatchManual(request, host);
+	await new JobHistory(sql, runs).dispatchManual(request, host);
 	const manual = readSubmission(manualKey);
 	check(
 		manual?.text ===
@@ -136,6 +189,14 @@ export async function exerciseSavedReport(
 		read: async (binding) => skills.readReportSkill(binding),
 	});
 	const manualRun = `schedule:${manualKey}`;
+	runs.start(manualRun, "schedule");
+	check(runs.refusal(manualRun, manualCap) === undefined);
+	await expectBudget(
+		runs,
+		manualRun,
+		attempt(runs, manualRun, manualCap + 1, unexpected),
+		`This run reached its report token cap of ${manualCap}.`,
+	);
 	await report.begin(manualRun, manual.text);
 	check((await report.instructions(manualRun))?.includes(skill.revision));
 	const pinned = report.pinRead(manualRun, { request: { operation: "read", name: skill.name } });
@@ -150,12 +211,123 @@ export async function exerciseSavedReport(
 
 	check(afterManual.setStatus(id, "active", 5) === "changed");
 	check(new ReminderState(storage, "UTC").status(id) === "active");
-	await fire(backend, retained[backend], at);
-	await fire(backend, retained[backend], at);
+	const interruptedTask = tasks(afterManual, history, {
+		message: unexpected,
+		report: async (_, run) => {
+			check(run === `schedule:${scheduledKey}`);
+			runs.start(run, "schedule");
+			await attempt(runs, run, 40, () => generation(30, 20, 8)); // Settles to 20.
+			try {
+				await attempt(runs, run, 25, () => {
+					throw interrupted;
+				});
+			} catch (error) {
+				check(error === interrupted);
+			}
+			await attempt(runs, run, 15, () => generation(4, 0)); // Keeps the estimate.
+			await runs.meter(run).admit(10); // No settlement before interruption.
+			throw interrupted;
+		},
+	})[backend];
+	try {
+		await fire(backend, interruptedTask, at);
+		unexpected();
+	} catch (error) {
+		check(error === interrupted);
+	}
+	check(automaticHistory()[0]?.dispatch === "error" && !readSubmission(scheduledKey));
+
+	const afterRetry = new ReminderState(storage, "UTC");
+	afterRetry.setTokenCap(id, undefined);
+	const reopenedRuns = new Runs(storage, limits, {}, "UTC");
+	const reopenedHistory = new JobHistory(sql, reopenedRuns);
+	const retried = tasks(afterRetry, reopenedHistory, {
+		...host,
+		report: async (target, run, text, metadata) => {
+			reopenedRuns.start(run, "schedule");
+			await expectBudget(
+				reopenedRuns,
+				run,
+				attempt(reopenedRuns, run, 51, unexpected),
+				`This run reached its report token cap of ${automaticCap}.`,
+			);
+			await expectBudget(
+				reopenedRuns,
+				run,
+				attempt(reopenedRuns, run, 50, () => generation(59, 0, 1)),
+				`The model exceeded this run's report token cap of ${automaticCap}.`,
+			);
+			await expectBudget(
+				reopenedRuns,
+				run,
+				attempt(reopenedRuns, run, 1, unexpected),
+				`This run reached its report token cap of ${automaticCap}.`,
+			);
+			await host.report(target, run, text, metadata);
+		},
+	})[backend];
+	await fire(backend, retried, at);
+	await fire(backend, retried, at);
 	check(readSubmission(scheduledKey)?.text === `A scheduled report is due. Request: ${editedText}`);
 	const scheduledHistory = automaticHistory();
 	check(scheduledHistory.length === 1);
 	const [automatic] = scheduledHistory;
 	check(automatic.occurrence === scheduledKey && automatic.dispatch === "dispatched");
 	check(automatic.conversation === conversation);
+
+	storage.transactionSync(() =>
+		reopenedHistory.queueManual(id, request + 1, at, payload, afterRetry),
+	);
+	const uncapped = `schedule:${id}:manual:${request + 1}`;
+	await reopenedHistory.dispatchManual(request + 1, host);
+	check(readSubmission(`${id}:manual:${request + 1}`));
+	reopenedRuns.start(uncapped, "schedule");
+	check(!reopenedRuns.hasReportTokenCap(uncapped));
+	await expectBudget(
+		reopenedRuns,
+		uncapped,
+		attempt(reopenedRuns, uncapped, 201, unexpected),
+		"This run reached its limit of 200 tokens.",
+	);
+	// A hold on a different run exercises the daily budget even across midnight.
+	const otherRun = "job-smoke-daily-hold";
+	reopenedRuns.start(otherRun, "chat");
+	const dailyHold = reopenedRuns.meter(otherRun);
+	await dailyHold.admit(100);
+	check(reopenedRuns.refusal(uncapped, 36) === undefined);
+	await expectBudget(
+		reopenedRuns,
+		uncapped,
+		attempt(reopenedRuns, uncapped, 121, unexpected),
+		"Today's limit of 220 tokens is reached.",
+	);
+	await dailyHold.settle(100);
+
+	const literal = { mode: "message", text: "Unload the parcels." } as const;
+	const literalId = afterRetry.add({ ...literal, schedule: originalSchedule });
+	check(literalId);
+	// Even a stray cap in scratch state must have no effect on a literal message.
+	afterRetry.setTokenCap(literalId, 1);
+	storage.transactionSync(() =>
+		reopenedHistory.queueManual(literalId, request + 2, at, literal, afterRetry),
+	);
+	let messages = 0;
+	await reopenedHistory.dispatchManual(request + 2, {
+		report: unexpected,
+		message: async ({ key, kind, text }) => {
+			check(key === `reminder:${literalId}:manual:${request + 2}`);
+			check(kind === "reminder" && text === literal.text);
+			messages++;
+			return true;
+		},
+	});
+	check(messages === 1 && reopenedHistory.manualRun(request + 2)?.payload === null);
+	check(
+		sql
+			.exec(
+				"SELECT id FROM report_run_budgets WHERE id = ?",
+				`schedule:${literalId}:manual:${request + 2}`,
+			)
+			.toArray().length === 0,
+	);
 }
