@@ -41,40 +41,52 @@ fi
 echo "Telegram confirmed the deployed webhook URL."
 
 check_readiness() {
-	local deadline=$((SECONDS + 35)) attempt remaining result
-	for attempt in {1..6}; do
+	local start=$SECONDS attempt=0 remaining result readiness reason=skew_deadline
+	local deadline=$((start + 35))
+	while true; do
 		remaining=$((deadline - SECONDS))
-		((remaining > 0)) || return 1
+		((remaining > 0)) || break
+		((attempt += 1))
 		if ! result=$(
 			printf 'Authorization: Bearer %s\n' "$OWNER_CLIENT_SECRET" |
 				curl -qs --proto '=https' --max-time "$remaining" --header @- \
 					--header "If-Match: \"$expected\"" -X GET -w '\n%{http_code}' "$origin/owner/smoke" |
 				tr '\000' '\001'
 		); then
-			return 1
+			reason=transport
+			break
 		fi
-		((SECONDS < deadline)) || return 1
-		if [[ $result != $'\n412' ]]; then
-			[[ $result == *$'\n200' ]] || return 1
-			local readiness
-			readiness=$(jq -ers --arg sha "$expected" '
-				select(length == 1) | .[0]
-				| select(. == {release: $sha, readiness: "ready"} or . == {release: $sha, readiness: "skew"})
-				| .readiness
-			' <<<"${result%$'\n'*}" 2>/dev/null) || return 1
-			if [[ $readiness == ready ]]; then
-				return 0
-			fi
-		fi
-		((attempt < 6 && SECONDS + 2 < deadline)) || return 1
+		((SECONDS < deadline)) || { reason=deadline; break; }
+		case $result in
+			$'\n412') ;;
+			*$'\n200')
+				if ! readiness=$(jq -ers --arg sha "$expected" '
+					select(length == 1) | .[0]
+					| select(. == {release: $sha, readiness: "ready"} or . == {release: $sha, readiness: "skew"})
+					| .readiness
+				' <<<"${result%$'\n'*}" 2>/dev/null); then
+					reason=malformed
+					break
+				fi
+				if [[ $readiness == ready ]]; then
+					((SECONDS < deadline)) && return 0
+					reason=deadline
+					break
+				fi
+				;;
+			*$'\n401'|*$'\n403') reason=auth; break ;;
+			*$'\n503') reason=unavailable; break ;;
+			*$'\n412') reason=malformed; break ;;
+			*) reason=http; break ;;
+		esac
+		((SECONDS + 2 < deadline)) || break
 		sleep 2
 	done
+	echo "Smoke object readiness verification failed (reason=$reason elapsed=$((SECONDS - start))s attempts=$attempt)" >&2
+	return 1
 }
 
-if ! check_readiness; then
-	echo "Smoke object readiness verification failed" >&2
-	exit 1
-fi
+check_readiness
 
 # Only the empty If-Match rejection precedes all dependency calls.
 deadline=$((SECONDS + 35))
