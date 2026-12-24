@@ -85,13 +85,28 @@ jq -s --arg release abc -f infra/scripts/tool-choice.jq <<'ROW' | jq -e '
 ROW
 
 jq -s --arg release abc -f infra/scripts/tool-choice.jq <<'ROW' | jq -e '
+  map([.phase, .answerFailure]) == [["write","extra-text"], ["read","wrong-citation"], [null,null]] and
+  (tostring | contains("private") | not)
+' >/dev/null
+{"scenario":"memory-correction","verdict":"fail","release":"abc","model":"claude-sonnet-5-6",
+ "date":"2026-12-24T01:02:03.000Z","requests":2,"assertion":"answer","provider":[],
+ "phase":"write","answerFailure":"extra-text","answer":"private"}
+{"scenario":"memory-correction","verdict":"fail","release":"abc","model":"claude-sonnet-5-6",
+ "date":"2026-12-24T01:02:03.000Z","requests":3,"assertion":"answer","provider":[],
+ "phase":"read","answerFailure":"wrong-citation","citation":"private"}
+{"scenario":"memory-correction","verdict":"fail","release":"abc","model":"claude-sonnet-5-6",
+ "date":"2026-12-24T01:02:03.000Z","requests":2,"assertion":"answer","provider":[],
+ "phase":"private","answerFailure":"private"}
+ROW
+
+jq -s --arg release abc -f infra/scripts/tool-choice.jq <<'ROW' | jq -e '
   length == 1 and .[0].operation == null and .[0].writes == null and
   (tostring | contains("private") | not)
 ' >/dev/null
 {
   "scenario":"memory-correction", "verdict":"fail", "release":"abc", "model":"claude-sonnet-5-6",
   "date":"2026-12-24T01:02:03.000Z", "requests":2, "assertion":"transport",
-  "operation":"private", "writes":{"remembered":"private","deprecated":0}, "provider":[]
+  "phase":"private", "answerFailure":"private", "operation":"private", "writes":{"remembered":"private","deprecated":0}, "provider":[]
 }
 ROW
 

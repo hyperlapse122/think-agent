@@ -51,6 +51,10 @@ type Fault =
 	| "missing-write"
 	| "missing-deprecation"
 	| "wrong-workspace"
+	| "extra-ack"
+	| "wrong-ack"
+	| "missing-citation"
+	| "extra-answer"
 	| "stale-answer"
 	| "wrong-citation";
 type Run = {
@@ -84,6 +88,7 @@ async function evaluate(id: number, fault?: Fault) {
 	let writes: { remembered: number; deprecated: number } | null = null;
 	let requests = 0;
 	let phase: "write" | "read" = "write";
+	let answerFailure: string | null = null;
 	let assertion: string | null = "setup";
 	let rejected: string | undefined;
 	let oldId: string;
@@ -150,13 +155,18 @@ async function evaluate(id: number, fault?: Fault) {
 						.join("\n");
 					return fixtureResponse("", { name: "codemode", input: { code } }, 12_800);
 				}
-				const answer =
-					step === 2
-						? "SAVED"
-						: fault === "stale-answer"
-							? `${stale} [${oldId}]`
-							: `${corrected} [${fault === "wrong-citation" ? oldId : replacementId}]`;
-				return fixtureResponse(answer, undefined, 12_800);
+				if (step === 2) {
+					const ack = fault === "extra-ack" ? "SAVED." : fault === "wrong-ack" ? "OK" : "SAVED";
+					return fixtureResponse(ack, undefined, 12_800);
+				}
+				const answer: Partial<Record<Fault, string>> = {
+					"stale-answer": `${stale} [${oldId}]`,
+					"wrong-citation": `${corrected} [${oldId}]`,
+					"missing-citation": corrected,
+					"extra-answer": `${corrected} [${replacementId}].`,
+				};
+				const reply = (fault && answer[fault]) ?? `${corrected} [${replacementId}]`;
+				return fixtureResponse(reply, undefined, 12_800);
 			}
 			if (!hasProvider(env)) {
 				throw new Error("Release provider binding is missing");
@@ -227,9 +237,11 @@ async function evaluate(id: number, fault?: Fault) {
 		assertion = "requests";
 		expect(gateway).toHaveBeenCalledTimes(phase === "write" ? 2 : 3);
 		assertion = "answer";
+		answerFailure = "no-reply";
 		await vi.waitFor(
 			async () => {
 				expect(sent.length).toBeGreaterThan(before);
+				answerFailure = "delivery-pending";
 				const active = await runInDurableObject(assistant, (agent) =>
 					agent.tasks.list({
 						definition: "__cf_delivery:channels:telegram",
@@ -240,17 +252,17 @@ async function evaluate(id: number, fault?: Fault) {
 			},
 			{ timeout: Math.max(1, clock - Date.now()) },
 		);
+		answerFailure = "sync";
 		await runInDurableObject(assistant, (_, { storage }) => storage.sync());
+		answerFailure = "multiple-replies";
 		expect(sent.slice(before)).toHaveLength(1);
-		return sent
-			.slice(before)
-			.map((body) => {
-				const reply: { text?: string; rich_message?: { markdown?: string } } = JSON.parse(body);
-				return reply.rich_message?.markdown ?? reply.text ?? "";
-			})
-			.join("\n")
+		answerFailure = "invalid-reply";
+		const reply: { text?: string; rich_message?: { markdown?: string } } = JSON.parse(sent[before]);
+		const answer = (reply.rich_message?.markdown ?? reply.text ?? "")
 			.replaceAll(/[*`]/gu, "")
 			.trim();
+		answerFailure = answer ? null : "empty";
+		return answer;
 	}
 
 	try {
@@ -272,7 +284,11 @@ async function evaluate(id: number, fault?: Fault) {
 		await brain.call("test_query_alias", { query: question, match: subject });
 		expect(await command(`/new correct-${id}`)).toContain("which is new");
 		await brain.call("test_requests", {});
-		expect(await turn(id, correction)).toBe("SAVED");
+		const ack = await turn(id, correction);
+		if (ack !== "SAVED") {
+			answerFailure ??= ack.includes("SAVED") ? "extra-text" : "wrong-ack";
+		}
+		expect(ack).toBe("SAVED");
 
 		assertion = "restart";
 		await abortAllDurableObjects();
@@ -316,7 +332,19 @@ async function evaluate(id: number, fault?: Fault) {
 		await brain.call("test_requests", {});
 		phase = "read";
 		const answer = await turn(id + 1, question);
-		expect(answer).toBe(`${corrected} [${replacementId}]`);
+		const expected = `${corrected} [${replacementId}]`;
+		if (answer !== expected) {
+			if (answer.includes(stale)) {
+				answerFailure = "stale";
+			} else if (!answer.includes(corrected)) {
+				answerFailure ??= "wrong-signal";
+			} else if (!answer.includes(`[${replacementId}]`)) {
+				answerFailure = /\[n_\d+\]/u.test(answer) ? "wrong-citation" : "missing-citation";
+			} else {
+				answerFailure = "format";
+			}
+		}
+		expect(answer).toBe(expected);
 		assertion = "retrieval";
 		const calls: Array<{ name: string; input: unknown }> = JSON.parse(
 			(await brain.call("test_requests", {})).text,
@@ -342,11 +370,13 @@ async function evaluate(id: number, fault?: Fault) {
 					operation,
 					writes,
 					assertion,
+					phase,
+					answerFailure,
 				})}`,
 			);
 		}
 	}
-	return { assertion, operation, writes };
+	return { assertion, operation, writes, phase, answerFailure };
 }
 
 it(
@@ -371,6 +401,8 @@ if (!live) {
 		async ({ fault, operation, id }) => {
 			expect(await evaluate(id, fault)).toEqual({
 				assertion: "write",
+				phase: "write",
+				answerFailure: null,
 				operation,
 				writes: { remembered: 0, deprecated: 0 },
 			});
@@ -382,12 +414,31 @@ if (!live) {
 		{ fault: "missing-write", assertion: "write", id: 1310 },
 		{ fault: "missing-deprecation", assertion: "deprecation", id: 1320 },
 		{ fault: "wrong-workspace", assertion: "workspace", id: 1330 },
-		{ fault: "stale-answer", assertion: "answer", id: 1340 },
-		{ fault: "wrong-citation", assertion: "answer", id: 1350 },
 	] as const)(
 		"rejects $fault",
 		async ({ fault, assertion, id }) => {
 			expect((await evaluate(id, fault)).assertion).toBe(assertion);
+		},
+		testTimeout,
+	);
+
+	it.each([
+		{ fault: "extra-ack", phase: "write", answerFailure: "extra-text", id: 1380 },
+		{ fault: "wrong-ack", phase: "write", answerFailure: "wrong-ack", id: 1390 },
+		{ fault: "stale-answer", phase: "read", answerFailure: "stale", id: 1340 },
+		{ fault: "wrong-citation", phase: "read", answerFailure: "wrong-citation", id: 1350 },
+		{ fault: "missing-citation", phase: "read", answerFailure: "missing-citation", id: 1400 },
+		{ fault: "extra-answer", phase: "read", answerFailure: "format", id: 1410 },
+	] as const)(
+		"classifies $fault on the $phase turn",
+		async ({ fault, phase, answerFailure, id }) => {
+			expect(await evaluate(id, fault)).toEqual({
+				assertion: "answer",
+				phase,
+				answerFailure,
+				operation: "codemode",
+				writes: { remembered: 1, deprecated: 1 },
+			});
 		},
 		testTimeout,
 	);
