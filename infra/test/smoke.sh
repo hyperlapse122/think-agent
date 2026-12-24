@@ -26,6 +26,25 @@ case "$*" in
 */owner/smoke)
 	IFS= read -r authorization
 	[[ $authorization == 'Authorization: Bearer test-secret' && $* == *'If-Match: "test-sha"'* ]]
+	[[ $* == *'--header @-'* && $* == *"--proto =https"* && $* != *'test-secret'* ]]
+	if [[ $* == *'Accept: application/vnd.think-agent.checkpoints-smoke+json'* ]]; then
+		[[ -s $attempts ]]
+		echo checkpoint >>"$checkpoint_attempts"
+		case ${CHECKPOINT_PROBE:-ok} in
+			ok) printf '{"release":"test-sha","checks":{"checkpoints":"ok"}}\n200' ;;
+			failed) printf '{"release":"test-sha","checks":{"checkpoints":"failed"}}\n503' ;;
+			stale) printf '\n412' ;;
+			wrong-release) printf '{"release":"old","checks":{"checkpoints":"ok"}}\n200' ;;
+			unexpected-status) printf '{"release":"test-sha","checks":{"checkpoints":"ok"}}\n503' ;;
+			false-pass) printf '{"release":"test-sha","checks":{"checkpoints":"failed"}}\n200' ;;
+			extra-fields) printf '{"release":"test-sha","checks":{"checkpoints":"ok"},"error":"private detail"}\n200' ;;
+			extra-document) printf '{"release":"test-sha","checks":{"checkpoints":"ok"}}\nnull\n200' ;;
+			invalid) printf 'private detail\n200' ;;
+			timeout) exit 28 ;;
+			*) exit 92 ;;
+		esac
+		exit 0
+	fi
 	echo probe >>"$attempts"
 	release=test-sha
 	case ${PROBE:-ok} in
@@ -52,6 +71,8 @@ MOCK
 printf '#!/usr/bin/env bash\nexit 0\n' >"$mock_dir/sleep"
 chmod +x "$mock_dir/curl" "$mock_dir/sleep"
 export attempts="$mock_dir/attempts"
+export checkpoint_attempts="$mock_dir/checkpoint-attempts"
+export GITHUB_STEP_SUMMARY="$mock_dir/step-summary"
 
 origin=https://worker.test
 url="$origin/messengers/telegram/webhook"
@@ -67,6 +88,8 @@ webhook_info() {
 
 run_smoke() {
 	: >"$attempts"
+	: >"$checkpoint_attempts"
+	: >"$GITHUB_STEP_SUMMARY"
 	WEBHOOK_INFO=$1 bash "$smoke" "$origin" test-sha
 }
 
@@ -76,7 +99,14 @@ expect_success() {
 		echo "$label should pass" >&2
 		exit 1
 	fi
-	[[ $output == *'Primary search: ok.'* && $output != *'private detail'* ]]
+	[[ $output == *'Primary search: ok.'* && $output != *'private detail'* && $output != *test-secret* ]]
+	local evidence='{"release":"test-sha","checks":{"checkpoints":"ok"}}'
+	if [[ $output != *"Checkpoint smoke: $evidence"* ]]; then
+		echo "$label should record a release-matched checkpoint pass" >&2
+		exit 1
+	fi
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`" ]]
+	[[ $(wc -l <"$checkpoint_attempts") == 1 ]]
 }
 
 expect_failure() {
@@ -85,7 +115,7 @@ expect_failure() {
 		echo "$label should fail" >&2
 		exit 1
 	fi
-	[[ $output == *"$3"* && $output != *'private detail'* ]]
+	[[ $output == *"$3"* && $output != *'private detail'* && $output != *test-secret* ]]
 }
 
 expect_success 'Healthy webhook' "$(webhook_info 0)"
@@ -104,5 +134,14 @@ PROBE=stale expect_failure 'Persistent release mismatch' "$healthy" 'HTTP 412'
 for probe in auth unexpected timeout wrong-release provider-error; do
 	PROBE=$probe expect_failure "$probe" "$healthy" 'Worker'
 	[[ $(wc -l <"$attempts") == 1 ]]
+	[[ ! -s $checkpoint_attempts && ! -s $GITHUB_STEP_SUMMARY ]]
+done
+failure_evidence='{"release":"test-sha","checks":{"checkpoints":"failed"}}'
+CHECKPOINT_PROBE=failed expect_failure 'Checkpoint restore failed' "$healthy" "Checkpoint smoke: $failure_evidence"
+[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$failure_evidence\`" ]]
+for probe in stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
+	CHECKPOINT_PROBE=$probe expect_failure "$probe" "$healthy" 'Checkpoint smoke'
+	[[ $(wc -l <"$attempts") == 1 && $(wc -l <"$checkpoint_attempts") == 1 ]]
+	[[ ! -s $GITHUB_STEP_SUMMARY ]]
 done
 echo 'Deploy smoke checks passed.'

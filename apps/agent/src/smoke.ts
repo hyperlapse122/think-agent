@@ -5,6 +5,7 @@ import { secretsMatch } from "./telegram.ts";
 import { primarySearch } from "./web.ts";
 
 export const SMOKE_PATH = "/owner/smoke";
+const CHECKPOINTS_MEDIA_TYPE = "application/vnd.think-agent.checkpoints-smoke+json";
 
 const TIMEOUT_MS = 15_000;
 type Status = "ok" | "failed";
@@ -30,7 +31,11 @@ async function checkMemory(brain: NonNullable<Env["SECOND_BRAIN"]>, workspace: s
 	}
 }
 
-export async function smokeCheck(request: Request, env: Env) {
+export async function smokeCheck(
+	request: Request,
+	env: Env,
+	runCheckpoints: (release: string) => Promise<boolean>,
+) {
 	const headers = { "cache-control": "no-store" };
 	const secret = env.OWNER_CLIENT_SECRET;
 	if (
@@ -39,8 +44,16 @@ export async function smokeCheck(request: Request, env: Env) {
 	) {
 		return new Response(null, { status: 401, headers });
 	}
-	if (request.headers.get("if-match") !== `"${env.RELEASE_SHA}"`) {
+	const release = env.RELEASE_SHA;
+	if (!release || request.headers.get("if-match") !== `"${release}"`) {
 		return new Response(null, { status: 412, headers });
+	}
+	if (request.headers.get("accept") === CHECKPOINTS_MEDIA_TYPE) {
+		const checkpoints = await probe(() => runCheckpoints(release));
+		return Response.json(
+			{ release, checks: { checkpoints } },
+			{ status: checkpoints === "ok" ? 200 : 503, headers },
+		);
 	}
 
 	const brain = env.SECOND_BRAIN;
@@ -68,5 +81,5 @@ export async function smokeCheck(request: Request, env: Env) {
 	]);
 	const checks = { memory, gateway, search };
 	const status = Object.values(checks).includes("failed") ? 503 : 200;
-	return Response.json({ release: env.RELEASE_SHA, checks }, { status, headers });
+	return Response.json({ release, checks }, { status, headers });
 }

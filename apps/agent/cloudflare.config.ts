@@ -27,6 +27,7 @@ export default defineConfig({
 		},
 		exports: {
 			Assistant: exports.durableObject({ storage: "sqlite" }),
+			CheckpointSmoke: exports.durableObject({ storage: "sqlite" }),
 		},
 		env: {
 			AI: bindings.ai({ dev: { remote: true } }),
