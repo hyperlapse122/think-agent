@@ -144,31 +144,40 @@ it("scans task input and model output", async () => {
 	expect(await command("/skills pending")).toBe("No pending proposals.");
 });
 
-it("makes one provider request when the primary fails with ordered fallback routes configured", async () => {
-	const sent = fakeTelegram();
-	model.answer = answer;
-	const { createModel: realCreateModel } = await vi.importActual<{
-		createModel: typeof createModel;
-	}>("../src/model.ts");
-	const gateway = spyOnGateway().mockImplementation(async () =>
-		Response.json({ error: { message: "try again" } }, { status: 503 }),
-	);
-	const workers = vi.spyOn(env.AI, "run").mockRejectedValue(new Error("Unexpected fallback"));
-	vi.mocked(createModel).mockImplementation((...args) =>
-		(args[3] === "skill review" ? realCreateModel : fakeCreateModel)(...args),
-	);
-	try {
-		await audit(4823, sent);
-		await waitForReview(4823, "error");
-		expect(gateway).toHaveBeenCalledOnce();
-		const [input, init] = gateway.mock.calls[0];
-		expect(await new Request(input, init).json()).toMatchObject({ model: env.ASSISTANT_MODEL });
-		expect(workers).not.toHaveBeenCalled();
-		expect(await command("/skills pending")).toBe("No pending proposals.");
-	} finally {
-		vi.mocked(createModel).mockImplementation(fakeCreateModel);
-	}
-});
+it.each(["skill review", "skill learning"] as const)(
+	"makes one provider request for %s when ordered fallback routes are configured",
+	async (purpose) => {
+		const sent = fakeTelegram(() => new Response("Compare the parcel count with the manifest."));
+		model.answer = answer;
+		const { createModel: realCreateModel } = await vi.importActual<{
+			createModel: typeof createModel;
+		}>("../src/model.ts");
+		const gateway = spyOnGateway().mockImplementation(async () =>
+			Response.json({ error: { message: "try again" } }, { status: 503 }),
+		);
+		const workers = vi.spyOn(env.AI, "run").mockRejectedValue(new Error("Unexpected fallback"));
+		vi.mocked(createModel).mockImplementation((...args) =>
+			(args[3] === purpose ? realCreateModel : fakeCreateModel)(...args),
+		);
+		try {
+			if (purpose === "skill review") {
+				await audit(4823, sent);
+				await waitForReview(4823, "error");
+			} else {
+				expect(await command("/learn https://skills.example.com/notes.txt")).toContain(
+					"The model could not draft a skill",
+				);
+			}
+			expect(gateway).toHaveBeenCalledOnce();
+			const [input, init] = gateway.mock.calls[0];
+			expect(await new Request(input, init).json()).toMatchObject({ model: env.ASSISTANT_MODEL });
+			expect(workers).not.toHaveBeenCalled();
+			expect(await command("/skills pending")).toBe("No pending proposals.");
+		} finally {
+			vi.mocked(createModel).mockImplementation(fakeCreateModel);
+		}
+	},
+);
 
 it("drops a review on reset and keeps its completion claim across restart", async () => {
 	const sent = fakeTelegram();

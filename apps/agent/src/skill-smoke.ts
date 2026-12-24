@@ -3,11 +3,10 @@ import { DurableObject } from "cloudflare:workers";
 import { Approvals } from "./approvals.ts";
 import { DelegatedSkill, Delegations, SKILL_REJECTED } from "./delegate.ts";
 import type { TurnAccess } from "./dispatch-policy.ts";
-import { CREDENTIAL_BLOCKED } from "./credential-filter.ts";
-import { learningRefusal, prepareLearningProposal } from "./learn.ts";
 import { dispatchReminder, RecurringReminders, reminderTools } from "./reminders.ts";
 import type { ScheduledReport } from "./reminders.ts";
 import { ReportSkill } from "./report-skill.ts";
+import { exerciseLearningSources, manifest } from "./skill-learning-smoke.ts";
 import { Skills } from "./skills.ts";
 import type { SkillRevision } from "./skills.ts";
 import { UrlGrants } from "./web.ts";
@@ -26,21 +25,13 @@ const draft = {
 };
 const [original, other] = draft.references;
 const replacement = { ...original, content: "Count each parcel twice." };
-const manifest = {
-	name: "release-manifest",
-	description: draft.description,
-	body: "Compare the manifest with the packing list.",
-	reason: "Imported by the owner with /learn.",
-	references: [],
-};
-
 function requireCheck(condition: unknown): asserts condition {
 	if (!condition) {
 		throw new Error("Skills smoke assertion failed");
 	}
 }
 
-async function exerciseSkills(storage: DurableObjectStorage) {
+async function exerciseSkills(host: SkillSmoke, storage: DurableObjectStorage) {
 	const skills = new Skills(storage.kv);
 	const { inputSchema, execute } = skills.tool();
 	const { validate } = asSchema(inputSchema);
@@ -268,37 +259,7 @@ async function exerciseSkills(storage: DurableObjectStorage) {
 		requireCheck(Array.isArray(listed) && listed.every((skill) => skill.name !== name));
 		requireCheck(!skills.catalog().includes(`- ${name}:`));
 	};
-	const raw = `---\nname: ${manifest.name}\ndescription: ${manifest.description}\n---\n${manifest.body}`;
-	const syntheticSecrets = { OWNER_CLIENT_SECRET: "synthetic-fixture-only-value" };
-	const importRaw = (text: string) =>
-		skills.importProposal(
-			() =>
-				prepareLearningProposal({ text, skill: true }, syntheticSecrets, () => {
-					throw new Error("Raw skill requested model drafting");
-				}),
-			{
-				stale: "The skill changed while /learn was running. Run /learn again.",
-				scan: (source) => learningRefusal(source, syntheticSecrets),
-			},
-		);
-	requireCheck(
-		(await importRaw("Missing frontmatter.")) === "That isn't a skill with valid frontmatter.",
-	);
-	requireCheck(
-		(await importRaw(`${raw}\n${syntheticSecrets.OWNER_CLIENT_SECRET}`)) === CREDENTIAL_BLOCKED,
-	);
-	requireCheck(command("pending") === "No pending proposals.");
-	const importReview = await importRaw(raw);
-	const [pending, extraPending] = skills.menu().pending;
-	requireCheck(pending?.name === manifest.name && !extraPending);
-	const imported = pending.id;
-	requireCheck(importReview === expectReview(imported, manifest));
-	await expectHidden(manifest.name, imported);
-	requireCheck(!skills.usageMenu().some(({ name }) => name === manifest.name));
-	requireCheck(command("overlaps") === "No overlapping active skills found among unpinned skills.");
-	requireCheck(
-		command(`approve ${imported}`) === `Activated ${manifest.name} as revision ${imported}.`,
-	);
+	const imported = await exerciseLearningSources(host, storage);
 	await expectPackage(imported, manifest);
 
 	const combined = {
@@ -776,7 +737,7 @@ export class SkillSmoke extends DurableObject<Pick<Env, "RELEASE_SHA">> {
 			await storage.deleteAll();
 			await storage.setAlarm(Date.now() + CLEANUP_DELAY_MS);
 			try {
-				return await exerciseSkills(storage);
+				return await exerciseSkills(this, storage);
 			} catch {
 				return false;
 			} finally {
