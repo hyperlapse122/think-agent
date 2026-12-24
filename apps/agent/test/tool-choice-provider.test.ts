@@ -515,3 +515,49 @@ it.each([0, 161_801])(
 		expect(generate).toHaveBeenCalledTimes(extra ? 2 : 3);
 	},
 );
+
+it.each([13_516, 13_601])(
+	"checks the correction follow-up at %i tokens before generation",
+	async (counted) => {
+		const ledger = createReleaseLedger();
+		const prior = ledger.reserve("memory", maxOutput);
+		if (typeof prior !== "function") {
+			throw new Error(prior);
+		}
+		prior(128_545_700);
+		const outbound = vi
+			.fn()
+			.mockResolvedValueOnce(Response.json({ input_tokens: 12_861 }))
+			.mockResolvedValueOnce(
+				sse(
+					{
+						...streamStart,
+						message: {
+							model: choiceModel,
+							usage: {
+								input_tokens: 12_861,
+								cache_creation_input_tokens: 0,
+								cache_read_input_tokens: 0,
+							},
+						},
+					},
+					{ ...streamDelta, usage: { output_tokens: 55 } },
+					streamStop,
+				),
+			)
+			.mockResolvedValueOnce(Response.json({ input_tokens: counted }))
+			.mockResolvedValueOnce(sse(streamStart, streamDelta));
+		vi.stubGlobal("fetch", outbound);
+		const correct = releaseProvider("fixture-only", ledger, "correction");
+		const first = await correct(request());
+		expect(spend(first)).toMatchObject({ committed: 154_817_700 });
+		await first.body?.cancel();
+		const followUp = await correct(request());
+		expect(followUp.status).toBe(counted === 13_516 ? 200 : 413);
+		expect(spend(followUp)).toEqual(
+			counted === 13_516 ? { reserved: 27_360_000, actual: null, committed: 182_177_700 } : null,
+		);
+		expect(outbound).toHaveBeenCalledTimes(counted === 13_516 ? 4 : 3);
+		await followUp.body?.cancel();
+	},
+);
