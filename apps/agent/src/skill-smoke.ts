@@ -13,7 +13,11 @@ import type { ModelSelection } from "./model-settings.ts";
 import { dispatchReminder, ReminderState, reminderTools } from "./reminders.ts";
 import type { ScheduledReport } from "./reminders.ts";
 import { ReportSkill } from "./report-skill.ts";
-import { exerciseLearningSources, manifest } from "./skill-learning-smoke.ts";
+import {
+	exerciseLearningSources,
+	exerciseRepositoryRefresh,
+	manifest,
+} from "./skill-learning-smoke.ts";
 import { exerciseCompletedTaskReview } from "./skill-review-smoke.ts";
 import { Skills } from "./skills.ts";
 import { exerciseTextAttachment } from "./text-attachment-smoke.ts";
@@ -373,6 +377,7 @@ async function exerciseSkills(host: SkillSmoke, storage: DurableObjectStorage) {
 	});
 
 	await exerciseCompletedTaskReview(host, storage);
+	await exerciseRepositoryRefresh(storage);
 	return true;
 }
 

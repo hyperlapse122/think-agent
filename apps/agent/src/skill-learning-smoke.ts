@@ -10,9 +10,11 @@ import {
 	learnSource,
 	readLearningSource,
 	readLearningTranscript,
+	repositorySkillUrl,
 } from "./learn.ts";
 import type { SkillSmoke } from "./skill-smoke.ts";
 import { Skills } from "./skills.ts";
+import type { RepositorySkillRevision } from "./skills.ts";
 import { Transcript } from "./transcript.ts";
 
 const secrets = { OWNER_CLIENT_SECRET: "synthetic-fixture-only-value" };
@@ -45,8 +47,8 @@ function unexpected(): never {
 	throw new Error("Unexpected skill learning smoke boundary");
 }
 
-function skill(body: string) {
-	return `---\nname: ${name}\ndescription: ${description}\n---\n${body}\n`;
+function skill(body: string, skillName = name) {
+	return `---\nname: ${skillName}\ndescription: ${description}\n---\n${body}\n`;
 }
 
 async function exerciseFiles(storage: DurableObjectStorage, skills: Skills) {
@@ -261,4 +263,157 @@ export async function exerciseLearningSources(host: SkillSmoke, storage: Durable
 	check(command(`reject ${fromWorkspace}`) === "Rejected proposal.");
 	check(command("pending") === "No pending proposals.");
 	return fromHttps;
+}
+
+export async function exerciseRepositoryRefresh(storage: DurableObjectStorage) {
+	const name = "release-repository";
+	const url = "https://raw.githubusercontent.com/synthetic-fixture/parcels/main/SKILL.md";
+	const original = {
+		body: "Count the sealed cartons. See [notes](notes.md) and [script](check.sh).",
+		fingerprint: "b0a1e881546b4b1f2265156b735b8db54e21d9f56c332d71fad0f559b4bd8400",
+	};
+	const updated = {
+		body: "Record the weight of each carton.",
+		fingerprint: "22e5a1a082ba25a1b22667bd33d053ede1b2c6ee7cef24ccb1e757bd18b12432",
+	};
+	const workspace = new Workspace({ storage });
+	const open = () => new Skills(storage.kv);
+	const signal = new AbortController().signal;
+	const markdown = (body: string) =>
+		new Response(new TextEncoder().encode(skill(body, name)), {
+			headers: { "content-type": "text/markdown" },
+		});
+	const command = (action: string) => open().ownerCommand(`/skills ${action}`);
+	const repository = () => {
+		const revision = open().repositorySkill(name);
+		check(!("error" in revision));
+		return revision;
+	};
+	const learn = async (response: Response, refresh?: RepositorySkillRevision) => {
+		const source = learnSource(refresh?.repository.url ?? `${url}#fixture`, secrets);
+		check("kind" in source && source.kind === "url" && repositorySkillUrl(source.url));
+		const requests: Array<{ address: string; init?: RequestInit }> = [];
+		const reply = await importLearningProposal(
+			open(),
+			() =>
+				readLearningSource(source, workspace, signal, async (input, init) => {
+					requests.push({ address: String(input), init });
+					return response;
+				}),
+			secrets,
+			unexpected,
+			() => signal.aborted,
+			refresh,
+		);
+		const [request, extra] = requests;
+		check(
+			!extra &&
+				request?.address === url &&
+				request.init?.redirect === "manual" &&
+				request.init.signal &&
+				!new Headers(request.init.headers).has("authorization"),
+		);
+		return reply;
+	};
+	const refresh = (response: Response) => learn(response, repository());
+	const expectReview = (reply: string, expected: typeof original, reason: string) => {
+		const id = /^Proposal ([\da-f-]{36})\n/u.exec(reply)?.[1];
+		check(
+			id &&
+				open()
+					.menu()
+					.pending.some((entry) => entry.id === id && entry.name === name),
+		);
+		const review = [
+			`Proposal ${id}`,
+			name,
+			description,
+			reason,
+			url,
+			`SHA-256 ${expected.fingerprint}`,
+			expected.body,
+			`/skills approve ${id}`,
+			`/skills reject ${id}`,
+		].join("\n\n");
+		check(reply === review && command(`review ${id}`) === review);
+		return id;
+	};
+	const read = (revision?: string) =>
+		open()
+			.tool()
+			.execute(
+				{ request: { operation: "read", name, revision } },
+				{ toolCallId: "repository-refresh-smoke", messages: [], context: {} },
+			);
+	const expectActive = (id: string, expected: typeof original) => {
+		const active = repository();
+		check(
+			active.name === name &&
+				active.id === id &&
+				active.repository.url === url &&
+				active.repository.fingerprint === expected.fingerprint,
+		);
+		const result = read();
+		check("procedure" in result && result.procedure === expected.body && result.revision === id);
+	};
+	const approve = (id: string) =>
+		check(command(`approve ${id}`) === `Activated ${name} as revision ${id}.`);
+	const expectEmpty = () => check(command("pending") === "No pending proposals.");
+	const unchanged = `The repository file for ${name} is unchanged.`;
+	const refreshReason = "Repository update requested with /learn refresh.";
+
+	const first = expectReview(await learn(markdown(original.body)), original, importedReason);
+	const pending = read(first);
+	check("error" in pending && pending.error === "No active skill by that name.");
+	check("error" in open().repositorySkill(name));
+	approve(first);
+	expectActive(first, original);
+	check((await refresh(markdown(original.body))) === unchanged);
+	expectEmpty();
+
+	for (const [response, refusal] of [
+		[
+			Response.redirect("https://redirect.invalid/SKILL.md"),
+			"Use a direct HTTPS URL for a raw text file. Redirects are unsupported.",
+		],
+		[markdown(unsafe), INSTRUCTION_BLOCKED],
+		[markdown(secrets.OWNER_CLIENT_SECRET), CREDENTIAL_BLOCKED],
+	] as const) {
+		check((await refresh(response)) === refusal);
+		expectEmpty();
+		expectActive(first, original);
+	}
+
+	const next = expectReview(await refresh(markdown(updated.body)), updated, refreshReason);
+	const superseded = expectReview(await refresh(markdown(updated.body)), updated, refreshReason);
+	check(new Set([first, next, superseded]).size === 3);
+	expectActive(first, original);
+	const unapproved = read(next);
+	check(
+		"error" in unapproved &&
+			unapproved.error === "The skill revision is no longer active. Read the skill again.",
+	);
+	approve(next);
+	expectActive(next, updated);
+	check(
+		command(`approve ${superseded}`) ===
+			"The skill changed since this proposal. Reject it and request a new proposal.",
+	);
+	expectActive(next, updated);
+	check(command(`reject ${superseded}`) === "Rejected proposal.");
+	check((await refresh(markdown(updated.body))) === unchanged);
+	expectEmpty();
+
+	const undo = command(`undo ${next}`);
+	const restored = repository().id;
+	check(![first, next, superseded].includes(restored));
+	check(undo === `Restored ${name} as revision ${restored}.`);
+	expectActive(restored, original);
+	const obsolete = read(next);
+	check(
+		"error" in obsolete &&
+			obsolete.error === "The skill revision is no longer active. Read the skill again.",
+	);
+	check((await refresh(markdown(original.body))) === unchanged);
+	expectEmpty();
 }

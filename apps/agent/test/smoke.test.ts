@@ -893,6 +893,106 @@ it("verifies the isolated skills lifecycle and publishes only its release verdic
 });
 
 it.each([
+	"unchanged source creates a proposal",
+	"refresh skips approval",
+	"stale approval is accepted",
+	"undo loses repository provenance",
+	"refresh throws",
+] as const)("fails and cleans up the skills probe when %s", async (fault) => {
+	const { importProposal, ownerCommand, repositorySkill } = Skills.prototype;
+	const updates = new Set<string>();
+	let restored: string | undefined;
+	const refresh = vi.spyOn(Skills.prototype, "importProposal").mockImplementation(async function (
+		this: Skills,
+		load,
+		options,
+	) {
+		if (!options.refresh) {
+			return importProposal.call(this, load, options);
+		}
+		if (fault === "refresh throws") {
+			throw new Error("Private repository refresh failure");
+		}
+		const source = await load();
+		const unchanged =
+			"repository" in source &&
+			source.repository?.fingerprint === options.refresh.repository.fingerprint;
+		const reply = await importProposal.call(
+			this,
+			async () => source,
+			fault === "unchanged source creates a proposal" && unchanged
+				? { ...options, refresh: undefined }
+				: options,
+		);
+		const id = /^Proposal ([\da-f-]{36})\n/u.exec(reply)?.[1];
+		if (id) {
+			updates.add(id);
+			if (fault === "refresh skips approval") {
+				ownerCommand.call(this, `/skills approve ${id}`);
+			}
+		}
+		return reply;
+	});
+	const command = vi.spyOn(Skills.prototype, "ownerCommand").mockImplementation(function (
+		this: Skills,
+		text,
+	) {
+		const reply = ownerCommand.call(this, text);
+		const [, action, id] = text.split(" ");
+		if (updates.has(id)) {
+			if (action === "undo") {
+				restored = /^Restored .+ as revision ([\da-f-]{36})\.$/u.exec(reply)?.[1];
+			}
+			if (
+				fault === "stale approval is accepted" &&
+				action === "approve" &&
+				reply.startsWith("The skill changed since this proposal.")
+			) {
+				return "Activated a superseded update.";
+			}
+		}
+		return reply;
+	});
+	const provenance = vi.spyOn(Skills.prototype, "repositorySkill").mockImplementation(function (
+		this: Skills,
+		name,
+	) {
+		const source = repositorySkill.call(this, name);
+		return fault === "undo loses repository provenance" && "id" in source && source.id === restored
+			? { error: "Missing repository source." }
+			: source;
+	});
+	const gateway = spyOnGateway().mockRejectedValue(new Error("Unexpected model call"));
+	const outbound = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected fetch"));
+	try {
+		const response = await smoke("client-secret", env.RELEASE_SHA, "skills");
+		expect(response.status).toBe(503);
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(await response.json()).toEqual({
+			release: env.RELEASE_SHA,
+			checks: { skills: "failed" },
+		});
+		await runInDurableObject(
+			exports.SkillSmoke.getByName("skills-smoke"),
+			async (_, { storage }) => {
+				expect(await storage.list()).toEqual(new Map());
+				expect(await storage.getAlarm()).toBeNull();
+				expect(
+					storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'").toArray(),
+				).toEqual([]);
+			},
+		);
+	} finally {
+		refresh.mockRestore();
+		command.mockRestore();
+		provenance.mockRestore();
+	}
+	expect((await smoke("client-secret", env.RELEASE_SHA, "skills")).status).toBe(200);
+	expect(gateway).not.toHaveBeenCalled();
+	expect(outbound).not.toHaveBeenCalled();
+});
+
+it.each([
 	"sibling reads another file",
 	"changed file can continue",
 	"revocation is ignored",
