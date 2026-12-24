@@ -1,6 +1,7 @@
 import { createAI } from "agents/models/ai-sdk";
 import { generateText } from "ai";
 import { approvalStages } from "./approval-smoke.ts";
+import { checkpointStages } from "./checkpoint-smoke.ts";
 import { inspectDoctor } from "./doctor.ts";
 import type { EventStage } from "./event-smoke.ts";
 import { diagnosticModelProbes } from "./model-settings.ts";
@@ -63,9 +64,10 @@ export async function smokeCheck(
 	request: Request,
 	env: Env,
 	runFixture: Record<
-		Exclude<Fixture, "approvals" | "events" | "transcript">,
+		Exclude<Fixture, "checkpoints" | "approvals" | "events" | "transcript">,
 		(release: string) => Promise<boolean>
 	> & {
+		checkpoints: (release: string) => Promise<boolean | string>;
 		approvals: (release: string) => Promise<boolean | string>;
 		events: (release: string) => Promise<boolean | EventStage>;
 		transcript: (release: string) => Promise<TranscriptResult>;
@@ -131,14 +133,18 @@ export async function smokeCheck(
 			{ status: ok ? 200 : 503, headers },
 		);
 	}
-	if (fixture === "transcript" || fixture === "approvals") {
+	if (fixture === "transcript" || fixture === "approvals" || fixture === "checkpoints") {
 		const result = await Promise.resolve()
 			.then(() => runFixture[fixture](release))
 			.catch(() => undefined);
 		if (result === true) {
 			return Response.json({ release, checks: { [fixture]: "ok" } }, { headers });
 		}
-		const stages = fixture === "transcript" ? transcriptStages : approvalStages;
+		const stages = {
+			transcript: transcriptStages,
+			approvals: approvalStages,
+			checkpoints: checkpointStages,
+		}[fixture];
 		const stage = stages.find((name) => name === result) ?? "rpc";
 		return Response.json(
 			{ release, checks: { [fixture]: "failed" }, stage },

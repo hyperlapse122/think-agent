@@ -185,7 +185,15 @@ printf 'Authorization: Bearer %s\n' "$OWNER_CLIENT_SECRET" |
 		-X POST "${WORKER_ORIGIN%/}/owner/smoke"
 ```
 
-Success returns HTTP 200 and `{"release":"<release-sha>","checks":{"checkpoints":"ok"}}`. Record the returned release and checkpoint status as evidence. HTTP 503 returns `checkpoints: "failed"`. HTTP 401 indicates invalid credentials, and HTTP 412 indicates a release mismatch.
+Success returns HTTP 200 and `{"release":"<release-sha>","checks":{"checkpoints":"ok"}}`. Record the returned release and checkpoint status as evidence. HTTP 401 indicates invalid credentials. HTTP 412 means the Worker release differs from the requested release.
+
+HTTP 503 returns `{"release":"<release-sha>","checks":{"checkpoints":"failed"},"stage":"diff"}` when the diff throws or lacks a required marker. Deploy records only the verified release, verdict and allowed stage. It stops on HTTP 503 without retrying.
+
+- `release` means the Durable Object rejected the Worker release before touching storage. `rpc` means the call failed or returned no recognized result.
+- `reset`, `alarm` and `setup` cover clearing old state, scheduling recovery and preparing the workspace.
+- `create`, `edit` and `diff` cover the original checkpoint, changes to the files and the comparison.
+- `undo` and `inverse` include verifying the restored files and branch in each direction.
+- `cleanup` means the final storage reset failed. It takes precedence over any earlier failure.
 
 The check runs `Checkpoints` in the SQLite workspace of a dedicated Durable Object. It compares synthetic changes, restores original text and binary bytes, and uses the inverse checkpoint to recover the edits. The same check verifies added and deleted files in both directions. All requests use one fixed workspace. Query parameters and request bodies play no part in the check. The object clears the workspace after each run and schedules cleanup before writing files so an interrupted run can be removed. The probe uses local Git and SQLite only.
 

@@ -55,7 +55,7 @@ export default {
 					return (await fixture.run(release)) === true;
 				},
 				checkpoints: (release) =>
-					ctx.exports.CheckpointSmoke.getByName("checkpoints-smoke").run(release),
+					ctx.exports.CheckpointSmoke.getByName("checkpoints-smoke").run(release, true),
 				skills: (release) => ctx.exports.SkillSmoke.getByName("skills-smoke").run(release),
 				transcript: (release) =>
 					ctx.exports.TranscriptSmoke.getByName("transcript-smoke").check(release),

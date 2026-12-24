@@ -156,6 +156,10 @@ check_fixture() {
 			| select(["release","rpc","storage","setup","authorization","replay","rejection",
 				"capacity","acknowledgement","overflow","cleanup"] | any(. == $stage))
 			| select(. == {release: $release, checks: {events: "failed"}, stage: $stage})
+		elif $fixture == "checkpoints" and $verdict == "failed" and has("stage") then
+			.stage as $stage
+			| select(["release","reset","alarm","setup","create","edit","diff","undo","inverse","cleanup","rpc"] | any(. == $stage))
+			| select(. == ($expected + {stage: $stage}))
 		elif $fixture == "approvals" and $verdict == "failed" and has("stage") then
 			.stage as $stage
 			| select(["release","identity","alarm","reset","setup","submit","park","notice","queue",
