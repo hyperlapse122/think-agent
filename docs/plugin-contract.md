@@ -94,7 +94,7 @@ Disabling a revision advances the grant generation and hides the tool. The host 
 
 ## Verification before rollout
 
-Use local Worker fixtures and a fake delivery transport. These are proposed tests.
+The [local results](adr/0004-plugin-isolation.md#local-verification) cover the transform and selected isolation boundaries. Plugin registration and invocation remain disabled. The table describes the required rollout evidence, including host integration and log isolation.
 
 | Scenario | Required observation |
 | --- | --- |

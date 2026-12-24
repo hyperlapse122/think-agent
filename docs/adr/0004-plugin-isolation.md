@@ -18,4 +18,24 @@ Use `LOADER.load()` with a host-selected compatibility date, a single JavaScript
 
 Each call pays the cost of loading code. Plugins can transform supplied data but cannot look up a record or send a message. Any future host operation needs a separate decision about permissions and recovery after a crash.
 
-[Worker limits](https://developers.cloudflare.com/dynamic-workers/usage/limits/) bound CPU and subrequests. A host deadline bounds how long the caller waits. It cannot guarantee immediate termination or set a private heap limit. Treat plugin logs as a possible disclosure channel. Keep secrets out of inputs and verify log isolation before enabling plugins. If the runtime cannot enforce the contract, leave registration off.
+[Worker limits](https://developers.cloudflare.com/dynamic-workers/usage/limits/) bound CPU and subrequests. A host deadline bounds how long the caller waits. It cannot guarantee immediate termination or set a private heap limit.
+
+## Local verification
+
+Run the fixture with the installed workerd runtime through the existing Worker test runner:
+
+```sh
+pnpm --dir apps/agent run test test/plugin-isolation.test.ts
+```
+
+The test project uses its own loader, synthetic bindings, and HTTP and TCP sentinels on `127.0.0.1`. It loads no deployment configuration or remote bindings. Only fixed fixture source is passed to `LOADER.load()`.
+
+| Boundary | Local observation |
+| --- | --- |
+| Input and result | The documented word counter returns `{"count":"2"}` on fresh loads. Invalid input is rejected before the fixture loads. Duplicate output keys, oversized streams, unsuccessful responses, and exceptions produce bounded fixture errors. |
+| Host data and authority | The fixture sees empty handler and imported binding sets, no host callback or storage handle, and no seeded global or environment values. Its synthetic request carries JSON framing headers. Explicitly passing the fake secret, service, and inbound headers makes them observable, and the host can read the seeded storage value. |
+| Module state | A second fresh load starts with a clean module counter. Reusing a single stub exposes the counter change. |
+| HTTP and TCP | With `globalOutbound: null` both operations fail and the listener counters stay unchanged. Omitting that option with the same probe and limits reaches each listener exactly once. |
+| Logs | The local runner prints the input-derived `plugin-isolation dynamic stdout synthetic log-marker` and `plugin-isolation dynamic stderr synthetic log-marker`. It also prints `synthetic-plugin-error` from a thrown exception. The fixture's validated result carries none of those strings. |
+
+Local results apply to these fixtures and the installed runtime. They do not establish production telemetry routing or suppression, general isolate security, CPU or subrequest limit enforcement, deadline or termination behavior, or memory limits. Approval, revocation, replay, and delivery still require host integration and verification. Log isolation failed locally. Keep plugin registration and invocation disabled until log and exception disclosure is prevented and the remaining rollout boundaries in the [contract](../plugin-contract.md#verification-before-rollout) are verified.
