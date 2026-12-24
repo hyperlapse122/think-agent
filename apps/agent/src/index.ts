@@ -1,6 +1,7 @@
 import { getAgentByName } from "agents";
 import { CLIENT_PATH, clientSocket } from "./client.ts";
 import { EVENT_PATH, eventWebhook } from "./events.ts";
+import { MCP_GRANT_SMOKE } from "./mcp-grant-smoke.ts";
 import { CLIENT_METADATA_PATH, clientMetadataDocument, MCP_CALLBACK_PATH } from "./mcp-oauth.ts";
 import { mediaUpdate } from "./owner-media.ts";
 import { SMOKE_PATH, smokeCheck } from "./smoke.ts";
@@ -39,6 +40,8 @@ export default {
 			return smokeCheck(request, env, {
 				approvals: async (release) =>
 					(await getAgentByName(ctx.exports.ApprovalSmoke, "approval-smoke")).run(release),
+				"mcp-grants": async (release) =>
+					(await getAgentByName(ctx.exports.ApprovalSmoke, MCP_GRANT_SMOKE)).run(release),
 				checkpoints: (release) =>
 					ctx.exports.CheckpointSmoke.getByName("checkpoints-smoke").run(release),
 				transcript: (release) =>

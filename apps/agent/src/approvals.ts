@@ -344,6 +344,20 @@ export class Approvals {
 		return grant !== undefined && (grant.scope === null || (mode === "ask" && !grant.revoked));
 	}
 
+	async ownerCommand(text: string) {
+		const [, choice, id, extra] = text.trim().split(/\s+/u);
+		if (!extra && id && approvalChoice(choice)) {
+			return this.record(id, choice);
+		}
+		if (choice === "grants" && !id) {
+			return this.describeMcpGrants();
+		}
+		if (choice === "revoke" && id && !extra) {
+			return this.revokeMcpGrant(id);
+		}
+		return choice ? "Use /approvals, /approvals grants, or /approvals revoke ID." : this.queue();
+	}
+
 	describeMcpGrants() {
 		const grants = this.sql
 			.exec<Grant>(
@@ -390,6 +404,14 @@ export class Approvals {
 	matchesDecision(conversation: string, execution: string, decision: Exclude<State, "pending">) {
 		const row = this.decisionFor(conversation, execution);
 		return row !== undefined && row.state === decision;
+	}
+
+	turnAccess(conversation: string, run: string): TurnAccess {
+		const prefix = "decision-continue:";
+		if (run.startsWith(prefix)) {
+			return this.continuationAccess(conversation, run.slice(prefix.length));
+		}
+		return run.startsWith("messenger:") || run.startsWith("client:") ? "owner" : "none";
 	}
 
 	continuationAccess(conversation: string, execution: string): TurnAccess {
