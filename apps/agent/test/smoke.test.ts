@@ -965,6 +965,104 @@ it.each([
 	expect((await smoke("client-secret", env.RELEASE_SHA, "skills")).status).toBe(200);
 });
 
+const continuationFaults = {
+	"the selected model effort changes": () => {
+		const modelFor = Delegations.prototype.modelFor;
+		return vi.spyOn(Delegations.prototype, "modelFor").mockImplementation(async function (
+			this: Delegations,
+			run,
+			legacy,
+		) {
+			const model = await modelFor.call(this, run, legacy);
+			return (await legacy()).primary === "synthetic-new-default" && model.effort === "high"
+				? { ...model, effort: "low" }
+				: model;
+		});
+	},
+	"the continuation gets more tools": () => {
+		const toolScope = Delegations.prototype.toolScope;
+		return vi.spyOn(Delegations.prototype, "toolScope").mockImplementation(function (
+			this: Delegations,
+			run,
+		) {
+			const scope = toolScope.call(this, run);
+			return scope?.includes("web_fetch") ? [...scope, "web_search"] : scope;
+		});
+	},
+	"another conversation launches work before rejecting": () => {
+		const continueTask = Delegations.prototype.continueTask;
+		return vi.spyOn(Delegations.prototype, "continueTask").mockImplementation(async function (
+			this: Delegations,
+			conversation,
+			message,
+			work,
+			position,
+			text,
+		) {
+			if (conversation === "skill-smoke-other") {
+				await continueTask.call(this, "skill-smoke-fixture", message, work, position, text);
+				return "No completed delegated task matches in this conversation.";
+			}
+			return continueTask.call(this, conversation, message, work, position, text);
+		});
+	},
+	"the conversation permission epoch remains current after reset": () => {
+		const drop = Approvals.prototype.drop;
+		return vi.spyOn(Approvals.prototype, "drop").mockImplementation(function (
+			this: Approvals,
+			conversation,
+		) {
+			if (conversation !== "skill-smoke-fixture") {
+				drop.call(this, conversation);
+			}
+		});
+	},
+	"the continuation accepts a result outside its contract": () => {
+		const finished = Delegations.prototype.finished;
+		return vi.spyOn(Delegations.prototype, "finished").mockImplementation(function (
+			this: Delegations,
+			run,
+			completed,
+			text,
+		) {
+			return finished.call(
+				this,
+				run,
+				completed,
+				text === '{"code":42}' ? '{"code":"fixture-continuation"}' : text,
+			);
+		});
+	},
+};
+
+it.each(Object.entries(continuationFaults))(
+	"fails and cleans up the skills probe when %s",
+	async (_, injectFault) => {
+		const fault = injectFault();
+		const response = await smoke("client-secret", env.RELEASE_SHA, "skills");
+		expect(response.status).toBe(503);
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(await response.json()).toEqual({
+			release: env.RELEASE_SHA,
+			checks: { skills: "failed" },
+		});
+		await runInDurableObject(
+			exports.SkillSmoke.getByName("skills-smoke"),
+			async (_, { storage }) => {
+				expect(await storage.list()).toEqual(new Map());
+				expect(await storage.getAlarm()).toBeNull();
+				expect(
+					storage.sql
+						.exec("SELECT name FROM sqlite_master WHERE name LIKE 'delegation%'")
+						.toArray(),
+				).toEqual([]);
+			},
+		);
+		fault.mockRestore();
+		expect((await smoke("client-secret", env.RELEASE_SHA, "skills")).status).toBe(200);
+	},
+);
+
 it("rejects unauthorized and stale skills probes before touching scratch storage", async () => {
 	const scratch = exports.SkillSmoke.getByName("skills-smoke");
 	await runInDurableObject(scratch, async (_, { storage }) => {

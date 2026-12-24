@@ -2,7 +2,9 @@ import { asSchema } from "ai";
 import { DurableObject } from "cloudflare:workers";
 import { Approvals } from "./approvals.ts";
 import { DelegatedSkill, Delegations, SKILL_REJECTED } from "./delegate.ts";
+import type { DelegateInput, ToolEvidence } from "./delegate.ts";
 import type { TurnAccess } from "./dispatch-policy.ts";
+import type { ModelSelection } from "./model-settings.ts";
 import { dispatchReminder, RecurringReminders, reminderTools } from "./reminders.ts";
 import type { ScheduledReport } from "./reminders.ts";
 import { ReportSkill } from "./report-skill.ts";
@@ -610,6 +612,217 @@ async function exerciseStructuredResults(
 	}
 }
 
+async function exerciseDelegationContinuation(
+	storage: DurableObjectStorage,
+	skills: Skills,
+	approvals: Approvals,
+	skill: SkillRevision,
+) {
+	const host = syntheticDelegationsHost(storage, skills, approvals);
+	const otherConversation = "skill-smoke-other";
+	const allowed = "https://owner.invalid/continuation";
+	const revoked = "https://owner.invalid/revoked";
+	const outside = "https://owner.invalid/follow-up-only";
+	host.grants.allow([allowed, revoked, outside]);
+	const originalTask = `Read ${allowed} and ${revoked}`;
+	const followUp = `Check the code again and read ${outside}`;
+	const resultSchema =
+		'{"type":"object","properties":{"code":{"type":"string"}},"required":["code"],"additionalProperties":false}';
+	const selected = {
+		primary: "synthetic-selected",
+		effort: "high",
+		warnings: [],
+	} satisfies ModelSelection;
+	let defaultModel: ModelSelection = {
+		primary: "synthetic-default",
+		effort: "medium",
+		warnings: [],
+	};
+	const originalModel = defaultModel;
+	const launches: Array<{
+		run: string;
+		parent: string;
+		input: DelegateInput;
+		model: ModelSelection;
+		tools: ReturnType<Delegations["toolScope"]>;
+	}> = [];
+	const evidence = new Map<string, ToolEvidence>();
+	const finished: Array<string> = [];
+	const reports = new Map<string, string>();
+	const open = () => {
+		const delegations = new Delegations(storage.sql, {
+			...host,
+			availableTools: async (names) => names.filter((name) => name === "web_fetch"),
+			continuationEpoch: (conversation) =>
+				conversation === CONVERSATION || conversation === otherConversation
+					? approvals.mcpEpoch(conversation)
+					: undefined,
+			selectModel: async () => defaultModel,
+			selectTaskModel: async (_, { model, effort }) =>
+				model === selected.primary && effort === selected.effort ? selected : undefined,
+			modelAvailable: async ({ primary, effort }) =>
+				(primary === selected.primary && effort === selected.effort) ||
+				(primary === originalModel.primary && effort === originalModel.effort),
+			started: (run) => launches.some((launch) => launch.run === run),
+			start: async (run, parent, input) => {
+				const model = await delegations.modelFor(run, async () => defaultModel);
+				launches.push({
+					run,
+					parent,
+					input,
+					model,
+					tools: delegations.toolScope(run),
+				});
+				return {};
+			},
+			evidence: async (run) => evidence.get(run) ?? null,
+			finish: (run) => finished.push(run),
+			combine: async (conversation, work, prompt) => {
+				requireCheck(conversation === CONVERSATION);
+				const previous = reports.get(work);
+				requireCheck(previous === undefined || previous === prompt);
+				reports.set(work, prompt);
+			},
+		});
+		delegations.setUp();
+		return delegations;
+	};
+	const first = open();
+	const siblingTask = "Read a separate parcel code";
+	const { id, tasks } = await first.start(
+		"Check synthetic parcel codes",
+		[
+			{
+				task: originalTask,
+				resultSchema,
+				skill,
+				tools: ["web_fetch"],
+				model: selected.primary,
+				effort: selected.effort,
+			},
+			{ task: siblingTask, resultSchema, tools: [] },
+			{ task: "Unavailable effort", model: selected.primary, effort: "max" },
+		],
+		{ conversation: CONVERSATION, run: () => OWNER },
+		undefined,
+	);
+	const [source, sibling] = launches;
+	requireCheck(id && tasks?.map(({ state }) => state).join() === "running,running,failed");
+	requireCheck(
+		launches.length === 2 &&
+			source.input.task === originalTask &&
+			sibling.input.task === siblingTask,
+	);
+	requireCheck(JSON.stringify(source.model) === JSON.stringify(selected));
+	requireCheck(JSON.stringify(sibling.model) === JSON.stringify(originalModel));
+	const originalEvidence: ToolEvidence = {
+		calls: [{ tool: "web_fetch", outcome: "succeeded" }],
+		truncated: false,
+	};
+	evidence.set(source.run, originalEvidence);
+	const originalResult = '{"code":"fixture-original"}';
+	await first.finished(source.run, true, originalResult);
+	await first.finished(sibling.run, true, '{"code":"fixture-sibling"}');
+	const originalStatus = first.status(CONVERSATION, id);
+	requireCheck(originalStatus[0]?.state === "completed");
+	requireCheck(JSON.stringify(originalStatus[0].toolEvidence) === JSON.stringify(originalEvidence));
+	const originalReport = reports.get(id);
+	requireCheck(originalReport?.includes(originalResult));
+
+	defaultModel = { primary: "synthetic-new-default", effort: "low", warnings: [] };
+	storage.sql.exec("DELETE FROM allowed_urls WHERE url = ?", revoked);
+	const parent = open();
+	const missing = "No completed delegated task matches in this conversation.";
+	requireCheck(
+		(await parent.continueTask(otherConversation, "fixture:1", id, 1, followUp)) === missing,
+	);
+	requireCheck(launches.length === 2 && parent.status(otherConversation).length === 0);
+	requireCheck((await parent.continueTask(CONVERSATION, "fixture:1", id, 1, followUp)) === missing);
+	requireCheck(launches.length === 2);
+
+	const [reply, replay] = await Promise.all([
+		parent.continueTask(CONVERSATION, "fixture:2", id, 1, followUp),
+		parent.continueTask(CONVERSATION, "fixture:2", id, 1, followUp),
+	]);
+	const next = launches.at(2);
+	const [continuation] = parent.status(CONVERSATION).filter(({ id: work }) => work !== id);
+	requireCheck(next && continuation?.id && continuation.state === "running");
+	requireCheck(next.run !== source.run && next.run !== sibling.run && !launches.at(3));
+	requireCheck(reply === `Queued continuation ${continuation.id}, task 1.` && replay === reply);
+	requireCheck(next.parent === "messenger:fixture:2" && next.input.task === followUp);
+	requireCheck(next.input.attachedSkill && next.input.resultSchema === resultSchema);
+	const binding = storage.sql
+		.exec<{ skill_name: string; skill_revision: string }>(
+			"SELECT skill_name, skill_revision FROM delegations WHERE run = ?",
+			next.run,
+		)
+		.one();
+	requireCheck(binding.skill_name === skill.name && binding.skill_revision === skill.revision);
+	requireCheck(parent.checkSkill(next.run) && !parent.checkSkill(next.run, original.path));
+	requireCheck(
+		JSON.stringify(next.input.prior) ===
+			JSON.stringify({
+				work: id,
+				position: 1,
+				originalTask,
+				task: originalTask,
+				result: originalResult,
+			}),
+	);
+	requireCheck(JSON.stringify(next.input.urls) === JSON.stringify([allowed]));
+	requireCheck(JSON.stringify(next.tools) === JSON.stringify(["web_fetch"]));
+	requireCheck(JSON.stringify(next.model) === JSON.stringify(selected));
+	const nextEvidence: ToolEvidence = {
+		calls: [{ tool: "web_fetch", outcome: "failed" }],
+		truncated: false,
+	};
+	evidence.set(next.run, nextEvidence);
+	const nextResult = '{"code":"fixture-continuation"}';
+	await parent.finished(next.run, true, nextResult);
+	await parent.finished(next.run, true, '{"code":"fixture-late"}');
+	requireCheck((await parent.continueTask(CONVERSATION, "fixture:2", id, 1, followUp)) === reply);
+	const [completed] = parent.status(CONVERSATION, continuation.id);
+	requireCheck(
+		completed?.state === "completed" &&
+			completed.continuedFrom?.work === id &&
+			completed.continuedFrom.task === 1,
+	);
+	requireCheck(JSON.stringify(completed.toolEvidence) === JSON.stringify(nextEvidence));
+	requireCheck(JSON.stringify(parent.status(CONVERSATION, id)) === JSON.stringify(originalStatus));
+	requireCheck(reports.get(id) === originalReport && reports.size === 2);
+	requireCheck(
+		reports.get(continuation.id)?.split("\n\n").at(-1) ===
+			JSON.stringify([
+				{ task: followUp, state: "completed", result: { code: "fixture-continuation" } },
+			]),
+	);
+	requireCheck(finished.length === 3 && finished.at(-1) === next.run && !launches.at(3));
+
+	await parent.continueTask(CONVERSATION, "fixture:3", id, 2, "Check the other code");
+	const invalid = launches.at(3);
+	requireCheck(invalid && invalid.input.resultSchema === resultSchema);
+	const invalidWork = parent
+		.status(CONVERSATION)
+		.find(({ continuedFrom }) => continuedFrom?.task === 2);
+	requireCheck(invalidWork?.state === "running");
+	await parent.finished(invalid.run, true, '{"code":42}');
+	const [rejected] = parent.status(CONVERSATION, invalidWork.id);
+	requireCheck(
+		rejected?.state === "failed" &&
+			rejected.result === "The delegated result did not pass its JSON Schema contract.",
+	);
+
+	approvals.drop(CONVERSATION);
+	const before = JSON.stringify(parent.status(CONVERSATION));
+	requireCheck(
+		(await parent.continueTask(CONVERSATION, "fixture:4", continuation.id, 1, followUp)) ===
+			"This task has no current permission snapshot to continue.",
+	);
+	requireCheck(!launches.at(4) && parent.runningCount() === 0);
+	requireCheck(JSON.stringify(parent.status(CONVERSATION)) === before);
+	await parent.drop(CONVERSATION);
+}
+
 function delegatedBinding(storage: DurableObjectStorage, skills: Skills, approvals: Approvals) {
 	const host = syntheticDelegationsHost(storage, skills, approvals);
 	const { grants } = host;
@@ -695,7 +908,9 @@ async function exerciseBindings(
 	edit: () => Promise<string>,
 ) {
 	const approvals = new Approvals(storage, "", unsupported, unsupported, unsupported);
+	approvals.setUp();
 	await exerciseStructuredResults(storage, skills, approvals);
+	await exerciseDelegationContinuation(storage, skills, approvals, initial);
 	const scheduled = scheduledBinding(storage, skills, approvals);
 	const delegated = delegatedBinding(storage, skills, approvals);
 	const id = await scheduled.schedule(initial);
