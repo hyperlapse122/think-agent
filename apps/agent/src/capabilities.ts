@@ -1,0 +1,194 @@
+import type { Workspace } from "@cloudflare/computer";
+import { createAITools } from "@cloudflare/computer/tools/ai-sdk";
+import type { Think } from "@cloudflare/think";
+import { jsonSchema, tool } from "ai";
+import type { ToolSet } from "ai";
+import { z } from "zod";
+import { BrowserSessions, browserOpenAction } from "./browser.ts";
+import { Checkpoints } from "./checkpoints.ts";
+import type { Hub, SharedTools } from "./chat.ts";
+import { createCodemodeTool, directTools } from "./codemode.ts";
+import type { Namespace } from "./codemode.ts";
+import type { Caller, Delegations } from "./delegate.ts";
+import { createExecTool } from "./exec.ts";
+import { mcpAskAction } from "./mcp.ts";
+import type { McpServers } from "./mcp.ts";
+import type { Monitors } from "./monitors.ts";
+import type { reminderTools } from "./reminders.ts";
+import { memoryAdminAction, readSecondBrain, secondBrainReads } from "./second-brain.ts";
+import type { Skills } from "./skills.ts";
+import type { Transcript } from "./transcript.ts";
+import { UrlGrants, webTools } from "./web.ts";
+
+type SharedBindings = {
+	env: Env;
+	grants: UrlGrants;
+	caller: Caller;
+	access: () => "owner" | "browser" | "none";
+	browsers: BrowserSessions;
+	reminders: (conversation: string, isOwner: () => boolean) => ReturnType<typeof reminderTools>;
+	workspace: Workspace;
+	delegations: Delegations;
+	servers: McpServers;
+	monitors: Monitors;
+	skills: Skills;
+	memory?: { namespaces: Array<Namespace>; kv: DurableObjectStorage["kv"] };
+};
+type WebBindings = { env: Env; grants: UrlGrants };
+type ChatBindings = { env: Env; conversation: string; hub: () => Hub | Promise<Hub> };
+type LocalBindings = {
+	transcript: Transcript;
+	report: (() => Promise<string>) | undefined;
+};
+type NamedBindings = { env: Env; storage: DurableObjectStorage; conversation: string };
+type Actions = Awaited<ReturnType<Think<Env>["getActions"]>>;
+type SharedToolBindings = SharedBindings & {
+	web: ReturnType<typeof webTools>;
+	mcp: ReturnType<McpServers["tool"]>;
+};
+
+// Shared tools are the only tools callable over the named-conversation RPC.
+type Capability = {
+	shared?: (bindings: SharedToolBindings) => ToolSet;
+	local?: (bindings: LocalBindings) => ToolSet;
+	namedOutput?: (bindings: NamedBindings) => ToolSet;
+	delegate?: (bindings: WebBindings) => ToolSet | Promise<ToolSet>;
+	actions?: (bindings: ChatBindings) => Actions;
+};
+
+const capabilities: ReadonlyArray<Capability> = [
+	{
+		shared: ({ web }) => web,
+		namedOutput: ({ env, storage }) => webTools(env, new UrlGrants(storage.sql)),
+		delegate: ({ env, grants }) => webTools(env, grants),
+	},
+	{
+		shared: ({ browsers, caller, access }) => ({
+			browser: browsers.tool(caller.conversation, () => access() !== "none"),
+		}),
+		namedOutput: ({ env, storage, conversation }) => ({
+			browser: new BrowserSessions(storage.kv, env).tool(conversation, () => false),
+		}),
+		actions: ({ hub, conversation }) => ({
+			browser_open: browserOpenAction(async (request) =>
+				(await hub()).openBrowser(conversation, request),
+			),
+		}),
+	},
+	{
+		shared: ({ reminders, caller, access }) =>
+			reminders(caller.conversation, () => access() === "owner"),
+	},
+	{
+		shared: ({ workspace }) => ({ checkpoint: new Checkpoints(workspace).tool() }),
+	},
+	{
+		shared: ({ delegations, caller }) => ({ delegate: delegations.tool(caller) }),
+	},
+	{
+		// Replaces the exec tool that Think offers for the workspace.
+		shared: ({ workspace }) => ({ exec: createExecTool(workspace) }),
+	},
+	{
+		shared: ({ mcp }) => ({ mcp }),
+		actions: ({ hub }) => ({
+			mcp_ask: mcpAskAction(
+				async (call) => (await hub()).mcpTarget(call),
+				async (call, target) => (await hub()).callMcp(call, target),
+			),
+		}),
+	},
+	{
+		shared: ({ monitors, caller, access }) => ({
+			monitor: monitors.tool(caller.conversation, () => access() === "owner"),
+		}),
+	},
+	{
+		shared: ({ skills }) => ({ skills: skills.tool() }),
+	},
+	{
+		shared: ({ memory, web, mcp, workspace }) =>
+			memory
+				? {
+						...directTools(memory.namespaces),
+						codemode: createCodemodeTool({
+							tools: { ...web, mcp, ...createAITools({ workspace }) },
+							...memory,
+						}),
+					}
+				: {},
+		delegate: async ({ env: { SECOND_BRAIN: brain } }) =>
+			brain ? secondBrainReads(brain, await readSecondBrain(() => brain.catalog())) : {},
+		actions: ({ env: { SECOND_BRAIN: brain } }): Actions =>
+			brain ? { memory_admin: memoryAdminAction(brain) } : {},
+	},
+	{
+		local: ({ report }): ToolSet =>
+			report
+				? {
+						report_capability: tool({
+							description:
+								"Report a missing capability revealed by the owner's current direct Telegram message. Use when no available tool can fulfill the owner's request, or the owner describes a recurring limitation or requests a missing feature. Pass no conversation data.",
+							inputSchema: z.strictObject({}),
+							execute: report,
+						}),
+					}
+				: {},
+	},
+	{
+		local: ({ transcript }) => ({ search_conversation: transcript.tool() }),
+	},
+];
+
+export function bindSharedTools(bindings: SharedBindings): ToolSet {
+	const bound = {
+		...bindings,
+		web: webTools(bindings.env, bindings.grants),
+		mcp: bindings.servers.tool(),
+	};
+	return Object.fromEntries(
+		capabilities.flatMap(({ shared }) => Object.entries(shared?.(bound) ?? {})),
+	);
+}
+
+export function bindLocalTools(bindings: LocalBindings): ToolSet {
+	return Object.fromEntries(
+		capabilities.flatMap(({ local }) => Object.entries(local?.(bindings) ?? {})),
+	);
+}
+
+export function bindActions(bindings: ChatBindings): Actions {
+	return Object.fromEntries(
+		capabilities.flatMap(({ actions }) => Object.entries(actions?.(bindings) ?? {})),
+	);
+}
+
+export async function bindDelegateTools(bindings: WebBindings): Promise<ToolSet> {
+	const sets = await Promise.all(capabilities.map(({ delegate }) => delegate?.(bindings)));
+	return Object.fromEntries(sets.flatMap((set) => Object.entries(set ?? {})));
+}
+
+export function bindNamedTools(
+	descriptions: SharedTools["tools"],
+	bindings: NamedBindings,
+	call: (name: string, input: unknown, id: string, signal?: AbortSignal) => Promise<string>,
+): ToolSet {
+	const local: ToolSet = Object.fromEntries(
+		capabilities.flatMap(({ namedOutput }) => Object.entries(namedOutput?.(bindings) ?? {})),
+	);
+	return Object.fromEntries(
+		descriptions.map(({ name, description, inputSchema }) => [
+			name,
+			tool({
+				description,
+				inputSchema: jsonSchema(inputSchema),
+				toModelOutput: local[name]?.toModelOutput,
+				execute: async (input, { toolCallId, abortSignal }) => {
+					const result = await call(name, input, toolCallId, abortSignal);
+					const value: unknown = JSON.parse(result);
+					return value;
+				},
+			}),
+		]),
+	);
+}

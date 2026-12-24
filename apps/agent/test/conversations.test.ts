@@ -139,6 +139,40 @@ it("shares files, tools, memory and the budget, and refuses bad tool input", asy
 	});
 });
 
+it("uses shared tools in a named scheduled turn with the background permission ceiling", async () => {
+	const sent = fakeTelegram();
+	const conversation = "scheduled";
+	await command(`/new ${conversation}`);
+	const assistant = await main();
+	const reminder = { mode: "report", text: "Check this schedule", conversation } as const;
+	model.answer = "Scheduled check complete";
+	const job = await runInDurableObject(assistant, async (instance) => {
+		const created = await instance.schedule("0 0 * * *", "deliverReminder", reminder);
+		model.toolCalls.push(
+			{ toolName: "list_reminders", input: {} },
+			{ toolName: "cancel_reminder", input: { id: created.id } },
+		);
+		await instance.deliverReminder(reminder, created);
+		return created;
+	});
+	await waitFor(() => expect(sent.join()).toContain("Scheduled check complete"));
+	await idle(conversation);
+	expect(model.prompts.at(-1)).toMatch(/"toolName":"list_reminders".*Check this schedule/u);
+	expect(model.prompts.at(-1)).toContain("Only a turn started by the owner can change reminders");
+	await runInDurableObject(assistant, async (instance) => {
+		expect(await instance.cancelSchedule(job.id)).toBe(true);
+		await expect(
+			instance.callSharedTool({
+				id: "action-on-tool-rpc",
+				name: "memory_admin",
+				input: { operation: "forget", input: {} },
+				conversation,
+				run: "schedule:check",
+			}),
+		).rejects.toThrow("There is no tool memory_admin.");
+	});
+});
+
 it("asks for an approval in a named conversation, and goes on there from another one", async () => {
 	const sent = fakeTelegram();
 	const note = /n_\d+/u.exec(

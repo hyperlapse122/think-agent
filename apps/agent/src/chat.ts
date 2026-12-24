@@ -3,25 +3,24 @@ import type { Session, TurnConfig, TurnContext } from "@cloudflare/think";
 import type { ContextConfig } from "agents/context";
 import { createCompactFunction, isCompactionMessage } from "agents/sessions";
 import type { SessionMessage } from "agents/sessions";
-import { generateText, tool } from "ai";
-import { z } from "zod";
+import { generateText } from "ai";
 import type { JSONSchema7, ToolSet } from "ai";
 import type { Waiting } from "./approvals.ts";
-import { browserOpenAction } from "./browser.ts";
 import type { BrowserRequest } from "./browser.ts";
+import { bindActions, bindLocalTools } from "./capabilities.ts";
 import type { Outgoing } from "./deliveries.ts";
 import {
 	blockedInstruction,
 	blockedInstructionFields,
 	INSTRUCTION_BLOCKED,
 } from "./instruction-scan.ts";
-import { mcpAskAction, mcpCallSchema } from "./mcp.ts";
+import { mcpCallSchema } from "./mcp.ts";
 import type { McpCall } from "./mcp.ts";
 import { createModel } from "./model.ts";
 import { modelOptions } from "./model-settings.ts";
 import type { ModelSelection } from "./model-settings.ts";
 import type { Meter, ModelUsage } from "./runs.ts";
-import { Memory, memoryAdminAction } from "./second-brain.ts";
+import { Memory } from "./second-brain.ts";
 import { Soul, soulBlock } from "./soul.ts";
 import { Transcript } from "./transcript.ts";
 
@@ -186,7 +185,7 @@ export abstract class Chat extends Think<Env> {
 	private memory: Memory | undefined;
 	private capabilitySource: string | undefined;
 	private turnModels: { id: string | undefined; selection: ModelSelection } | undefined;
-	protected readonly transcript = new Transcript(this.ctx.storage.sql);
+	private readonly transcript = new Transcript(this.ctx.storage.sql);
 
 	/** Charges each model call to the turn it runs for. */
 	private readonly meter: Meter = {
@@ -294,36 +293,22 @@ export abstract class Chat extends Think<Env> {
 	}
 
 	override getActions(): ReturnType<Think<Env>["getActions"]> {
-		const brain = this.env.SECOND_BRAIN;
-		return {
-			browser_open: browserOpenAction(async (request) =>
-				(await this.hub()).openBrowser(this.conversation, request),
-			),
-			mcp_ask: mcpAskAction(
-				async (call) => (await this.hub()).mcpTarget(call),
-				async (call, target) => (await this.hub()).callMcp(call, target),
-			),
-			...(brain && { memory_admin: memoryAdminAction(brain) }),
-		};
+		return bindActions({ env: this.env, conversation: this.conversation, hub: () => this.hub() });
 	}
 
-	protected capabilityTools(enabled: boolean): ToolSet {
-		return enabled
-			? {
-					report_capability: tool({
-						description:
-							"Report a missing capability revealed by the owner's current direct Telegram message. Use when no available tool can fulfill the owner's request, or the owner describes a recurring limitation or requests a missing feature. Pass no conversation data.",
-						inputSchema: z.strictObject({}),
-						execute: async () => {
-							const source = this.capabilitySource;
-							if (!source || source !== this.currentRun()) {
-								return "There is no direct owner message eligible for a capability report.";
-							}
-							return (await this.hub()).reportCapability(this.conversation, source);
-						},
-					}),
-				}
-			: {};
+	protected localTools(capabilityReports: boolean): ToolSet {
+		return bindLocalTools({
+			transcript: this.transcript,
+			report: capabilityReports
+				? async () => {
+						const source = this.capabilitySource;
+						if (!source || source !== this.currentRun()) {
+							return "There is no direct owner message eligible for a capability report.";
+						}
+						return (await this.hub()).reportCapability(this.conversation, source);
+					}
+				: undefined,
+		});
 	}
 
 	override async beforeTurn({
