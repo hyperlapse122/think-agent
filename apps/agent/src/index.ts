@@ -14,6 +14,7 @@ import {
 
 export { ThinkMessengerStateAgent } from "@cloudflare/think/messengers";
 export { Assistant } from "./assistant.ts";
+export { CheckpointSmoke } from "./checkpoint-smoke.ts";
 export { Conversation } from "./conversation.ts";
 export { Delegate } from "./delegate.ts";
 
@@ -32,7 +33,9 @@ export default {
 			});
 		}
 		if (request.method === "POST" && pathname === SMOKE_PATH) {
-			return smokeCheck(request, env);
+			return smokeCheck(request, env, (release) =>
+				ctx.exports.CheckpointSmoke.getByName("checkpoints-smoke").run(release),
+			);
 		}
 		if (request.method === "GET" && pathname === "/healthz") {
 			return Response.json(
