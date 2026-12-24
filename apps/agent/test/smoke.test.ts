@@ -9,6 +9,7 @@ import { Approvals } from "../src/approvals.ts";
 import { Checkpoints } from "../src/checkpoints.ts";
 import { ConversationSmokeFacet } from "../src/conversation-smoke.ts";
 import { Conversations } from "../src/conversations.ts";
+import { Delegations } from "../src/delegate.ts";
 import { Deliveries } from "../src/deliveries.ts";
 import { EventSmoke } from "../src/event-smoke.ts";
 import { MCP_GRANT_SMOKE } from "../src/mcp-grant-smoke.ts";
@@ -789,7 +790,56 @@ it("verifies the isolated skills lifecycle and publishes only its release verdic
 	await runInDurableObject(scratch, async (_, { storage }) => {
 		expect(await storage.list()).toEqual(new Map());
 		expect(await storage.getAlarm()).toBeNull();
+		expect(
+			storage.sql.exec("SELECT name FROM sqlite_master WHERE name = 'delegations'").toArray(),
+		).toEqual([]);
 	});
+});
+
+it.each([
+	"missing result",
+	"accepted malformed result",
+	"skipped resume",
+	"private failure",
+] as const)("fails the skills probe for a structured delegation with %s", async (fault) => {
+	const finished = Delegations.prototype.finished;
+	const regression =
+		fault === "skipped resume"
+			? vi.spyOn(Delegations.prototype, "resume").mockResolvedValue(undefined)
+			: vi.spyOn(Delegations.prototype, "finished").mockImplementation(function (
+					this: Delegations,
+					run,
+					completed,
+					text,
+				) {
+					if (fault === "private failure") {
+						throw new Error("Private structured completion details");
+					}
+					if (fault === "missing result" && text.includes("complete-parcel")) {
+						return Promise.resolve();
+					}
+					return finished.call(
+						this,
+						run,
+						completed,
+						fault === "accepted malformed result" && text.includes("malformed-parcel")
+							? '{"code":"malformed-parcel"}'
+							: text,
+					);
+				});
+	const response = await smoke("client-secret", env.RELEASE_SHA, "skills");
+	expect(response.status).toBe(503);
+	expect(response.headers.get("cache-control")).toBe("no-store");
+	expect(await response.json()).toEqual({ release: env.RELEASE_SHA, checks: { skills: "failed" } });
+	await runInDurableObject(exports.SkillSmoke.getByName("skills-smoke"), async (_, { storage }) => {
+		expect(await storage.list()).toEqual(new Map());
+		expect(await storage.getAlarm()).toBeNull();
+		expect(
+			storage.sql.exec("SELECT name FROM sqlite_master WHERE name = 'delegations'").toArray(),
+		).toEqual([]);
+	});
+	regression.mockRestore();
+	expect((await smoke("client-secret", env.RELEASE_SHA, "skills")).status).toBe(200);
 });
 
 it("rejects unauthorized and stale skills probes before touching scratch storage", async () => {
