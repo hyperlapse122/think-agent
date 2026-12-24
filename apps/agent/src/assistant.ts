@@ -14,7 +14,15 @@ import type { BrowserRequest } from "./browser.ts";
 import { classifyCapabilityGap } from "./capability-gap.ts";
 import { fileCapabilityIssue } from "./capability-issues.ts";
 import { Chat, COMPACT_AFTER_TOKENS, MAIN } from "./chat.ts";
-import type { BackgroundTurn, Blocks, EndedTurn, Hub, SharedCall, SharedTools } from "./chat.ts";
+import type {
+	BackgroundTurn,
+	Blocks,
+	CompactionTarget,
+	EndedTurn,
+	Hub,
+	SharedCall,
+	SharedTools,
+} from "./chat.ts";
 import { bindDelegateTools, bindSharedTools } from "./capabilities.ts";
 import { namespaceSection } from "./codemode.ts";
 import type { Namespace } from "./codemode.ts";
@@ -80,7 +88,7 @@ import {
 import { REPORT_SKILL_FAILURE } from "./report-skill.ts";
 import { statusRelease } from "./release.ts";
 import type { Reminder, ReminderSchedule, ReminderScheduler } from "./reminders.ts";
-import { Runs } from "./runs.ts";
+import { BudgetError, Runs } from "./runs.ts";
 import type { ModelUsage, RunOrigin } from "./runs.ts";
 import { readSecondBrain, secondBrainNamespace } from "./second-brain.ts";
 import { SkillReview } from "./skill-review.ts";
@@ -557,6 +565,27 @@ export class Assistant extends Chat implements Hub {
 		await this.runs.meter(this.payer(run)).admit(estimate);
 	}
 
+	async admitCompaction(
+		conversation: string,
+		target: CompactionTarget,
+		estimate: number,
+		payer?: string,
+	) {
+		if (!this.compactionCurrent(conversation, target)) {
+			return { outcome: "changed" } as const;
+		}
+		const run = payer ?? this.payer("");
+		try {
+			await this.runs.meter(run).admit(estimate);
+			return { payer: run };
+		} catch (error) {
+			if (error instanceof BudgetError) {
+				return { outcome: "budget" } as const;
+			}
+			throw error;
+		}
+	}
+
 	async settleRun(run: string, estimate: number, usage?: ModelUsage) {
 		await this.runs.meter(this.payer(run)).settle(estimate, usage);
 	}
@@ -682,6 +711,25 @@ export class Assistant extends Chat implements Hub {
 		run: (text, origin, message) => this.ownerCommand(text, origin, message),
 	});
 	async ownerInput(text: string | undefined, origin: string, message: string, direct = true) {
+		const messageId = Number(/^-?\d+:(\d+)$/u.exec(message)?.[1]);
+		const { kv } = this.ctx.storage;
+		const key = "last-owner-message";
+		const last = kv.get<number>(key) ?? 0;
+		const validId = Number.isSafeInteger(messageId) && messageId > 0;
+		if (validId && messageId > last) {
+			kv.put(key, messageId);
+		}
+		if (text && /^\/compact(?:\s|$)/u.test(text)) {
+			if (!direct || !validId) {
+				return "Type /compact in your private chat.";
+			}
+			if (messageId <= last) {
+				return "This /compact request was already handled or expired. Send a new one to try again.";
+			}
+			return text.trim() === "/compact"
+				? this.ownerCompact()
+				: "Use /compact to summarize older messages in the open conversation.";
+		}
 		if (!direct && text && /^\/continue(?:\s|$)/u.test(text)) {
 			return "Type /continue in your private chat to approve a follow-up.";
 		}
@@ -744,6 +792,31 @@ export class Assistant extends Chat implements Hub {
 			"The estimate excludes the system prompt, tool definitions and context added at request time. Model capacity is unknown.",
 			...(active ? ["A reply is in progress. The estimate covers saved history."] : []),
 		].join("\n");
+	}
+
+	compactionCurrent(conversation: string, target: CompactionTarget) {
+		const { name, opened } = this.conversations.selection();
+		return (
+			name === conversation &&
+			opened === target.opened &&
+			this.approvals.mcpEpoch(name) === target.epoch &&
+			!this.approvals.pending().some((approval) => approval.conversation === name)
+		);
+	}
+
+	private async ownerCompact() {
+		const { name, opened } = this.conversations.selection();
+		const epoch = this.approvals.mcpEpoch(name);
+		if (epoch === undefined) {
+			return "This conversation is being reset. Send /compact when it finishes.";
+		}
+		if (this.approvals.pending().some((approval) => approval.conversation === name)) {
+			return `Wait for approvals in ${name} to finish, then send /compact again.`;
+		}
+		if (name !== MAIN && !this.dynamicAgents.has(Conversation, name)) {
+			return `There is no older history to compact in ${name}.`;
+		}
+		return (await this.open(name)).compactConversation({ opened, epoch });
 	}
 
 	async ownerCommand(text: string, origin: string, message?: string): Promise<Reply> {
@@ -827,6 +900,8 @@ export class Assistant extends Chat implements Hub {
 				return action
 					? "Use /context to see usage for the open conversation."
 					: this.ownerContext();
+			case "/compact":
+				return "Type /compact in your private chat.";
 			case "/browser":
 				return this.browsers.ownerCommand(text);
 			case "/learn":

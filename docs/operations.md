@@ -18,6 +18,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/continue WORK TASK FOLLOW-UP` | Approves a follow-up to a completed delegated task in the open conversation |
 | `/resume`, `/new`, `/reset`, `/export` | See [Conversations](#conversations) |
 | `/context` | Shows retained context usage for the open conversation |
+| `/compact` | Summarizes older messages in the open conversation |
 | `/tasks` | See [Task lists](#task-lists) |
 | `/deliveries` | Lists failed and uncertain messages. Add `resend ID` or `dismiss ID` |
 | `/approvals` | Lists open approvals. Add `approve ID` or `reject ID` |
@@ -172,6 +173,14 @@ Send `/context` in your private Telegram chat. To check another conversation, sw
 - **Last reported model input** is the provider's input token count for the most recent conversation model call that reported it. It can include prompt and tool overhead. It can predate a compaction, and it survives a restart. It is unknown until a call reports input under this release and becomes unknown again after a reset.
 
 The command reads the session without starting generation or compaction. Empty history shows 0 tokens. If an uncached history exceeds the read limit, its estimate is unknown. The reply contains counts and status only.
+
+### Compact the open conversation
+
+Type `/compact` in your private Telegram chat. To compact another conversation, first open it with `/resume NAME`. Compaction uses the model and fallback configured under `/model` and counts toward the usual token budgets. It can run below the automatic threshold. The SDK keeps the first messages and a recent tail, so empty or short conversations may have nothing to summarize.
+
+Wait for running or queued replies and pending turn approvals to finish before compacting. A switch, reset, or new reply during summarization can cause the summary to be discarded. A model attempt already made can still count toward usage. If the agent restarts before answering, use `/context` to check retained history. The same Telegram message is never used to start another attempt.
+
+A successful reply gives the estimated history tokens before and after compaction. Estimates exclude system prompts and tool definitions. The summary is used for future model context. Original messages remain available for search and export, and each conversation keeps its task list and files.
 
 ### Task lists
 

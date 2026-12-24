@@ -31,11 +31,12 @@ export function createModel(
 	meter: Meter,
 	selection = deploymentModels(env),
 	purpose?: AuxiliaryPurpose,
+	singleGatewayAttempt = false,
 ) {
 	const gateway = createAI({
 		binding: env.AI,
 		gateway:
-			purpose === "skill review"
+			purpose === "skill review" || singleGatewayAttempt
 				? { id: env.AI_GATEWAY_ID, retries: { maxAttempts: 1 } }
 				: env.AI_GATEWAY_ID,
 	});
