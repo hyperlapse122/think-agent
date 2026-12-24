@@ -142,6 +142,36 @@ identifies the edited target and includes the complete resulting skill.
   `/skills unpin REVISION` to let its last use determine its status again.
   Use the current revision ID or the button in **Skill usage**.
 
+### Consolidate two local skills
+
+1. Open **Find overlapping skills** from `/skills`, or run `/skills overlaps`.
+   It lists up to eight pairs of approved, active, unpinned local skills in
+   alphabetical order. Pairs share at least two terms and at least half of the
+   distinct terms in their names and descriptions. You can also choose two
+   active revision IDs from `/skills usage`.
+2. Run `/skills consolidate FIRST_REVISION SECOND_REVISION NEW_NAME`. Choose
+   a fresh name. The proposal combines instructions in the order you give and
+   includes references from both skills. It includes identical references at
+   the same path once. If a path has different contents, edit a source before
+   retrying. The combined instructions and references must fit the usual limits.
+3. Run `/skills review ID` to see the combined instructions, references, and both
+   source revisions. Use `/skills approve ID` to activate the combined skill and
+   archive both originals together, or `/skills reject ID` to discard the proposal.
+   Approval checks that both source revisions are still active and unpinned
+   and the new name is still available.
+4. To reverse the approval, use `/skills undo REVISION` with the active
+   combined revision. Undo deactivates the combined skill and restores both
+   originals with fresh revision IDs and their previous usage counts. Undo
+   later edits to the combined skill first. If one
+   original has already been restored or changed, manage the remaining
+   original with `/skills archived` and archive the combined skill separately.
+
+Consolidation uses the existing skill scans and storage limits. Approval
+uses three revision records and the usual undo reserve. The commands use
+local skill text without a model call.
+
+### Usage and retention
+
 A use is a successful read of the procedure through the local `skills` tool.
 Reference reads, owner previews, listings, rejected reads, and release smoke
 fixtures do not count toward owner usage. An unpinned skill is stale once

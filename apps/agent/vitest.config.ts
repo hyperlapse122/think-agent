@@ -120,6 +120,7 @@ export default defineConfig({
 						"test/soul.test.ts",
 						"test/prompt-refresh.test.ts",
 						"test/skills.test.ts",
+						"test/skill-consolidation.test.ts",
 						"test/learn.test.ts",
 						"test/client.test.ts",
 						"test/browser.test.ts",
