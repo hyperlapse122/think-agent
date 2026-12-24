@@ -93,6 +93,29 @@ export default defineConfig({
 	test: {
 		projects: [
 			{
+				plugins: [
+					cloudflareTest({
+						config: false,
+						remoteBindings: false,
+						miniflare: {
+							compatibilityDate: "2026-12-16",
+							workerLoaders: { LOADER: {} },
+							bindings: { HOST_SECRET: "synthetic-host-secret" },
+							r2Buckets: ["SOUL"],
+							serviceBindings: {
+								HOST_CALLBACK: () => new Response("synthetic-host-callback"),
+							},
+						},
+					}),
+				],
+				test: {
+					name: "plugin-isolation",
+					include: ["test/plugin-isolation.test.ts"],
+					globalSetup: "test/plugin-isolation.setup.ts",
+					testTimeout,
+				},
+			},
+			{
 				test: {
 					name: "models",
 					include: [
