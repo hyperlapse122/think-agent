@@ -88,7 +88,6 @@ import {
 	cancelReminder,
 	editReminderText,
 	listReminders,
-	manualReminderOccurrence,
 	ReminderState,
 	REMINDER_ID,
 	reminderTools,
@@ -180,13 +179,13 @@ export class Assistant extends Chat implements Hub {
 		cancel: (id) => this.cancelSchedule(id),
 		reschedule: () => this.internal_reconcileScheduledTasks(),
 	};
-	private readonly jobs = new JobHistory(this.ctx.storage.sql);
 	private readonly runs = new Runs(
 		this.ctx.storage,
 		{ run: Number(this.env.RUN_TOKEN_BUDGET), day: Number(this.env.DAILY_TOKEN_BUDGET) },
 		this.env.MODEL_PRICES,
 		this.env.OWNER_TIME_ZONE,
 	);
+	private readonly jobs = new JobHistory(this.ctx.storage.sql, this.runs);
 	private readonly deliveries = new Deliveries(this.ctx.storage, this.env, (id, run) =>
 		this.tasks.run(
 			"deliver@v1",
@@ -1927,13 +1926,7 @@ export class Assistant extends Chat implements Hub {
 				retry: REMINDER_RETRY,
 			});
 			this.ctx.storage.transactionSync(() => {
-				this.jobs.queueManual(id, request, requested, reminder);
-				if (mode === "report") {
-					this.runs.snapshotReportBudget(
-						`schedule:${manualReminderOccurrence(id, request)}`,
-						this.recurring.tokenCap(id),
-					);
-				}
+				this.jobs.queueManual(id, request, requested, reminder, this.recurring);
 				if (request > (kv.get<number>(LAST_OWNER_MESSAGE) ?? 0)) {
 					kv.put(LAST_OWNER_MESSAGE, request);
 				}
@@ -1961,10 +1954,8 @@ export class Assistant extends Chat implements Hub {
 
 	private remind(id: string, reminder: Reminder, at: number, timing: Timing) {
 		return this.jobs.dispatchScheduled(id, reminder, at, timing, this.recurring, {
-			report: (conversation, run, text, metadata) => {
-				this.runs.snapshotReportBudget(run, this.recurring.tokenCap(id));
-				return this.startTurnIn(conversation ?? MAIN, run, text, metadata);
-			},
+			report: (conversation, run, text, metadata) =>
+				this.startTurnIn(conversation ?? MAIN, run, text, metadata),
 			message: (message) => this.tell(message),
 		});
 	}

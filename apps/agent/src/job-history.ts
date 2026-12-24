@@ -9,7 +9,7 @@ import {
 } from "./reminders.ts";
 import type { Reminder, ReminderDispatchHost, ReminderState } from "./reminders.ts";
 import { KEEP_RUNS_MS } from "./runs.ts";
-import type { RunStatus } from "./runs.ts";
+import type { Runs, RunStatus } from "./runs.ts";
 
 export type Timing = "one-shot" | "UTC cron" | "wall-clock";
 type Dispatch = "observed" | "dispatched" | "expired" | "error";
@@ -51,7 +51,10 @@ const deliveryLabels: Record<DeliveryState, string> = {
 
 /** The callback records facts that the scheduler discards after advancing or cancelling a job. */
 export class JobHistory {
-	constructor(private sql: SqlStorage) {}
+	constructor(
+		private sql: SqlStorage,
+		private runs: Runs,
+	) {}
 
 	setUp() {
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS job_occurrences (
@@ -88,18 +91,28 @@ export class JobHistory {
 			.toArray()[0];
 	}
 
-	queueManual(id: string, request: number, requested: number, reminder: Reminder) {
+	queueManual(
+		id: string,
+		request: number,
+		requested: number,
+		reminder: Reminder,
+		recurring: ReminderState,
+	) {
+		const occurrence = manualReminderOccurrence(id, request);
 		this.sql.exec("DELETE FROM job_manual_runs WHERE requested < ?", requested - KEEP_RUNS_MS);
 		this.sql.exec(
 			`INSERT INTO job_manual_runs (request, id, occurrence, requested, mode, payload)
 			 VALUES (?, ?, ?, ?, ?, ?)`,
 			request,
 			id,
-			manualReminderOccurrence(id, request),
+			occurrence,
 			requested,
 			reminder.mode,
 			JSON.stringify(reminder),
 		);
+		if (reminder.mode === "report") {
+			this.runs.snapshotReportBudget(`schedule:${occurrence}`, recurring.tokenCap(id));
+		}
 	}
 
 	async dispatchManual(request: number, host: ReminderDispatchHost) {
@@ -141,7 +154,14 @@ export class JobHistory {
 				timing,
 				zone: timing === "wall-clock" ? recurring.timeZone : undefined,
 			},
-			() => dispatchReminder(id, { ...reminder, text }, at, host),
+			() =>
+				dispatchReminder(id, { ...reminder, text }, at, {
+					message: host.message,
+					report: (conversation, run, prompt, metadata) => {
+						this.runs.snapshotReportBudget(run, recurring.tokenCap(id));
+						return host.report(conversation, run, prompt, metadata);
+					},
+				}),
 		);
 	}
 
