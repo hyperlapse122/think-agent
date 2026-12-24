@@ -3,6 +3,7 @@ import { generateText } from "ai";
 import { approvalStages } from "./approval-smoke.ts";
 import { checkpointStages } from "./checkpoint-smoke.ts";
 import { inspectDoctor } from "./doctor.ts";
+import { documentSmoke } from "./document-smoke.ts";
 import type { EventStage } from "./event-smoke.ts";
 import { modelStages } from "./model-smoke.ts";
 import { primaryModel } from "./model.ts";
@@ -138,6 +139,13 @@ export async function smokeCheck(
 				},
 			},
 			{ status: ok ? 200 : 503, headers },
+		);
+	}
+	if (accept === "application/vnd.think-agent.documents-smoke+json") {
+		const documents = await probe(documentSmoke);
+		return Response.json(
+			{ release, checks: { documents } },
+			{ status: documents === "ok" ? 200 : 503, headers },
 		);
 	}
 	const fixture = fixtureMediaTypes.get(accept);
