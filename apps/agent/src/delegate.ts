@@ -3,11 +3,11 @@ import { tool } from "ai";
 import type { ToolSet } from "ai";
 import { z } from "zod";
 import { Assistant } from "./assistant.ts";
+import { bindDelegateTools } from "./capabilities.ts";
 import { createModel } from "./model.ts";
 import { modelOptions } from "./model-settings.ts";
 import type { Meter } from "./runs.ts";
-import { readSecondBrain, secondBrainReads } from "./second-brain.ts";
-import { UrlGrants, webTools } from "./web.ts";
+import { UrlGrants } from "./web.ts";
 
 const MAX_TASKS = 4;
 const MAX_ACTIVE = 8;
@@ -88,11 +88,7 @@ export class Delegate extends Think<Env> {
 
 	// @ts-expect-error -- Think awaits getTools(), but types it as synchronous.
 	override async getTools(): Promise<ToolSet> {
-		const brain = this.env.SECOND_BRAIN;
-		return {
-			...webTools(this.env, this.grants),
-			...(brain && secondBrainReads(brain, await readSecondBrain(() => brain.catalog()))),
-		};
+		return bindDelegateTools({ env: this.env, grants: this.grants });
 	}
 
 	override async beforeTurn() {

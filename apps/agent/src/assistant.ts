@@ -2,7 +2,6 @@ import { Workspace } from "@cloudflare/computer";
 import { CodemodeBackend } from "@cloudflare/computer/backends/codemode";
 import { createGitClient } from "@cloudflare/computer/git";
 import { createGitModule } from "@cloudflare/computer/modules/git";
-import { createAITools } from "@cloudflare/computer/tools/ai-sdk";
 import type { ThinkScheduledTasks, TurnContext } from "@cloudflare/think";
 import telegramMessenger from "@cloudflare/think/messengers/telegram";
 import type { TaskStep } from "agents/tasks";
@@ -15,8 +14,8 @@ import { classifyCapabilityGap } from "./capability-gap.ts";
 import { fileCapabilityIssue } from "./capability-issues.ts";
 import { Chat, MAIN } from "./chat.ts";
 import type { Blocks, EndedTurn, Hub, SharedCall, SharedTools } from "./chat.ts";
-import { Checkpoints } from "./checkpoints.ts";
-import { createCodemodeTool, directTools, namespaceSection } from "./codemode.ts";
+import { bindSharedTools } from "./capabilities.ts";
+import { namespaceSection } from "./codemode.ts";
 import type { Namespace } from "./codemode.ts";
 import commands from "./commands.json";
 import { Conversation } from "./conversation.ts";
@@ -28,7 +27,6 @@ import type { Outgoing } from "./deliveries.ts";
 import { doctorReport } from "./doctor.ts";
 import { EventLog } from "./events.ts";
 import type { OwnerEvent } from "./events.ts";
-import { createExecTool } from "./exec.ts";
 import { Menus } from "./menus.ts";
 import { migrate } from "./migrate.ts";
 import { OAuthError } from "@modelcontextprotocol/client";
@@ -51,7 +49,7 @@ import { Skills } from "./skills.ts";
 import { Soul } from "./soul.ts";
 import { messageParts, sendDocument, withSafeMarkdown } from "./telegram.ts";
 import type { Reply } from "./telegram.ts";
-import { linksIn, readPage, UrlGrants, webTools } from "./web.ts";
+import { linksIn, readPage, UrlGrants } from "./web.ts";
 
 const MAX_CAPABILITY_MESSAGES = 100;
 const CAPABILITY_MESSAGE_MS = 10 * 60 * 1000;
@@ -924,8 +922,7 @@ export class Assistant extends Chat implements Hub {
 				{ conversation: MAIN, run: () => this.payer(this.currentRun()) },
 				await this.readNamespaces(),
 			),
-			...this.capabilityTools(Boolean(this.servers.capabilityServer())),
-			search_conversation: this.transcript.tool(),
+			...this.localTools(Boolean(this.servers.capabilityServer())),
 		};
 	}
 
@@ -948,35 +945,20 @@ export class Assistant extends Chat implements Hub {
 
 	/** The tools that every conversation has, for one caller. */
 	private buildTools(caller: Caller, withMemory: boolean): ToolSet {
-		const isOwner = () => this.turnAccess(caller.run()) === "owner";
-		const web = webTools(this.env, this.grants);
-		const mcp = this.servers.tool();
-		// Replaces the `exec` that Think offers for the workspace.
-		const own = {
-			...web,
-			browser: this.browsers.tool(
-				caller.conversation,
-				() => this.turnAccess(caller.run()) !== "none",
-			),
-			...this.getReminderTools(caller.conversation, isOwner),
-			checkpoint: new Checkpoints(this.workspace).tool(),
-			delegate: this.delegations.tool(caller),
-			exec: createExecTool(this.workspace),
-			mcp,
-			monitor: this.monitors.tool(caller.conversation, isOwner),
-			skills: this.skills.tool(),
-		};
-		return withMemory
-			? {
-					...own,
-					...directTools(this.namespaces),
-					codemode: createCodemodeTool({
-						tools: { ...web, mcp, ...createAITools({ workspace: this.workspace }) },
-						namespaces: this.namespaces,
-						kv: this.ctx.storage.kv,
-					}),
-				}
-			: own;
+		return bindSharedTools({
+			env: this.env,
+			grants: this.grants,
+			caller,
+			access: () => this.turnAccess(caller.run()),
+			browsers: this.browsers,
+			reminders: (conversation, isOwner) => this.getReminderTools(conversation, isOwner),
+			workspace: this.workspace,
+			delegations: this.delegations,
+			servers: this.servers,
+			monitors: this.monitors,
+			skills: this.skills,
+			memory: withMemory ? { namespaces: this.namespaces, kv: this.ctx.storage.kv } : undefined,
+		});
 	}
 
 	/** Describes the tools to a named conversation, whose calls come to callSharedTool(). */

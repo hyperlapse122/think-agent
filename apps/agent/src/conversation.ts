@@ -1,11 +1,9 @@
 import { getWorkspace } from "@cloudflare/computer";
-import { jsonSchema, tool } from "ai";
 import type { ToolSet, UIMessage } from "ai";
 import { Assistant } from "./assistant.ts";
-import { BrowserSessions } from "./browser.ts";
+import { bindNamedTools } from "./capabilities.ts";
 import { Chat, finalText } from "./chat.ts";
 import type { Blocks, SharedTools } from "./chat.ts";
-import { UrlGrants, webTools } from "./web.ts";
 
 /** A named conversation, in a facet of the Assistant. It owns its messages, and nothing shared. */
 export class Conversation extends Chat {
@@ -28,29 +26,13 @@ export class Conversation extends Chat {
 	// @ts-expect-error -- Think awaits getTools(), but types it as synchronous.
 	override async getTools(): Promise<ToolSet> {
 		this.shared = await (await this.hub()).sharedTools();
-		// A function can't cross to this object, and these mark what they return as untrusted.
-		const local: ToolSet = {
-			...webTools(this.env, new UrlGrants(this.ctx.storage.sql)),
-			browser: new BrowserSessions(this.ctx.storage.kv, this.env).tool(
-				this.conversation,
-				() => false,
-			),
-		};
 		return {
-			...Object.fromEntries(
-				this.shared.tools.map(({ name, description, inputSchema }) => [
-					name,
-					tool({
-						description,
-						inputSchema: jsonSchema(inputSchema),
-						toModelOutput: local[name]?.toModelOutput,
-						execute: (input, { toolCallId, abortSignal }) =>
-							this.callShared(name, input, toolCallId, abortSignal),
-					}),
-				]),
+			...bindNamedTools(
+				this.shared.tools,
+				{ env: this.env, storage: this.ctx.storage, conversation: this.conversation },
+				(name, input, id, signal) => this.callShared(name, input, id, signal),
 			),
-			...this.capabilityTools(this.shared.capabilityReports),
-			search_conversation: this.transcript.tool(),
+			...this.localTools(this.shared.capabilityReports),
 		};
 	}
 
@@ -102,11 +84,6 @@ export class Conversation extends Chat {
 		const run = this.currentRun();
 		const hub = await this.hub();
 		signal?.throwIfAborted();
-		const result = await hub.callSharedTool(
-			{ id, conversation: this.conversation, run, name, input },
-			signal,
-		);
-		const value: unknown = JSON.parse(result);
-		return value;
+		return hub.callSharedTool({ id, conversation: this.conversation, run, name, input }, signal);
 	}
 }
