@@ -1,10 +1,19 @@
 import { asSchema } from "ai";
 import { DurableObject } from "cloudflare:workers";
+import { Approvals } from "./approvals.ts";
+import { DelegatedSkill, Delegations, SKILL_REJECTED } from "./delegate.ts";
+import type { TurnAccess } from "./dispatch-policy.ts";
 import { CREDENTIAL_BLOCKED } from "./credential-filter.ts";
 import { learningRefusal, prepareLearningProposal } from "./learn.ts";
+import { dispatchReminder, RecurringReminders, reminderTools } from "./reminders.ts";
+import type { ScheduledReport } from "./reminders.ts";
+import { ReportSkill } from "./report-skill.ts";
 import { Skills } from "./skills.ts";
+import type { SkillRevision } from "./skills.ts";
+import { UrlGrants } from "./web.ts";
 
 const CLEANUP_DELAY_MS = 60_000;
+const ATTACHMENT_URL = "https://attachment.invalid/packing";
 const draft = {
 	name: "release-fixture",
 	description: "Check the synthetic parcel packing list.",
@@ -31,7 +40,8 @@ function requireCheck(condition: unknown): asserts condition {
 	}
 }
 
-async function exerciseSkills(skills: Skills) {
+async function exerciseSkills(storage: DurableObjectStorage) {
+	const skills = new Skills(storage.kv);
 	const { inputSchema, execute } = skills.tool();
 	const { validate } = asSchema(inputSchema);
 	requireCheck(validate);
@@ -384,7 +394,254 @@ async function exerciseSkills(skills: Skills) {
 		command(`consolidate ${pair} release-stale`) ===
 			"Use two active revision IDs from /skills overlaps or /skills usage.",
 	);
+	const attached = await replace({ ...draft, body: `${draft.body} See ${ATTACHMENT_URL}` });
+	approve(attached);
+	await exerciseBindings(storage, skills, { name: draft.name, revision: attached }, async () => {
+		const edited = await replace({ ...draft, body: "Record the parcel total." });
+		approve(edited);
+		return edited;
+	});
+
 	return true;
+}
+
+const CONVERSATION = "skill-smoke-fixture";
+const OWNER = "client:skill-smoke";
+const BACKGROUND = "schedule:skill-smoke:0";
+const toolsContext = { toolCallId: "skills-smoke", messages: [], context: {} };
+
+function unsupported(): never {
+	throw new Error("Unexpected Skills smoke boundary");
+}
+
+async function expectRejection<T>(operation: () => T, reason: string) {
+	try {
+		await operation();
+	} catch (error) {
+		requireCheck(error instanceof Error && error.message.includes(reason));
+		return;
+	}
+	throw new Error("Skills smoke expected a refusal");
+}
+
+function scheduledBinding(storage: DurableObjectStorage, skills: Skills, approvals: Approvals) {
+	const metadata = new Map<string, ScheduledReport>();
+	let occurrenceTime = Date.now();
+	const report = new ReportSkill({
+		metadata: async (run) => metadata.get(run),
+		continuation: unsupported,
+		read: async (binding) => skills.readReportSkill(binding),
+	});
+	const recurring = new RecurringReminders(storage.kv, "UTC");
+	let caller: TurnAccess = approvals.turnAccess(CONVERSATION, OWNER);
+	const tools = reminderTools(
+		{
+			add: unsupported,
+			list: unsupported,
+			get: unsupported,
+			cancel: unsupported,
+			reschedule: async () => {},
+		},
+		recurring,
+		"UTC",
+		CONVERSATION,
+		() => caller,
+		skills,
+	);
+	const input = { when: "every day at 08:00", text: "Check parcels", mode: "report" as const };
+	return {
+		async schedule(skill: SkillRevision) {
+			const scheduled = await tools.schedule_reminder.execute({ ...input, skill }, toolsContext);
+			requireCheck("id" in scheduled && scheduled.id && "skill" in scheduled);
+			requireCheck(
+				scheduled.skill?.name === skill.name && scheduled.skill.revision === skill.revision,
+			);
+			return scheduled.id;
+		},
+		async fire(id: string) {
+			const task = recurring.schedules((id, reminder, at) =>
+				dispatchReminder(id, reminder, at, {
+					report: async (conversation, run, text, submitted) => {
+						requireCheck(conversation === CONVERSATION);
+						requireCheck(text === "A scheduled report is due. Request: Check parcels");
+						metadata.set(run, submitted);
+					},
+					message: unsupported,
+				}),
+			)[id];
+			requireCheck(task?.handler);
+			occurrenceTime += 1000;
+			const at = occurrenceTime;
+			await task.handler({
+				taskId: id,
+				scheduledFor: at,
+				scheduledForDate: new Date(at),
+				occurrenceKey: String(at),
+				idempotencyKey: `${id}:${at}`,
+				schedule: task.schedule,
+				scheduleKind: "wall-clock",
+			});
+			const run = `schedule:${id}:${Math.floor(at / 1000)}`;
+			requireCheck(metadata.has(run));
+			await report.begin(run, "Prepare the report.");
+			return run;
+		},
+		async verify(run: string, skill: SkillRevision, id: string) {
+			const prompt = await report.instructions(run);
+			requireCheck(prompt && prompt.includes(draft.body) && prompt.includes(skill.revision));
+			requireCheck(prompt.includes(original.path) && prompt.includes(other.path));
+			requireCheck(!prompt.includes(original.content) && !prompt.includes(other.content));
+			const request = {
+				operation: "read_reference" as const,
+				...skill,
+				path: original.path,
+			};
+			const read = report.pinRead(run, { request: { operation: "read", name: skill.name } });
+			requireCheck(read?.action === "allow" && read.input.request.revision === skill.revision);
+			const pinned = report.pinRead(run, { request });
+			requireCheck(pinned?.action === "allow" && pinned.input.request.revision === skill.revision);
+			const opened = skills.tool().execute(pinned.input, toolsContext);
+			requireCheck("content" in opened && opened.content === original.content);
+			const wrong = report.pinRead(run, { request: { ...request, revision: crypto.randomUUID() } });
+			requireCheck(wrong?.action === "substitute");
+			const missing = report.pinRead(run, {
+				request: { ...request, path: "references/missing.md" },
+			});
+			requireCheck(missing?.action === "allow");
+			const deniedRead = skills.tool().execute(missing.input, toolsContext);
+			requireCheck(
+				"error" in deniedRead && deniedRead.error === "No reference by that path in this skill.",
+			);
+			caller = approvals.turnAccess(CONVERSATION, run);
+			const denied = await tools.cancel_reminder.execute({ id }, toolsContext);
+			requireCheck("error" in denied && denied.error?.includes("started by the owner"));
+			requireCheck(id in recurring.entries());
+			caller = approvals.turnAccess(CONVERSATION, OWNER);
+		},
+		async verifyRefused(run: string, reason: string) {
+			requireCheck((await report.refusal(run))?.includes(reason));
+			await expectRejection(() => report.instructions(run), reason);
+		},
+	};
+}
+
+function delegatedBinding(storage: DurableObjectStorage, skills: Skills, approvals: Approvals) {
+	const grants = new UrlGrants(storage.sql);
+	const allowed = "https://owner.invalid/parcels";
+	grants.setUp();
+	grants.allow([allowed]);
+	let launches = 0;
+	let run = "";
+	let beforeDispatch: (() => void | Promise<void>) | undefined;
+	const delegations = new Delegations(storage.sql, {
+		grants,
+		skills,
+		prepare: async () => beforeDispatch?.(),
+		ownerAllowed: (conversation, run) =>
+			conversation === CONVERSATION && approvals.turnAccess(conversation, run) === "owner",
+		selectModel: async () => ({ primary: "synthetic", warnings: [] }),
+		start: async (child, parent, input) => {
+			requireCheck(parent === OWNER && input.attachedSkill === true);
+			requireCheck(input.urls.length === 1 && input.urls[0] === allowed);
+			run = child;
+			launches++;
+			return {};
+		},
+		cancel: unsupported,
+		evidence: async () => null,
+		combine: async () => {},
+	});
+	delegations.setUp();
+	const child = new DelegatedSkill(storage.kv, {
+		check: async (path) => delegations.checkSkill(run, path),
+		context: async (opened) => delegations.skillContext(run, opened),
+	});
+	return {
+		async start(skill: SkillRevision, parent = OWNER, change?: () => void | Promise<void>) {
+			const prior = launches;
+			beforeDispatch = change;
+			try {
+				const work = await delegations.start(
+					"Check parcels",
+					[{ task: `Read ${allowed} and ${ATTACHMENT_URL}`, skill }],
+					{ conversation: CONVERSATION, run: () => parent },
+					undefined,
+				);
+				requireCheck("tasks" in work && work.tasks?.length === 1);
+				const [task] = work.tasks;
+				if (parent !== OWNER || change) {
+					requireCheck(task.state === "failed" && task.result === SKILL_REJECTED);
+					requireCheck(launches === prior);
+				} else {
+					requireCheck(task.state === "running" && launches === prior + 1);
+					child.attach();
+				}
+			} finally {
+				beforeDispatch = undefined;
+			}
+		},
+		async verify() {
+			const prompt = await child.instructions(() => "Check parcels.");
+			requireCheck(
+				prompt &&
+					prompt.includes(draft.body) &&
+					prompt.includes(original.path) &&
+					prompt.includes(other.path),
+			);
+			requireCheck(!prompt.includes(original.content) && !prompt.includes(other.content));
+			requireCheck(prompt.includes(ATTACHMENT_URL));
+			requireCheck((await child.beforeToolCall()) === undefined);
+			const reference = child.referenceTool();
+			await expectRejection(
+				() => reference.execute({ path: "references/missing.md" }, toolsContext),
+				"No attached skill reference by that path",
+			);
+			const opened = await reference.execute({ path: original.path }, toolsContext);
+			requireCheck("opened" in opened && opened.opened === original.path);
+			const next = await child.instructions(() => "Check parcels.");
+			requireCheck(next?.includes(original.content) && !next.includes(other.content));
+			requireCheck(!grants.has(ATTACHMENT_URL));
+		},
+		async verifyRevoked() {
+			requireCheck((await child.beforeToolCall())?.reason === SKILL_REJECTED);
+			await expectRejection(() => child.instructions(() => "Check parcels."), SKILL_REJECTED);
+		},
+	};
+}
+
+async function exerciseBindings(
+	storage: DurableObjectStorage,
+	skills: Skills,
+	initial: SkillRevision,
+	edit: () => Promise<string>,
+) {
+	const approvals = new Approvals(storage, "", unsupported, unsupported, unsupported);
+	const scheduled = scheduledBinding(storage, skills, approvals);
+	const delegated = delegatedBinding(storage, skills, approvals);
+	const id = await scheduled.schedule(initial);
+	await scheduled.verify(await scheduled.fire(id), initial, id);
+	await delegated.start(initial, BACKGROUND);
+	await delegated.start(initial);
+	await delegated.verify();
+
+	let revision = initial.revision;
+	await delegated.start(initial, OWNER, async () => {
+		revision = await edit();
+		requireCheck(revision !== initial.revision);
+	});
+	await scheduled.verifyRefused(await scheduled.fire(id), "skill revision is no longer active");
+	await delegated.verifyRevoked();
+
+	const edited = { ...initial, revision };
+	const next = await scheduled.schedule(edited);
+	await delegated.start(edited);
+	await delegated.start(edited, OWNER, () => {
+		requireCheck(
+			skills.ownerCommand(`/skills archive ${revision}`).startsWith(`Archived ${edited.name}.`),
+		);
+	});
+	await scheduled.verifyRefused(await scheduled.fire(next), "skill is archived");
+	await delegated.verifyRevoked();
 }
 
 export class SkillSmoke extends DurableObject<Pick<Env, "RELEASE_SHA">> {
@@ -401,7 +658,7 @@ export class SkillSmoke extends DurableObject<Pick<Env, "RELEASE_SHA">> {
 			await storage.deleteAll();
 			await storage.setAlarm(Date.now() + CLEANUP_DELAY_MS);
 			try {
-				return await exerciseSkills(new Skills(storage.kv));
+				return await exerciseSkills(storage);
 			} catch {
 				return false;
 			} finally {
