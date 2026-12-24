@@ -445,6 +445,7 @@ it("rejects unauthorized and stale checkpoint checks without opening or resettin
 			expect(await response.text()).toBe("");
 		}
 		expect(await scratch.run("stale")).toBe(false);
+		expect(await scratch.run("stale", true)).toBe("release");
 		await runInDurableObject(scratch, async (_, { storage }) => {
 			expect(await storage.get("test-fixture")).toBe("interrupted run");
 		});
@@ -471,11 +472,43 @@ it("returns a sanitized failure, clears fixture storage, and can retry", async (
 	expect(await response.json()).toEqual({
 		release: env.RELEASE_SHA,
 		checks: { checkpoints: "failed" },
+		stage: "diff",
 	});
 	expect(diff).toHaveBeenCalledTimes(1);
 	await expectCleared();
 	expect((await smoke("client-secret", env.RELEASE_SHA, "checkpoints")).status).toBe(200);
 	await expectCleared();
+});
+
+it.each(["diff", "undo", "inverse", "cleanup"])("fails checkpoint smoke at %s", async (stage) => {
+	const scratch = exports.CheckpointSmoke.getByName("checkpoints-smoke");
+	if (stage === "cleanup") {
+		await runInDurableObject(scratch, (_, { storage }) => {
+			const clear = storage.deleteAll.bind(storage);
+			vi.spyOn(storage, "deleteAll")
+				.mockImplementationOnce(clear)
+				.mockRejectedValueOnce(new Error("private cleanup failure"));
+		});
+	} else if (stage === "diff") {
+		vi.spyOn(Checkpoints.prototype, "diff").mockResolvedValueOnce("private incomplete diff");
+	} else {
+		const undo = Checkpoints.prototype.undo;
+		const calls = vi.spyOn(Checkpoints.prototype, "undo");
+		if (stage === "inverse") {
+			calls.mockImplementationOnce(undo);
+		}
+		calls.mockResolvedValueOnce({ restored: "wrong", undoThisWith: "private name" });
+	}
+	const response = await smoke("client-secret", env.RELEASE_SHA, "checkpoints");
+	expect(response.status).toBe(503);
+	expect(await response.json()).toEqual({
+		release: env.RELEASE_SHA,
+		checks: { checkpoints: "failed" },
+		stage,
+	});
+	if (stage === "cleanup") {
+		expect(await runDurableObjectAlarm(scratch)).toBe(true);
+	}
 });
 
 it("clears an interrupted scratch write when the cleanup alarm fires", async () => {
@@ -1240,9 +1273,8 @@ it("reports object release skew once without touching the fixture", async () => 
 	await expectApprovalFixtureClean();
 });
 
-it.each([false, "private detail", new Error("private failure")])(
-	"fails closed on an unrecognized approval RPC result or exception",
-	async (result) => {
+it.each(["approvals", "checkpoints"] as const)("sanitizes %s RPC failures", async (fixture) => {
+	for (const result of [false, "private detail", new Error("private failure")]) {
 		const calls = vi.fn(async () => {
 			if (result instanceof Error) {
 				throw result;
@@ -1253,27 +1285,27 @@ it.each([false, "private detail", new Error("private failure")])(
 			headers: {
 				authorization: "Bearer client-secret",
 				"if-match": `"${env.RELEASE_SHA}"`,
-				accept: "application/vnd.think-agent.approvals-smoke+json",
+				accept: `application/vnd.think-agent.${fixture}-smoke+json`,
 			},
 		});
 		const response = await smokeCheck(request, env, {
 			events: unexpectedFixture,
-			checkpoints: unexpectedFixture,
+			checkpoints: fixture === "checkpoints" ? calls : unexpectedFixture,
 			transcript: unexpectedFixture,
 			conversations: unexpectedFixture,
-			approvals: calls,
+			approvals: fixture === "approvals" ? calls : unexpectedFixture,
 			"mcp-grants": unexpectedFixture,
 			skills: unexpectedFixture,
 		});
 		expect(response.status).toBe(503);
 		expect(await response.json()).toEqual({
 			release: env.RELEASE_SHA,
-			checks: { approvals: "failed" },
+			checks: { [fixture]: "failed" },
 			stage: "rpc",
 		});
 		expect(calls).toHaveBeenCalledTimes(1);
-	},
-);
+	}
+});
 
 it.each(["missing queue", "storage error"])(
 	"returns a sanitized failure and recovers after approval fixture %s",
