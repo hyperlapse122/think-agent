@@ -60,6 +60,9 @@ jobs:
       - name: Check parity acceptance reader
         working-directory: .
         run: node --test scripts/parity-acceptance.test.mjs
+      - name: Test offline plugin checker CLI
+        working-directory: .
+        run: node --test scripts/validate-plugin-manifest.test.mjs
       - name: Build
         if: ${{ !cancelled() }}
         run: pnpm exec cf build

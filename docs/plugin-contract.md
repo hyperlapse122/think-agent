@@ -1,6 +1,6 @@
 # Plugin tool contract
 
-The offline manifest validator is available today. Registration and invocation are proposed in [ADR 4](adr/0004-plugin-isolation.md).
+The offline manifest and payload validators are available today. Registration and invocation are proposed in [ADR 4](adr/0004-plugin-isolation.md).
 
 ## Check a manifest offline
 
@@ -10,7 +10,7 @@ From the repository root after installing dependencies, run:
 node scripts/validate-plugin-manifest.mjs ./manifest.json
 ```
 
-The command reads one regular file and exits with status `0` for a valid manifest, `1` for a rejected manifest, or `2` for usage and file errors. Diagnostics omit the submitted contents and file path. The check reads only the manifest and requires no network or credentials. The Worker can call `validatePluginManifest(bytes)` from `apps/agent/src/plugin-manifest.ts` with the original UTF-8 bytes to retain duplicate-key detection. Tool-name collisions are checked at registration, when the host has the list of existing tools.
+The command reads regular files and exits with status `0` if all supplied files pass validation, `1` if validation fails, or `2` for usage and file errors. Diagnostics omit submitted contents and paths. The check requires no network or credentials. Tool-name collisions are checked at registration, when the host has the list of existing tools.
 
 A valid word-count manifest:
 
@@ -38,6 +38,20 @@ A valid word-count manifest:
 IDs start with a lowercase ASCII letter, use lowercase ASCII letters and digits separated by single hyphens, and have at most 57 characters. Schema field names start with an ASCII letter and can then use ASCII letters, digits, underscores, or hyphens, up to 64 characters total. The names `__proto__`, `constructor`, and `prototype` are reserved. Versions are nonblank single-line strings, and descriptions are nonblank plain text.
 
 Each input and output schema has exactly the four object keywords in the example. `required` lists each property exactly once. Each field schema has exactly `type: "string"`, a required integer `maxLength` from 0 through 8192, and an optional integer `minLength` from 0 through `maxLength`. String lengths count characters under JSON Schema. The separate 8 KiB UTF-8 limit also applies to each complete JSON input or output when the host invokes a plugin.
+
+## Check input and output examples offline
+
+Save the word-count manifest above as `manifest.json` and create example files. Either fixture flag can be used independently.
+
+```sh
+printf '%s\n' '{"text":"two words"}' > input.json
+printf '%s\n' '{"count":"2"}' > output.json
+node scripts/validate-plugin-manifest.mjs ./manifest.json --input ./input.json --output ./output.json
+```
+
+Each example must contain exactly the declared fields, all with string values. Lengths count Unicode code points and include both bounds. The checker rejects malformed UTF-8, invalid JSON, unpaired surrogate escapes in strings, and duplicate keys, including keys written with different escapes. Each file has its own 8 KiB limit measured on the original bytes, including JSON syntax, whitespace, and escapes.
+
+Worker consumers can call `validatePluginManifest(bytes)` from `apps/agent/src/plugin-manifest.ts`, then pass its validated manifest to `validatePluginInput(bytes, manifest)` or `validatePluginOutput(bytes, manifest)`. Pass the original UTF-8 bytes for each file so both the byte limit and duplicate-key check apply. Successful payload validation returns the validated string fields.
 
 ## Registration
 
