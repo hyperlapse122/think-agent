@@ -132,7 +132,12 @@ export default {
 		}
 		const assistant = await getAgentByName(ctx.exports.Assistant, route.session);
 		try {
-			const reply = await assistant.ownerInput(route.input, origin, route.message);
+			const reply = await assistant.ownerInput(
+				route.input,
+				origin,
+				route.message,
+				route.capabilityInput !== undefined,
+			);
 			if (reply !== undefined) {
 				const { text, buttons } =
 					typeof reply === "string" ? { text: reply, buttons: undefined } : reply;

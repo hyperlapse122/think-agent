@@ -4,7 +4,15 @@ import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import { Skills } from "../src/skills.ts";
-import { command, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
+import {
+	command,
+	deliver,
+	fakeTelegram,
+	model,
+	resetFakes,
+	spyOnGateway,
+	update,
+} from "./harness.ts";
 
 vi.mock("../src/model.ts", async () => ({
 	createModel: (await import("./harness.ts")).createModel,
@@ -70,8 +78,15 @@ async function rows(...tasks: Array<string>) {
 		tasks.map(
 			(task) =>
 				storage.sql
-					.exec<{ run: string; state: string; result: string; urls: string; evidence: string }>(
-						"SELECT run, state, result, urls, evidence FROM delegations WHERE task = ?",
+					.exec<{
+						run: string;
+						work: string;
+						state: string;
+						result: string;
+						urls: string;
+						evidence: string;
+					}>(
+						"SELECT run, work, state, result, urls, evidence FROM delegations WHERE task = ?",
 						task,
 					)
 					.toArray()[0],
@@ -156,6 +171,32 @@ it("scopes simultaneous plain and structured attachments and opens only requeste
 	);
 	expect(model.tools[plainStep]).not.toContain("skill_reference");
 	expect(await command("/skills usage")).toContain("delegate-packing\nUses 2");
+
+	spyOnGateway().mockImplementation(async () =>
+		Response.json({
+			data: [
+				{
+					id: "claude-sonnet-5-6",
+					display_name: "claude-sonnet-5-6",
+					capabilities: { effort: { supported: true, medium: { supported: true } } },
+				},
+			],
+			has_more: false,
+		}),
+	);
+	const followUp = "Confirm the attached procedure";
+	expect(await command(`/continue ${plain?.work} 1 ${followUp}`)).toContain("Queued continuation");
+	await vi.waitFor(async () => expect((await rows(followUp))[0]?.state).toBe("completed"));
+	const continued = children().find((prompt) => prompt.includes(followUp));
+	expect(continued).toContain(procedure);
+	expect(continued).not.toContain(unseen);
+	expect(await command("/skills usage")).toContain("delegate-packing\nUses 3");
+	expect(await command(`/skills archive ${skill.revision}`)).toContain("Archived");
+	expect(await command(`/continue ${structured?.work} 2 Recheck the parcel code`)).toContain(
+		"attached skill revision is unavailable",
+	);
+	expect((await rows("Recheck the parcel code"))[0]).toBeUndefined();
+	expect(await rows("Attached plain", "Attached JSON")).toEqual([plain, structured]);
 });
 
 it("keeps a skill attachment inside the task's explicit tool list", async () => {

@@ -168,12 +168,21 @@ export class Assistant extends Chat implements Hub {
 		ownerAllowed: (conversation, run) =>
 			this.conversations.has(conversation) &&
 			this.approvals.turnAccess(conversation, run) === "owner",
+		continuationEpoch: (conversation) =>
+			this.conversations.has(conversation) ? this.approvals.mcpEpoch(conversation) : undefined,
+		modelAvailable: (selection) => this.models.delegationModelAvailable(selection),
+		started: (run) => this.hasAgentToolRun(Delegate, run),
 		selectModel: () => this.models.resolveDelegation(),
 		selectTaskModel: (base, pick) => this.models.resolveDelegatedTask(base, pick),
 		start: async (run, parent, input) => {
+			if (input.prior && !this.runs.get(parent)) {
+				this.runs.start(parent, "chat");
+				this.runs.finish(parent, "completed");
+			}
 			this.runs.start(run, "delegate", parent);
 			const { status, error } = await this.runAgentTool(Delegate, {
 				input,
+				...(input.prior && { inputPreview: "Delegated follow-up" }),
 				runId: run,
 				detached: { onFinish: "delegateFinished", maxBudgetMs: DELEGATE_BUDGET_MS },
 			});
@@ -233,9 +242,10 @@ export class Assistant extends Chat implements Hub {
 			this.cancelLearningFrom(name);
 			return this.mcpApprovals.reset(name, clear);
 		},
-		erase: (name) => {
+		erase: async (name) => {
 			this.cancelSkillReview(name);
 			this.approvals.drop(name);
+			await this.delegations.drop(name);
 			return this.dynamicAgents.delete(Conversation, name);
 		},
 		sendFile: (name, text) => sendDocument(this.env, `${name}.md`, text),
@@ -589,7 +599,10 @@ export class Assistant extends Chat implements Hub {
 		approvals: this.approvals,
 		run: (text, origin, message) => this.ownerCommand(text, origin, message),
 	});
-	async ownerInput(text: string | undefined, origin: string, message: string) {
+	async ownerInput(text: string | undefined, origin: string, message: string, direct = true) {
+		if (!direct && text && /^\/continue(?:\s|$)/u.test(text)) {
+			return "Type /continue in your private chat to approve a follow-up.";
+		}
 		const reply = await this.menus.input(text, origin, message);
 		if (reply === undefined && text) {
 			this.conversations.title(message, text);
@@ -631,6 +644,15 @@ export class Assistant extends Chat implements Hub {
 					await doctorReport(this.env, this.models, this.servers),
 					"doctor.md",
 				);
+			case "/continue": {
+				const match = /^\/continue\s+([\da-f-]+)\s+([1-9]\d*)\s+([\s\S]+)$/u.exec(text.trim());
+				if (!match || !message || !/^-?\d+:\d+$/u.test(message)) {
+					return "Use /continue WORK TASK FOLLOW-UP with the work ID and task number from /status delegates.";
+				}
+				const [, work, task, followUp] = match;
+				const conversation = this.conversations.active();
+				return this.delegations.continueTask(conversation, message, work, Number(task), followUp);
+			}
 			case "/stop": {
 				if (action) {
 					if (action !== "delegate" || !id || !position || !/^[1-9]\d*$/u.test(position) || extra) {
@@ -908,6 +930,10 @@ export class Assistant extends Chat implements Hub {
 
 	delegationToolScope(run: string) {
 		return this.delegations.toolScope(run);
+	}
+
+	snapshotDelegationTools(run: string, names: Array<string>) {
+		this.delegations.snapshotTools(run, names);
 	}
 
 	async admitDelegation(run: string, estimate: number) {

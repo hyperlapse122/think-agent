@@ -13,6 +13,10 @@
 		"command": "stop",
 		"description": "Stops running answers, delegated tasks and the browser. Add delegate WORK TASK to stop one task"
 	},
+	{
+		"command": "continue",
+		"description": "Continue a completed delegated task with WORK TASK FOLLOW-UP"
+	},
 	{ "command": "resume", "description": "Choose a conversation or open NAME" },
 	{ "command": "new", "description": "Start a conversation, optionally with NAME" },
 	{ "command": "tasks", "description": "Show progress on the open conversation's task list" },
