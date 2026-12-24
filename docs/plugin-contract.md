@@ -1,6 +1,43 @@
 # Plugin tool contract
 
-Proposed in [ADR 4](adr/0004-plugin-isolation.md). The agent has no plugin registry or install command today. The following rules describe a future implementation.
+The offline manifest validator is available today. Registration and invocation are proposed in [ADR 4](adr/0004-plugin-isolation.md).
+
+## Check a manifest offline
+
+From the repository root after installing dependencies, run:
+
+```sh
+node scripts/validate-plugin-manifest.mjs ./manifest.json
+```
+
+The command reads one regular file and exits with status `0` for a valid manifest, `1` for a rejected manifest, or `2` for usage and file errors. Diagnostics omit the submitted contents and file path. The check reads only the manifest and requires no network or credentials. The Worker can call `validatePluginManifest(bytes)` from `apps/agent/src/plugin-manifest.ts` with the original UTF-8 bytes to retain duplicate-key detection. Tool-name collisions are checked at registration, when the host has the list of existing tools.
+
+A valid word-count manifest:
+
+```json
+{
+  "id": "word-count",
+  "version": "1.0.0",
+  "description": "Count words in a supplied string.",
+  "capabilities": ["transform"],
+  "input": {
+    "type": "object",
+    "properties": { "text": { "type": "string", "maxLength": 1024 } },
+    "required": ["text"],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": { "count": { "type": "string", "minLength": 1, "maxLength": 4 } },
+    "required": ["count"],
+    "additionalProperties": false
+  }
+}
+```
+
+IDs start with a lowercase ASCII letter, use lowercase ASCII letters and digits separated by single hyphens, and have at most 57 characters. Schema field names start with an ASCII letter and can then use ASCII letters, digits, underscores, or hyphens, up to 64 characters total. The names `__proto__`, `constructor`, and `prototype` are reserved. Versions are nonblank single-line strings, and descriptions are nonblank plain text.
+
+Each input and output schema has exactly the four object keywords in the example. `required` lists each property exactly once. Each field schema has exactly `type: "string"`, a required integer `maxLength` from 0 through 8192, and an optional integer `minLength` from 0 through `maxLength`. String lengths count characters under JSON Schema. The separate 8 KiB UTF-8 limit also applies to each complete JSON input or output when the host invokes a plugin.
 
 ## Registration
 
