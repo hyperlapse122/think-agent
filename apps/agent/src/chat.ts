@@ -34,6 +34,7 @@ const CONTEXT_REMINDER = `These context blocks changed after the system prompt w
 const INSTRUCTION_TOOLS = new Set([
 	"skills",
 	"mcp",
+	"mcp_ask",
 	"codemode",
 	"search_context",
 	"set_context",
