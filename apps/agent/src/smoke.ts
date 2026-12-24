@@ -59,7 +59,10 @@ async function checkMemory(brain: NonNullable<Env["SECOND_BRAIN"]>, workspace: s
 export async function smokeCheck(
 	request: Request,
 	env: Env,
-	runFixture: Record<Exclude<Fixture, "events" | "transcript">, (release: string) => Promise<boolean>> & {
+	runFixture: Record<
+		Exclude<Fixture, "events" | "transcript">,
+		(release: string) => Promise<boolean>
+	> & {
 		events: (release: string) => Promise<boolean | EventStage>;
 		transcript: (release: string) => Promise<TranscriptResult>;
 	},
