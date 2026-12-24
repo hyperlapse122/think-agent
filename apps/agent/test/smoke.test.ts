@@ -1031,6 +1031,90 @@ it.each([
 	expect((await smoke("client-secret", env.RELEASE_SHA, "skills")).status).toBe(200);
 });
 
+it.each([
+	"cross-conversation cancellation",
+	"skipped cancellation recovery",
+	"lost cancellation evidence",
+	"lost failed sibling",
+] as const)("fails and cleans up the skills probe for %s", async (fault) => {
+	const { cancelTask, resume, status, finished } = Delegations.prototype;
+	const conversation = "skill-smoke-fixture";
+	const cancelledTask = "Stop counting parcels";
+	const regressions = {
+		"cross-conversation cancellation": () =>
+			vi.spyOn(Delegations.prototype, "cancelTask").mockImplementation(function (
+				this: Delegations,
+				caller,
+				...args
+			) {
+				return cancelTask.call(
+					this,
+					caller === "skill-smoke-cancel-other" ? conversation : caller,
+					...args,
+				);
+			}),
+		"skipped cancellation recovery": () =>
+			vi.spyOn(Delegations.prototype, "resume").mockImplementation(function (
+				this: Delegations,
+				started,
+			) {
+				return this.status(conversation).some(({ task }) => task === cancelledTask)
+					? Promise.resolve()
+					: resume.call(this, started);
+			}),
+		"lost cancellation evidence": () =>
+			vi.spyOn(Delegations.prototype, "status").mockImplementation(function (
+				this: Delegations,
+				...args
+			) {
+				return status
+					.apply(this, args)
+					.map((row) => (row.task === cancelledTask ? { ...row, toolEvidence: null } : row));
+			}),
+		"lost failed sibling": () =>
+			vi.spyOn(Delegations.prototype, "finished").mockImplementation(function (
+				this: Delegations,
+				run,
+				completed,
+				result,
+				stop,
+			) {
+				return result === "Synthetic parcel label is unreadable."
+					? Promise.resolve()
+					: finished.call(this, run, completed, result, stop);
+			}),
+	};
+	const regression = regressions[fault]();
+	const gateway = spyOnGateway().mockRejectedValue(new Error("Unexpected model call"));
+	const search = vi.spyOn(env.AI, "websearch").mockRejectedValue(new Error("Unexpected search"));
+	const outbound = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected fetch"));
+	try {
+		const response = await smoke("client-secret", env.RELEASE_SHA, "skills");
+		expect(response.status).toBe(503);
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(await response.json()).toEqual({
+			release: env.RELEASE_SHA,
+			checks: { skills: "failed" },
+		});
+		await runInDurableObject(
+			exports.SkillSmoke.getByName("skills-smoke"),
+			async (_, { storage }) => {
+				expect(await storage.list()).toEqual(new Map());
+				expect(await storage.getAlarm()).toBeNull();
+				expect(
+					storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'").toArray(),
+				).toEqual([]);
+			},
+		);
+	} finally {
+		regression.mockRestore();
+	}
+	expect((await smoke("client-secret", env.RELEASE_SHA, "skills")).status).toBe(200);
+	expect(gateway).not.toHaveBeenCalled();
+	expect(search).not.toHaveBeenCalled();
+	expect(outbound).not.toHaveBeenCalled();
+});
+
 const continuationFaults = {
 	"the selected model effort changes": () => {
 		const modelFor = Delegations.prototype.modelFor;
