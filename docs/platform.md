@@ -359,6 +359,29 @@ The catalog reads share an eight-second deadline and retain the existing page li
 
 To rerun only this check after deployment, use the authenticated checkpoint command above with `Accept: application/vnd.think-agent.models-smoke+json` and the deployed release in `If-Match`. The response contains the release and a `checks.models` verdict. HTTP 503 includes a fixed failure stage without catalog details. Private Telegram acceptance still needs to verify how the menu renders, callbacks reach the agent, and an authorized turn uses the selected settings. A paid fallback retry remains a separate acceptance check.
 
+### Office document smoke
+
+After deployment, use the authenticated checkpoint command above with
+`Accept: application/vnd.think-agent.documents-smoke+json` and the deployed
+SHA in `If-Match`. This opt-in check uses the existing `POST /owner/smoke` route.
+
+The Worker prepares two bundled, deflated fixtures through the same code as
+private owner attachments. It compares the full prepared text for a DOCX with
+Korean text in a paragraph and a table, and an XLSX with Korean values and sparse
+cell coordinates. The XLSX comparison also checks that hidden worksheets,
+formulas, and cached formula values are excluded. The Worker then changes
+the CRC in both ZIP headers for one XML entry in each archive and checks that
+the parser rejects both files.
+
+HTTP 200 returns `{"release":"<release-sha>","checks":{"documents":"ok"}}`.
+HTTP 503 returns the same shape with `"documents":"failed"`. Record the verdict
+only when the returned release matches the expected SHA. The probe uses no
+request body, owner files, storage, or external services.
+
+Live acceptance still needs a real private Telegram attachment for each
+format, a successful file download and delivery of a model summary, and an
+owner check that the summary reflects the caption and document contents.
+
 ### Production fallback acceptance
 
 The offline Worker test substitutes responses at the two AI binding calls. It exercises the production model factory, the Workers AI adapter and the status formatter on isolated SQL storage. A transient primary failure triggers one fallback. The test checks the stored model, input, cached input, output and price, then verifies the token and cost totals shown in status. It also checks that budget denial reaches neither provider.
