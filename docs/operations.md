@@ -85,7 +85,24 @@ Each run uses the exact approved revision selected when you scheduled it. It can
 
 Compaction in an active turn uses the settings captured at the start of that turn. Compaction outside a turn uses the current settings. The choice applies to main and named conversations. The menu checks model catalogs without generating text. Compaction usage appears under the model that ran in `/status` and shares the existing budgets.
 
-Restore the defaults to use `ASSISTANT_MODEL`, `ASSISTANT_FALLBACK_MODEL` and `ASSISTANT_EFFORT` again. Add the model ID to `MODEL_PRICES` to price future calls. Token budgets still apply.
+Restore the defaults to use the deployment model, effort, and fallback settings again. Add the model ID to `MODEL_PRICES` to price future calls. Token budgets still apply.
+
+Set `ASSISTANT_FALLBACK_ROUTES` as a repository variable or in `infra/.env` to configure an ordered deployment default. The following example uses placeholder IDs.
+
+```json
+[
+  { "provider": "workers-ai", "id": "@cf/example/text-model", "tools": false },
+  { "provider": "anthropic", "id": "claude-example", "tools": true }
+]
+```
+
+Use a Workers AI `@cf/author/model` ID or an Anthropic `claude-…` ID available through the existing gateway. Deployment validates the ID format and requires a `MODEL_PRICES` entry for every route. Set `tools` to true only after confirming the model supports function calls. The configuration check makes no provider requests. When a model appears twice, its first entry wins. If a route matches the selected primary, it is skipped.
+
+`[]` turns off the deployment fallback. Leave the variable unset or blank to use the legacy `ASSISTANT_FALLBACK_MODEL` and `ASSISTANT_FALLBACK_TOOLS`. Choosing a specific Workers AI fallback in `/model` replaces the list with that model. Choosing **Turn fallback off** disables it. A saved pick that the catalog can no longer verify falls back to the deployment default and shows a warning.
+
+Conversation, delegation, compaction, monitor, and scheduled report selections use the same fallback policy. Saved snapshots retain their route order or legacy single fallback. Removing a price skips that ordered route when an older snapshot runs. The deployment diagnostics and live fallback canary continue to cover the legacy Workers AI setting.
+
+The agent advances on retryable provider failures before output starts. Routes with `tools: false` are skipped for requests that include tools or tool history. Ordered routes handle text and function tools. Requests with files or provider-executed tools stay on the primary. An Anthropic fallback uses its own default effort. Each attempt must pass the run and daily token budgets, and reported usage is attributed to the provider model that returned it. A failed attempt may have incurred charges even when the provider did not return usage.
 
 ## Conversations
 

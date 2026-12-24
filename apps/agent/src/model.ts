@@ -1,13 +1,28 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { routeModel } from "@h82/models";
 import { createAI } from "agents/models/ai-sdk";
-import { deploymentModels } from "./model-settings.ts";
+import { wrapLanguageModel } from "ai";
+import { deploymentModels, fallbackRoutes } from "./model-settings.ts";
 import { meterCalls } from "./runs.ts";
 import type { AuxiliaryPurpose, Meter } from "./runs.ts";
 
 /** The Anthropic key is stored on the gateway; the placeholder is stripped. */
 export function primaryModel(gateway: ReturnType<typeof createAI>, modelId: string) {
 	return gateway(createAnthropic({ apiKey: "cloudflare" })(modelId));
+}
+
+function anthropicFallback(gateway: ReturnType<typeof createAI>, modelId: string) {
+	return wrapLanguageModel({
+		model: primaryModel(gateway, modelId),
+		middleware: {
+			specificationVersion: "v4",
+			async transformParams({ params }) {
+				const { anthropic, ...otherOptions } = params.providerOptions ?? {};
+				const { effort: _, ...options } = anthropic ?? {};
+				return { ...params, providerOptions: { ...otherOptions, anthropic: options } };
+			},
+		},
+	});
 }
 
 export function createModel(
@@ -22,13 +37,13 @@ export function createModel(
 		? gateway.languageModel(selection.primary)
 		: primaryModel(gateway, selection.primary);
 	return routeModel(model, {
-		fallback:
-			selection.fallback && (!workers || selection.fallback.id !== selection.primary)
-				? {
-						model: gateway.languageModel(selection.fallback.id),
-						capabilities: new Set(selection.fallback.tools ? ["tools"] : []),
-					}
-				: undefined,
+		fallbacks: fallbackRoutes(selection)
+			.filter(({ id }) => !selection.fallbacks || Object.hasOwn(env.MODEL_PRICES, id))
+			.map(({ id, provider, tools }) => ({
+				model:
+					provider === "workers-ai" ? gateway.languageModel(id) : anthropicFallback(gateway, id),
+				capabilities: new Set(tools ? ["tools"] : []),
+			})),
 		maxOutputTokens: env.ASSISTANT_MAX_OUTPUT_TOKENS
 			? Number(env.ASSISTANT_MAX_OUTPUT_TOKENS)
 			: undefined,

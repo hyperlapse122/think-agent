@@ -751,7 +751,7 @@ export class Assistant extends Chat implements Hub {
 			const model = createModel(
 				this.env,
 				this.runs.meter(run),
-				{ ...selection, fallback: undefined },
+				{ ...selection, fallback: undefined, fallbacks: undefined },
 				"skill learning",
 			);
 			const proposal = await draftLearnedSkill(model, text, signal);

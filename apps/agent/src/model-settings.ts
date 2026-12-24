@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { fallbackRoutesSchema } from "./fallback-routes.ts";
 
 const efforts = ["low", "medium", "high", "xhigh", "max"] as const;
 const effortSchema = z.enum(efforts);
@@ -24,6 +25,7 @@ export const modelSelectionSchema = z.object({
 	primary: z.string(),
 	provider: z.literal("workers-ai").optional(),
 	fallback: z.object({ id: z.string(), tools: z.boolean() }).optional(),
+	fallbacks: fallbackRoutesSchema.optional(),
 	effort: effortSchema.optional(),
 	warnings: z.array(z.string()),
 });
@@ -111,14 +113,27 @@ function fromClaude(model: z.infer<typeof claudeModel>): CatalogModel {
 }
 
 export function deploymentModels(env: Env): ModelSelection {
+	const fallbacks = env.ASSISTANT_FALLBACK_ROUTES;
 	return {
 		primary: env.ASSISTANT_MODEL,
-		fallback: env.ASSISTANT_FALLBACK_MODEL
-			? { id: env.ASSISTANT_FALLBACK_MODEL, tools: env.ASSISTANT_FALLBACK_TOOLS === "true" }
-			: undefined,
+		fallback:
+			!fallbacks && env.ASSISTANT_FALLBACK_MODEL
+				? { id: env.ASSISTANT_FALLBACK_MODEL, tools: env.ASSISTANT_FALLBACK_TOOLS === "true" }
+				: undefined,
+		fallbacks: fallbacks ?? undefined,
 		effort: effortSchema.parse(env.ASSISTANT_EFFORT),
 		warnings: [],
 	};
+}
+
+export function fallbackRoutes(selection: ModelSelection) {
+	const routes =
+		selection.fallbacks ??
+		(selection.fallback ? [{ provider: "workers-ai" as const, ...selection.fallback }] : []);
+	const primaryProvider = selection.provider ?? "anthropic";
+	return routes.filter(
+		({ provider, id }) => provider !== primaryProvider || id !== selection.primary,
+	);
 }
 
 async function anthropic(env: Env, path: string, params?: URLSearchParams) {
@@ -287,10 +302,12 @@ export class ModelSettings {
 		}
 		if (prefs.fallback === null) {
 			selection.fallback = undefined;
+			delete selection.fallbacks;
 		} else if (prefs.fallback) {
 			const model = fallback?.models.find(({ id }) => id === prefs.fallback);
 			if (model) {
 				selection.fallback = { id: model.id, tools: model.tools ?? false };
+				delete selection.fallbacks;
 			} else {
 				selection.warnings.push(
 					fallback?.unavailable
@@ -362,6 +379,7 @@ export class ModelSettings {
 					primary: saved.id,
 					provider: saved.provider === "fallback" ? "workers-ai" : undefined,
 					fallback: selection.fallback,
+					fallbacks: selection.fallbacks,
 					warnings: [],
 				},
 			};
@@ -486,9 +504,10 @@ export class ModelSettings {
 	}
 
 	describe(selection: ModelSelection) {
+		const routes = fallbackRoutes(selection).map(({ id }) => this.priceLabel(id));
 		return [
 			`Model: ${this.priceLabel(selection.primary)}`,
-			`Fallback: ${selection.fallback ? this.priceLabel(selection.fallback.id) : "Off"}`,
+			`Fallback: ${routes.join(" → ") || "Off"}`,
 			`Effort: ${selection.effort ?? "Model default"}`,
 			...selection.warnings,
 		].join("\n");
@@ -496,8 +515,9 @@ export class ModelSettings {
 }
 
 export function modelOptions(selection: ModelSelection) {
+	const hasFallback = selection.fallbacks ? selection.fallbacks.length > 0 : !!selection.fallback;
 	return {
-		maxRetries: selection.fallback ? 0 : undefined,
+		maxRetries: hasFallback ? 0 : undefined,
 		providerOptions:
 			selection.provider === "workers-ai"
 				? undefined
