@@ -615,6 +615,30 @@ it("fails the skills probe if owner review omits package content and clears the 
 	expect((await smoke("client-secret", env.RELEASE_SHA, "skills")).status).toBe(200);
 });
 
+it("fails the skills probe if procedure reads do not advance usage", async () => {
+	const usageMenu = Skills.prototype.usageMenu;
+	const usage = vi.spyOn(Skills.prototype, "usageMenu").mockImplementation(function (this: Skills) {
+		return usageMenu.call(this).map((row) => ({ ...row, useCount: 0, lastUsedAt: undefined }));
+	});
+	try {
+		const response = await smoke("client-secret", env.RELEASE_SHA, "skills");
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({
+			release: env.RELEASE_SHA,
+			checks: { skills: "failed" },
+		});
+		await runInDurableObject(
+			exports.SkillSmoke.getByName("skills-smoke"),
+			async (_, { storage }) => {
+				expect(await storage.list()).toEqual(new Map());
+				expect(await storage.getAlarm()).toBeNull();
+			},
+		);
+	} finally {
+		usage.mockRestore();
+	}
+});
+
 it.each([
 	"partial review omits the untouched reference",
 	"patch activates before approval",

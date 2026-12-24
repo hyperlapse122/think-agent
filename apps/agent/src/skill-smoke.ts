@@ -65,6 +65,18 @@ async function exerciseSkills(skills: Skills) {
 				Object.keys(result).length === 3,
 		);
 	};
+	let uses = 0;
+	const expectUsage = (pinned: boolean) => {
+		const [usage, extra] = skills.usageMenu();
+		requireCheck(
+			usage?.name === draft.name &&
+				!extra &&
+				usage.useCount === uses &&
+				(uses === 0 ? usage.lastUsedAt === undefined : typeof usage.lastUsedAt === "number") &&
+				usage.pinned === pinned &&
+				!usage.stale,
+		);
+	};
 	const expectProcedure = async (revision: string, expected: typeof draft) => {
 		const result = await invoke(read);
 		requireCheck(
@@ -75,6 +87,7 @@ async function exerciseSkills(skills: Skills) {
 					JSON.stringify(expected.references.map(({ path }) => path)) &&
 				Object.keys(result).length === 3,
 		);
+		uses += 1;
 	};
 	const expectPackage = async (revision: string, expected: typeof draft) => {
 		await expectProcedure(revision, expected);
@@ -119,7 +132,11 @@ async function exerciseSkills(skills: Skills) {
 	requireCheck(skills.catalog() === "");
 	expectReview(first, draft);
 	approve(first);
+	expectUsage(false);
 	await expectPackage(first, draft);
+	expectUsage(false);
+	requireCheck(skills.ownerCommand(`/skills pin ${first}`) === `Pinned ${draft.name}.`);
+	expectUsage(true);
 	await expectError(
 		reference(first, "references/missing.md"),
 		"No reference by that path in this skill.",
@@ -191,6 +208,8 @@ async function exerciseSkills(skills: Skills) {
 	requireCheck(archived && !extra && archived.id !== beforeArchive);
 	requireCheck(skills.ownerCommand("/skills archived") === `${draft.name} ${archived.id}`);
 	requireCheck(skills.catalog() === "");
+	requireCheck(skills.usageMenu().length === 0);
+	requireCheck(skills.ownerCommand(`/skills unpin ${archived.id}`).includes("active revision"));
 	requireCheck(JSON.stringify(await invoke({ operation: "list" })) === "[]");
 	await expectError(read, inactive);
 	await expectError(reference(beforeArchive), inactive);
@@ -212,10 +231,14 @@ async function exerciseSkills(skills: Skills) {
 	requireCheck(active && ![beforeArchive, archived.id].includes(active.id));
 	requireCheck(restoredReply === `Restored ${draft.name} as revision ${active.id}.`);
 	requireCheck(skills.ownerCommand("/skills archived") === "No archived skills.");
+	expectUsage(true);
+	requireCheck(skills.ownerCommand(`/skills unpin ${beforeArchive}`).includes("active revision"));
+	requireCheck(skills.ownerCommand(`/skills unpin ${active.id}`) === `Unpinned ${draft.name}.`);
 	await expectPackage(active.id, draft);
 	await expectError({ ...read, revision: beforeArchive }, stale);
 	await expectError(reference(beforeArchive), stale);
 	await expectError({ ...patch, revision: beforeArchive }, stale);
+	expectUsage(false);
 	return true;
 }
 

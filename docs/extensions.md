@@ -136,6 +136,19 @@ identifies the edited target and includes the complete resulting skill.
 - `/skills archived` lists archived names and their restore IDs.
 - `/skills restore REVISION` restores the approved instructions and references
   after running the current safety checks. Use the ID from `/skills archived`.
+- `/skills usage` shows the read count, last use in UTC, and pin or stale status
+  for active local skills. Open **Skill usage** from `/skills` for the same view.
+- `/skills pin REVISION` keeps a skill out of stale status. Use
+  `/skills unpin REVISION` to let its last use determine its status again.
+  Use the current revision ID or the button in **Skill usage**.
+
+A use is a successful read of the procedure through the local `skills` tool.
+Reference reads, owner previews, listings, rejected reads, and release smoke
+fixtures do not count toward owner usage. An unpinned skill is stale once
+30 full days have elapsed since its last recorded use. Skills with no recorded
+read show **No recorded use** and have no stale status. The count starts when
+tracking is deployed. Updates, undo, archive, and restore preserve counts
+and pins by skill name. Stale status does not archive a skill.
 
 An archived name stays reserved for its approved skill. Restore it before
 proposing or importing an update. The assistant sees archived skills neither in

@@ -887,6 +887,105 @@ it("validates operation-specific fields behind the compact skills schema", async
 	});
 });
 
+it("counts only successful procedure reads and preserves usage by name across revisions", async () => {
+	const assistant = await getAgentByName(exports.Assistant, "skill-usage");
+	const other = await getAgentByName(exports.Assistant, "skill-usage-other");
+	const now = Date.parse("2026-01-01T00:00:00.000Z");
+	const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+	try {
+		await runInDurableObject(assistant, async (_, { storage }) => {
+			const skills = () => new Skills(storage.kv);
+			const command = (text: string) => skills().ownerCommand("/skills " + text);
+			const { execute } = skills().tool();
+			const invoke = (request: Parameters<typeof execute>[0]["request"]) =>
+				execute({ request }, { toolCallId: crypto.randomUUID(), messages: [], context: {} });
+			const read = { operation: "read" as const, name: "packing" };
+			const draft = {
+				operation: "propose" as const,
+				name: read.name,
+				description: "Pack orders",
+				reason: "Document the packing procedure",
+				body: "Count the parcels.",
+				references: [{ path: "references/packing.md", content: "Keep the red labels." }],
+			};
+			const propose = async (change: Partial<typeof draft> = {}) =>
+				z.object({ pending: z.uuid() }).parse(await invoke({ ...draft, ...change })).pending;
+			const first = await propose();
+			expect(await invoke(read)).toHaveProperty("error");
+			expect(command("usage")).toBe("No active skills.");
+			expect(command(`pin ${first}`)).toContain("active revision");
+			command(`review ${first}`);
+			command(`approve ${first}`);
+			const unrelated = await propose({ name: "shipping" });
+			command(`approve ${unrelated}`);
+			expect(await invoke({ operation: "list" })).toHaveLength(2);
+			expect(await invoke({ ...read, revision: unrelated })).toHaveProperty("error");
+			expect(
+				await invoke({
+					...read,
+					operation: "read_reference",
+					revision: first,
+					path: draft.references[0].path,
+				}),
+			).toHaveProperty("content");
+			expect(command("usage")).toContain("packing\nUses 0\nNo recorded use");
+
+			expect(await invoke(read)).toHaveProperty("procedure");
+			clock.mockReturnValue(Date.parse("2026-01-01T00:00:01.000Z"));
+			expect(await invoke({ ...read, revision: first })).toHaveProperty("procedure");
+			const usage = () => command("usage");
+			expect(usage()).toContain("packing\nUses 2\nLast used 2026-01-01 00:00:01 UTC");
+			expect(usage()).toContain("shipping\nUses 0\nNo recorded use");
+			const threshold = Date.parse("2026-01-31T00:00:01.000Z");
+			clock.mockReturnValue(threshold - 1);
+			expect(usage()).not.toContain("Stale");
+			clock.mockReturnValue(threshold);
+			expect(usage()).toContain("Stale");
+			expect(command(`pin ${first}`)).toBe("Pinned packing.");
+			expect(usage()).toContain("Pinned");
+			expect(usage()).not.toContain("Stale");
+
+			const next = await propose({ body: "Count the boxes." });
+			command(`approve ${next}`);
+			expect(command(`unpin ${first}`)).toContain("active revision");
+			const reverted = command(`undo ${next}`).match(/as revision ([a-f\d-]{36})/u)?.[1];
+			const archived = command(`archive ${reverted}`).match(/restore ([a-f\d-]{36})/u)?.[1];
+			expect(usage()).not.toContain("packing");
+			expect(await invoke(read)).toHaveProperty("error");
+			expect(command(`unpin ${archived}`)).toContain("active revision");
+			const restored = command(`restore ${archived}`).match(/as revision ([a-f\d-]{36})/u)?.[1];
+			expect(usage()).toContain("packing\nUses 2\nLast used 2026-01-01 00:00:01 UTC\nPinned");
+			expect(command(`unpin ${restored}`)).toBe("Unpinned packing.");
+			expect(usage()).toContain("UTC\nStale");
+			await invoke(read);
+			expect(usage()).toContain("packing\nUses 3\nLast used 2026-01-31 00:00:01 UTC");
+			expect(usage()).not.toContain("Stale");
+		});
+		await runInDurableObject(other, async (_, { storage }) => {
+			const skills = new Skills(storage.kv);
+			const result = await skills.tool().execute(
+				{
+					request: {
+						operation: "propose",
+						name: "packing",
+						description: "Pack a different order",
+						reason: "Document a separate packing procedure",
+						body: "Count the boxes.",
+					},
+				},
+				{ toolCallId: crypto.randomUUID(), messages: [], context: {} },
+			);
+			const id = z.object({ pending: z.uuid() }).parse(result).pending;
+			skills.ownerCommand(`/skills approve ${id}`);
+			const usage = skills.ownerCommand("/skills usage");
+			expect(usage).toContain("packing\nUses 0\nNo recorded use");
+			expect(usage).toContain(`/skills pin ${id}`);
+		});
+	} finally {
+		clock.mockRestore();
+	}
+});
+
 it("archives and restores approved skills through private owner commands without a model", async () => {
 	const name = "archive-dispatch";
 	const sent = fakeTelegram(
@@ -921,6 +1020,12 @@ it("archives and restores approved skills through private owner commands without
 		description: "Keep this active",
 	});
 	const promptsBefore = model.prompts.length;
+	await expectNonOwnerIgnored(`/skills pin ${approved}`, 713);
+	await expectNonOwnerIgnored("/skills usage", 714);
+	expect(await command("/skills usage")).not.toContain("Pinned");
+	expect(await command(`/skills pin ${approved}`)).toBe("Pinned archive-dispatch.");
+	await expectNonOwnerIgnored(`/skills unpin ${approved}`, 715);
+	expect(await command("/skills usage")).toContain("Pinned");
 	await expectNonOwnerIgnored(`/skills archive ${approved}`, 710);
 	expect(await command("/skills archived")).toBe("No archived skills.");
 	const archivedReply = await command(`/skills archive ${approved}`);
@@ -966,6 +1071,7 @@ it("archives and restores approved skills through private owner commands without
 	expect(await use({ ...draft, revision: approved })).toContain("revision is no longer active");
 	expect(await use({ ...reference, revision: restored })).toContain("Keep the red labels.");
 	expect(await use(read)).toContain(draft.body);
+	expect(await command("/skills usage")).toContain(`${name}\nUses 1\nLast used`);
 
 	const next = await propose({ ...draft, body: "Count the parcels by route." });
 	expect(await command(`/skills approve ${next}`)).toContain(`Activated ${name}`);
@@ -973,6 +1079,7 @@ it("archives and restores approved skills through private owner commands without
 	const rolledBack = undo.match(/as revision ([a-f\d-]{36})\./u)?.[1];
 	expect(rolledBack).toMatch(/^[a-f\d-]{36}$/u);
 	expect(await use({ ...reference, revision: rolledBack })).toContain("Keep the red labels.");
+	expect(await command("/skills usage")).toContain(`${name}\nUses 1\nLast used`);
 	expect(await command(`/skills undo ${rolledBack}`)).toBe(`Deactivated ${name}.`);
 	expect(await use(read)).toContain("No active skill");
 	expect(await use({ operation: "list" })).toContain("Keep this active");
