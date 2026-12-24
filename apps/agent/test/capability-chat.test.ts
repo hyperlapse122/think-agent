@@ -93,6 +93,9 @@ it("rejects forwarded messages before consulting the classifier", async () => {
 		gap: { action: "send", object: "email", reason: "no integration" },
 	});
 	model.toolCalls.push(report);
+	// Delay the final answer past the default one-second assertion timeout.
+	model.hold = () =>
+		model.toolCalls.length ? undefined : new Promise<void>((resolve) => setTimeout(resolve, 1050));
 	const forwarded = update(112, "Please send an email to the following address.");
 	expect(
 		(
@@ -124,6 +127,14 @@ it("keeps fetched pages and recalled notes out of classification in a named chat
 	);
 	model.backgroundAnswer = JSON.stringify({ gap: null });
 	model.toolCalls.push({ toolName: "web_fetch", input: { url } }, report);
+	// A previous reply can arrive after web_fetch but before report_capability.
+	model.hold = (prompt) => {
+		if (prompt.includes(page) && model.toolCalls.length === 1) {
+			sent.push(JSON.stringify({ text: "pong 112." }));
+			return new Promise<void>((resolve) => setTimeout(resolve, 200));
+		}
+		return undefined;
+	};
 	await ask(113, ownerText, sent);
 	expect(model.prompts.join()).toContain(page);
 	expect(model.prompts.join()).toContain(recalled);
