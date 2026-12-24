@@ -1,11 +1,15 @@
 import type { ThinkScheduledTask } from "@cloudflare/think";
 import { routeModel } from "@h82/models";
+import { webSearchTool } from "agents/websearch/ai-sdk";
+import { Approvals } from "./approvals.ts";
 import { JobHistory } from "./job-history.ts";
 import { ReminderState } from "./reminders.ts";
 import type { ReminderDispatchHost, ReminderScheduler, ScheduledReport } from "./reminders.ts";
 import { ReportSkill } from "./report-skill.ts";
+import { allowsReportTool, REPORT_TOOL_DENIED } from "./report-tools.ts";
 import { BudgetError, meterCalls, Runs } from "./runs.ts";
 import type { SkillRevision, Skills } from "./skills.ts";
+import { bindWebTools, UrlGrants } from "./web.ts";
 
 const conversation = "job-smoke-report";
 const originalText = "Count the parcels.";
@@ -330,4 +334,171 @@ export async function exerciseSavedReport(
 			)
 			.toArray().length === 0,
 	);
+
+	await exerciseReportTools(storage, afterRetry, reopenedHistory, at);
+}
+
+async function exerciseReportTools(
+	storage: DurableObjectStorage,
+	state: ReminderState,
+	history: JobHistory,
+	at: number,
+) {
+	const payload = { mode: "report", conversation, text: originalText } as const;
+	const id = state.add({ ...payload, schedule: editedSchedule });
+	const sibling = state.add({ ...payload, text: editedText, schedule: editedSchedule });
+	check(id && sibling && id !== sibling);
+	const manualRequest = request + 3;
+	const futureRequest = manualRequest + 1;
+	const manualRun = `schedule:${id}:manual:${manualRequest}`;
+	const scheduledRun = `schedule:${id}:${at / 1000}`;
+	const siblingRun = `schedule:${sibling}:${at / 1000}`;
+	const child = "delegate:job-smoke-combine";
+	const execution = "job-smoke-browser";
+	const continuation = `decision-continue:${execution}`;
+
+	let tools = state.reportTools;
+	const openApprovals = () =>
+		new Approvals(
+			storage,
+			"synthetic",
+			async () => true,
+			async () => {},
+			unexpected,
+			undefined,
+			undefined,
+			(target, run) => tools.parent(target, run),
+		);
+	let approvals = openApprovals();
+	approvals.setUp();
+	const scope = (run: string) => tools.scope(approvals.scheduleRun(conversation, run));
+	const expectScope = (run: string, expected: Array<string>) => {
+		const actual = scope(run);
+		check(actual?.length === expected.length && expected.every((name) => actual.includes(name)));
+	};
+	const dispatch = (job: string, receiver: ReminderDispatchHost, due: number, source = state) => {
+		const saved = source.get(job);
+		check(saved);
+		return history.dispatchScheduled(job, saved, due, "wall-clock", source, receiver);
+	};
+	const receiver = (report: ReminderDispatchHost["report"]): ReminderDispatchHost => ({
+		message: unexpected,
+		report,
+	});
+
+	// Seed a narrower legacy scope so missing snapshots cannot pass via the legacy fallback.
+	tools.set(id, ["web_search"]);
+	tools.set(id, ["browser_open", "web_search"]);
+	storage.transactionSync(() => history.queueManual(id, manualRequest, at, payload, state));
+	expectScope(manualRun, ["browser_open", "web_search"]);
+	tools.set(sibling, ["web_search"]);
+	await dispatch(
+		sibling,
+		receiver(async (_, run) => expectScope(run, ["web_search"])),
+		at,
+	);
+	tools.set(id, ["browser_open", "web_fetch", "web_search"]);
+
+	try {
+		await dispatch(
+			id,
+			receiver(async (_, run) => {
+				check(run === scheduledRun);
+				expectScope(run, ["browser_open", "web_fetch", "web_search"]);
+				throw interrupted;
+			}),
+			at,
+		);
+		unexpected();
+	} catch (error) {
+		check(error === interrupted);
+	}
+	expectScope(manualRun, ["browser_open", "web_search"]);
+	tools.linkChild(conversation, child, scheduledRun);
+	expectScope(child, ["browser_open", "web_fetch", "web_search"]);
+	await approvals.ask(
+		conversation,
+		[
+			{
+				executionId: execution,
+				run: child,
+				action: "browser_open",
+				summary: "Inspect parcels",
+				input: "{}",
+			},
+		],
+		() => false,
+	);
+	const [approval] = approvals.queue().split(" ");
+
+	let searches = 0;
+	const grants = new UrlGrants(storage.sql);
+	grants.setUp();
+	const { web_search } = bindWebTools(
+		{
+			search: webSearchTool({
+				source: {
+					async search({ query }) {
+						searches++;
+						return { items: [], metadata: { query, requestId: "fixture", latencyMs: 0 } };
+					},
+				},
+			}),
+			page: { fetch: unexpected },
+		},
+		grants,
+		() => true,
+		(name) => allowsReportTool(scope(scheduledRun), name),
+	);
+	const search = () => web_search.execute({ query: originalText }, {});
+	await search();
+	check(searches === 1);
+
+	tools.set(id, ["web_fetch"]);
+	expectScope(manualRun, []);
+	expectScope(scheduledRun, ["web_fetch"]);
+	tools.set(id, null);
+
+	const reopened = new ReminderState(storage, "UTC");
+	tools = reopened.reportTools;
+	approvals = openApprovals();
+	check(tools.setting(id) === null);
+	expectScope(child, ["web_fetch"]);
+	check((await approvals.record(approval, "approve")) === "Approved.");
+	expectScope(continuation, ["web_fetch"]);
+	check(approvals.turnAccess(conversation, continuation) === "browser");
+	check(!allowsReportTool(scope(continuation), "browser_open"));
+	await search().then(unexpected, (error: unknown) => {
+		check(error instanceof Error && error.message === REPORT_TOOL_DENIED);
+	});
+	check(searches === 1);
+
+	let submissions = 0;
+	const verify = (expectedRun: string, expectedScope: Array<string> | null) =>
+		receiver(async (_, run) => {
+			check(run === expectedRun);
+			if (expectedScope === null) {
+				check(scope(run) === null);
+			} else {
+				expectScope(run, expectedScope);
+			}
+			submissions++;
+		});
+	await history.dispatchManual(manualRequest, verify(manualRun, []));
+	await dispatch(id, verify(scheduledRun, ["web_fetch"]), at, reopened);
+	storage.transactionSync(() => history.queueManual(id, futureRequest, at, payload, reopened));
+	await history.dispatchManual(
+		futureRequest,
+		verify(`schedule:${id}:manual:${futureRequest}`, null),
+	);
+	const next = at + 24 * 60 * 60 * 1000;
+	await dispatch(id, verify(`schedule:${id}:${next / 1000}`, null), next, reopened);
+	await dispatch(
+		sibling,
+		verify(`schedule:${sibling}:${next / 1000}`, ["web_search"]),
+		next,
+		reopened,
+	);
+	expectScope(siblingRun, ["web_search"]);
+	check(submissions === 5);
 }
