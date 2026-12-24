@@ -6,7 +6,11 @@ import {
 	containsCredentialFields,
 	CREDENTIAL_BLOCKED,
 } from "./credential-filter.ts";
-import { blockedInstruction, INSTRUCTION_BLOCKED } from "./instruction-scan.ts";
+import {
+	blockedInstruction,
+	blockedInstructionFields,
+	INSTRUCTION_BLOCKED,
+} from "./instruction-scan.ts";
 import { boundedBody } from "./owner-media.ts";
 
 const KEY = "skills:v1";
@@ -14,26 +18,49 @@ const skillName = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
 const MAX_FILE_CHARS = 20_000;
 // All skills share one stored value, which must stay below 2 MB.
 const MAX_STATE_CHARS = 600_000;
+const referencePath = z
+	.string()
+	.max(120)
+	.regex(/^references\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.(?:md|txt)$/u);
+const referencesSchema = z
+	.array(
+		z.object({
+			path: referencePath,
+			content: z
+				.string()
+				.max(4000)
+				.refine((text) => text.trim().length > 0),
+		}),
+	)
+	.max(4)
+	.refine((files) => new Set(files.map(({ path }) => path)).size === files.length, {
+		message: "Reference paths must be unique.",
+	});
+const procedure = z.string().max(MAX_FILE_CHARS).trim().min(1);
 const draftSchema = z.object({
 	name: skillName,
 	description: z.string().trim().min(1).max(120),
-	body: z.string().trim().min(1).max(1200),
+	body: procedure,
 	reason: z.string().trim().min(1).max(240),
+	references: referencesSchema.optional(),
 });
 type Draft = z.infer<typeof draftSchema>;
 type Revision = { id: string; name: string; parent?: string; draft?: Draft };
 type Pending = { id: string; base?: string; draft: Draft };
 type State = { revisions: Array<Revision>; pending: Array<Pending> };
 
-function draftRefusal(draft: Draft, review = false) {
+function draftRefusal(draft: Draft) {
+	if (
+		!procedure.safeParse(draft.body).success ||
+		!referencesSchema.optional().safeParse(draft.references).success
+	) {
+		return "Skill instructions or references exceed the limits or have invalid paths.";
+	}
 	if (containsCredentialFields(draft)) {
 		return CREDENTIAL_BLOCKED;
 	}
-	const { name, description, body, reason } = draft;
-	if (
-		blockedInstruction([name, description, body].join("\n")) ||
-		(review && blockedInstruction(reason))
-	) {
+	const { name, description, body } = draft;
+	if (blockedInstruction([name, description, body].join("\n")) || blockedInstructionFields(draft)) {
 		return INSTRUCTION_BLOCKED;
 	}
 }
@@ -85,11 +112,17 @@ export class Skills {
 	tool() {
 		return tool({
 			description:
-				"List or read active owner-approved procedures. Propose a complete procedure or improvement for owner review. Store personal facts and preferences in Second Brain.",
+				"List or read active owner-approved procedures. Use read_reference with the revision and a path returned by read to load one bundled reference. Propose a complete replacement for owner review, with text files under references/ when needed. Store personal facts and preferences in Second Brain.",
 			inputSchema: z.object({
 				request: z.union([
 					z.object({ operation: z.literal("list") }),
 					z.object({ operation: z.literal("read"), name: skillName }),
+					z.object({
+						operation: z.literal("read_reference"),
+						name: skillName,
+						revision: z.uuid(),
+						path: referencePath,
+					}),
 					draftSchema.extend({ operation: z.literal("propose") }),
 				]),
 			}),
@@ -104,27 +137,42 @@ export class Skills {
 							revision: id,
 						}));
 				}
-				if (request.operation === "read") {
+				if (request.operation === "read" || request.operation === "read_reference") {
 					const revision = current(state, request.name);
-					const refusal = revision?.draft && draftRefusal(revision.draft);
+					const draft = revision?.draft;
+					if (!draft) {
+						return { error: "No active skill by that name." };
+					}
+					const refusal = draftRefusal(draft);
 					if (refusal) {
 						return { error: refusal };
 					}
-					return revision?.draft
-						? { revision: revision.id, procedure: revision.draft.body }
-						: { error: "No active skill by that name." };
+					if (request.operation === "read_reference") {
+						if (revision.id !== request.revision) {
+							return { error: "The skill revision is no longer active. Read the skill again." };
+						}
+						const file = draft.references?.find(({ path }) => path === request.path);
+						return file
+							? { revision: revision.id, path: file.path, content: file.content }
+							: { error: "No reference by that path in this skill." };
+					}
+					const paths = draft.references?.map(({ path }) => path);
+					return {
+						revision: revision.id,
+						procedure: draft.body,
+						...(paths?.length ? { references: paths } : null),
+					};
 				}
-				if (this.isFull(state)) {
-					return { error: "Skill proposal or revision capacity reached." };
-				}
-				const { name, description, body, reason } = request;
-				const draft = { name, description, body, reason };
-				const refusal = draftRefusal(draft, true);
+				const { name, description, body, reason, references } = request;
+				const draft = { name, description, body, reason, references };
+				const refusal = draftRefusal(draft);
 				if (refusal) {
 					return { error: refusal };
 				}
 				const id = this.propose(state, draft);
-				return { pending: id, review: `/skills review ${id}` };
+				return id
+					? { pending: id, review: `/skills review ${id}` }
+					: { error: "Skill proposal or revision capacity reached." };
 			},
 		});
 	}
@@ -176,26 +224,27 @@ export class Skills {
 		}
 		// Read after the download, during which another proposal can arrive.
 		const state = this.state();
-		if (this.isFull(state, text.length)) {
-			return "Skill proposal or revision capacity reached.";
-		}
 		const id = this.propose(state, draft);
-		return this.ownerCommand(`/skills review ${id}`);
+		return id
+			? this.ownerCommand(`/skills review ${id}`)
+			: "Skill proposal or revision capacity reached.";
 	}
 
-	private isFull(state: State, extra = 0) {
-		return (
-			state.pending.length >= 10 ||
-			state.revisions.length >= 64 ||
-			JSON.stringify(state).length + extra > MAX_STATE_CHARS
-		);
+	private save(state: State) {
+		if (JSON.stringify(state).length > MAX_STATE_CHARS) {
+			return false;
+		}
+		this.kv.put(KEY, state);
+		return true;
 	}
 
 	private propose(state: State, draft: Draft) {
+		if (state.pending.length >= 10 || state.revisions.length >= 64) {
+			return;
+		}
 		const id = crypto.randomUUID();
 		state.pending.push({ id, base: current(state, draft.name)?.id, draft });
-		this.kv.put(KEY, state);
-		return id;
+		return this.save(state) ? id : undefined;
 	}
 
 	ownerCommand(command: string) {
@@ -232,7 +281,9 @@ export class Skills {
 				draft: previous?.draft,
 			};
 			state.revisions.push(restored);
-			this.kv.put(KEY, state);
+			if (!this.save(state)) {
+				return "Skill revision capacity reached.";
+			}
 			return restored.draft
 				? `Restored ${credentialFreeName(revision.name)} as revision ${restored.id}.`
 				: `Deactivated ${credentialFreeName(revision.name)}.`;
@@ -244,7 +295,7 @@ export class Skills {
 		}
 		const { draft, base } = proposal;
 		if (action === "review" || action === "approve") {
-			const refusal = draftRefusal(draft, true);
+			const refusal = draftRefusal(draft);
 			if (refusal) {
 				return `${refusal} Use /skills reject ${id}.`;
 			}
@@ -256,6 +307,7 @@ export class Skills {
 				draft.description,
 				draft.reason,
 				draft.body,
+				...(draft.references ?? []).flatMap(({ path, content }) => [path, content]),
 				`/skills approve ${id}`,
 				`/skills reject ${id}`,
 			].join("\n\n");
@@ -272,9 +324,12 @@ export class Skills {
 			return "Use /skills review ID, /skills approve ID, or /skills reject ID.";
 		}
 		state.pending = state.pending.filter((proposal) => proposal.id !== id);
-		this.kv.put(KEY, state);
-		return action === "approve"
+		if (action === "reject") {
+			this.kv.put(KEY, state);
+			return "Rejected proposal.";
+		}
+		return this.save(state)
 			? `Activated ${draft.name} as revision ${id}.`
-			: "Rejected proposal.";
+			: "Skill revision capacity reached.";
 	}
 }

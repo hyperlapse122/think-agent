@@ -95,13 +95,28 @@ The MCP files extension isn't supported. It is an experimental draft that no SDK
 The prompt names the active skills. The assistant can use `skills` to read one on demand,
 or propose a complete replacement with a reason. Ask it to propose an
 improvement after testing a workflow. Store durable user facts, preferences,
-and project knowledge in Second Brain. Skills are short procedural text.
+and project knowledge in Second Brain.
+
+A proposal can include up to 20,000 characters of instructions and four text
+references of up to 4,000 characters each. Give each reference a unique path
+under `references/`, such as `references/packing/checklist.md`. Directory
+and file names use lowercase ASCII letters, digits, hyphens, and underscores.
+Files end in `.md` or `.txt` and each path is at most 120 characters.
+Supply the text of every reference with the proposal. Replacements include
+the entire procedure and the references to keep.
+
+The prompt and skill list show only approved names and descriptions. Reading
+an approved procedure returns its revision ID and reference paths. The
+assistant can then use `read_reference` with that ID and one path to read the
+approved text. An update or undo invalidates the previous ID for new reads.
 
 - `/skills add URL` proposes the skill in a `SKILL.md` file in the [Agent Skills](https://agentskills.io) format.
   Use the raw file's https address. Only this file is imported, up to 20,000 characters, and none of
   the scripts or other files it names. The same command later proposes the newer version.
 - `/skills pending` shows pending proposal IDs.
-- `/skills review ID` displays the full proposal and its reason.
+- `/skills review ID` displays the full procedure, reason, and each
+  reference path and its text. Reviews longer than 4,000 characters arrive
+  as a Telegram attachment.
 - `/skills approve ID` activates the proposal if its base revision still matches.
 - `/skills reject ID` removes a pending proposal.
 - `/skills undo REVISION` takes the current revision ID and restores the previous
@@ -112,8 +127,8 @@ Commands bypass model inference. Approvals and undo persist in the assistant's
 Durable Object and apply to subsequent skill reads. Tool results already sent
 to the model can remain in conversation history. Skills supply text only,
 and change neither host grants nor executable code. The store accepts up to
-10 pending proposals and 64 revision records before requiring maintenance.
-An additional 64 records are reserved for undo.
+10 pending proposals and 64 revision records, with an additional 64 records
+for undo. All records share a 600,000-character limit on serialized storage.
 
 ## When the credential scan blocks a skill
 
