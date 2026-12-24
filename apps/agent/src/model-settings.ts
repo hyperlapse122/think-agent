@@ -8,6 +8,7 @@ type Effort = z.infer<typeof effortSchema>;
 const modelId = z.string().regex(/^[\w./@:-]+$/u);
 const catalogProvider = z.enum(["primary", "fallback"]);
 const overrideModel = z.object({ id: modelId, provider: catalogProvider });
+export type ModelPick = z.infer<typeof overrideModel>;
 const preferencesSchema = z.object({
 	primaryRevision: z.string().optional(),
 	fallbackRevision: z.string().optional(),
@@ -244,9 +245,9 @@ export class ModelSettings {
 		throw new Error("Workers AI model catalog pagination did not complete");
 	}
 
-	catalog(provider: Provider) {
+	catalog(provider: Provider, refresh = false) {
 		const cached = this.cache.get(provider);
-		if (cached && cached.until > Date.now()) {
+		if (!refresh && cached && cached.until > Date.now()) {
 			return cached.result;
 		}
 		const request = provider === "primary" ? this.claudeCatalog() : this.workersCatalog();
@@ -365,6 +366,53 @@ export class ModelSettings {
 		return (await this.resolveOverride("delegation", prefs, this.resolve(prefs))).selection;
 	}
 
+	async reportModelPick(id: string): Promise<ModelPick | undefined> {
+		const provider = /^@(cf|hf)\//u.test(id) ? "fallback" : "primary";
+		const parsed = overrideModel.safeParse({ id, provider });
+		if (parsed.success && (await this.overrideAvailable("schedule", parsed.data, true))) {
+			return parsed.data;
+		}
+	}
+
+	async resolveReport(saved?: ModelPick) {
+		const prefs = this.preferences();
+		const [defaults, available] = await Promise.all([
+			this.resolveOverride("schedule", prefs, this.resolve(prefs)),
+			saved && this.overrideAvailable("schedule", saved),
+		]);
+		return {
+			selection:
+				saved && available ? this.applyOverride(saved, defaults.selection) : defaults.selection,
+			source:
+				saved && available
+					? "Report model"
+					: defaults.saved && !defaults.warning
+						? "Scheduled report default"
+						: "Conversation model",
+			warnings: [
+				...(saved && !available ? [`Report model ${saved.id} is unavailable.`] : []),
+				...(saved && available
+					? []
+					: [defaults.warning, ...defaults.selection.warnings].filter(Boolean)),
+			],
+		};
+	}
+
+	private async overrideAvailable(purpose: ModelPurpose, saved: ModelPick, refresh = false) {
+		const { models } = await this.catalog(saved.provider, refresh);
+		return eligibleModels(models, purpose).some(({ id }) => id === saved.id);
+	}
+
+	private applyOverride(saved: ModelPick, selection: ModelSelection): ModelSelection {
+		return {
+			primary: saved.id,
+			provider: saved.provider === "fallback" ? "workers-ai" : undefined,
+			fallback: selection.fallback,
+			fallbacks: selection.fallbacks,
+			warnings: [],
+		};
+	}
+
 	async delegationModelAvailable({ primary, provider, effort }: ModelSelection) {
 		const catalog = await this.catalog(provider === "workers-ai" ? "fallback" : "primary");
 		const model =
@@ -449,25 +497,19 @@ export class ModelSettings {
 		foreground: Promise<ModelSelection>,
 	): Promise<ModelOverride> {
 		const saved = prefs[purpose];
-		const [selection, catalog] = await Promise.all([
+		const [selection, available] = await Promise.all([
 			foreground,
-			saved && this.catalog(saved.provider),
+			saved && this.overrideAvailable(purpose, saved),
 		]);
 		const revision = prefs[`${purpose}Revision`] ?? "";
 		if (!saved) {
 			return { selection, revision };
 		}
-		if (catalog && eligibleModels(catalog.models, purpose).some(({ id }) => id === saved.id)) {
+		if (available) {
 			return {
 				revision,
 				saved,
-				selection: {
-					primary: saved.id,
-					provider: saved.provider === "fallback" ? "workers-ai" : undefined,
-					fallback: selection.fallback,
-					fallbacks: selection.fallbacks,
-					warnings: [],
-				},
+				selection: this.applyOverride(saved, selection),
 			};
 		}
 		const { label } = modelPurposes[purpose];
@@ -490,12 +532,7 @@ export class ModelSettings {
 		const saved =
 			value === "default" || off ? undefined : overrideModel.safeParse({ id: value, provider });
 		if (saved) {
-			if (
-				!saved.success ||
-				!eligibleModels((await this.catalog(saved.data.provider)).models, purpose).some(
-					({ id }) => id === saved.data.id,
-				)
-			) {
+			if (!saved.success || !(await this.overrideAvailable(purpose, saved.data))) {
 				return `That ${label} model is unavailable. Open /model to choose again.`;
 			}
 		}
