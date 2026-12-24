@@ -33,6 +33,8 @@ import type { Meter, ModelUsage } from "./runs.ts";
 import { completedSkillReviewReply } from "./skill-review.ts";
 import { Memory } from "./second-brain.ts";
 import type { ScheduledReport } from "./reminders.ts";
+import { allowsReportTool, REPORT_TOOL_DENIED, usesReportTools } from "./report-tools.ts";
+import type { ReportToolScope } from "./report-tools.ts";
 import { ReportSkill } from "./report-skill.ts";
 import type { SkillRevision, Skills } from "./skills.ts";
 import { Soul, soulBlock } from "./soul.ts";
@@ -244,9 +246,10 @@ export interface Hub {
 		signal: AbortSignal,
 	): Promise<string>;
 	reportCapability(conversation: string, run: string): Promise<string>;
-	openBrowser(conversation: string, request: BrowserRequest): Promise<string>;
+	openBrowser(conversation: string, request: BrowserRequest, run: string): Promise<string>;
 	taskListAllowed(conversation: string, run: string): Promise<boolean>;
 	readReportSkill(skill: SkillRevision): Promise<ReturnType<Skills["readReportSkill"]>>;
+	reportToolScope(conversation: string, run: string): ReportToolScope | Promise<ReportToolScope>;
 	continuationScheduleRun(conversation: string, run: string): Promise<string | undefined>;
 	/** Writes SOUL.md over the revision `etag`, if the owner started the run. Resolves with the new etag. */
 	saveSoul(
@@ -310,6 +313,7 @@ export abstract class Chat extends Think<Env> {
 	private memory: Memory | undefined;
 	private capabilitySource: string | undefined;
 	private turnModels: { id: string; models: Promise<TurnModels> } | undefined;
+	private toolVisibility?: { run: string; names: Array<string> };
 	private readonly reportSkill = new ReportSkill({
 		metadata: async (run) => (await this.inspectSubmission(run))?.metadata,
 		continuation: async (run) => (await this.hub()).continuationScheduleRun(this.conversation, run),
@@ -348,7 +352,7 @@ export abstract class Chat extends Think<Env> {
 	}
 
 	protected async webContext(run: string): Promise<ChatWebContext> {
-		if (!/^(?:schedule|event|monitor|decision-continue):/u.test(run)) {
+		if (!/^(?:schedule|delegate|event|monitor|decision-continue):/u.test(run)) {
 			return "chat";
 		}
 		const submission = await this.inspectSubmission(run);
@@ -356,7 +360,7 @@ export abstract class Chat extends Think<Env> {
 		if (submission?.metadata?.chat !== undefined) {
 			return "chat";
 		}
-		if (run.startsWith("decision-continue:")) {
+		if (/^(?:delegate|decision-continue):/u.test(run)) {
 			const report = await (await this.hub()).continuationScheduleRun(this.conversation, run);
 			const original = report && (await this.inspectSubmission(report));
 			return original && original.metadata?.chat === undefined ? "report" : "chat";
@@ -386,6 +390,15 @@ export abstract class Chat extends Think<Env> {
 			}
 		}
 		return hub.resolveTurnModels();
+	}
+
+	private async reportToolRefusal(run: string, name: string) {
+		if (usesReportTools(run)) {
+			const scope = await (await this.hub()).reportToolScope(this.conversation, run);
+			if (!allowsReportTool(scope, name)) {
+				return REPORT_TOOL_DENIED;
+			}
+		}
 	}
 
 	async reportSkillRefusal(run: string) {
@@ -530,7 +543,8 @@ export abstract class Chat extends Think<Env> {
 				env: this.env,
 				conversation: this.conversation,
 				hub: () => this.hub(),
-				reportSkillRefusal: (run) => this.reportSkillRefusal(run),
+				actionRefusal: async (run, name) =>
+					(await this.reportSkillRefusal(run)) ?? (await this.reportToolRefusal(run, name)),
 			}),
 			[FILE_EDIT_ACTION]: delegatedEditAction(async (run, requestId, toolCallId) =>
 				(await this.hub()).applyDelegatedEdit(this.conversation, run, requestId, toolCallId),
@@ -561,6 +575,7 @@ export abstract class Chat extends Think<Env> {
 		continuation,
 		trigger,
 	}: TurnContext): Promise<TurnConfig> {
+		this.toolVisibility = undefined;
 		this.capabilitySource = continuation || trigger === "ws-chat" ? undefined : requestId;
 		const hub = await this.hub();
 		const editRun =
@@ -633,17 +648,29 @@ export abstract class Chat extends Think<Env> {
 		) {
 			turnTools.task_list = this.taskList.tool(async () => {
 				const allowed = await hub.taskListAllowed(this.conversation, requestId);
-				return allowed && this.currentRun() === requestId;
+				return (
+					allowed &&
+					this.currentRun() === requestId &&
+					!(await this.reportToolRefusal(requestId, "task_list"))
+				);
 			});
+		}
+		const activeTools = deliveryOnly
+			? []
+			: [...new Set([...Object.keys(tools), ...Object.keys(turnTools)])].filter(
+					(name) => name !== FILE_EDIT_ACTION && webToolVisible(name, webAllowed),
+				);
+		const scope = usesReportTools(requestId)
+			? await hub.reportToolScope(this.conversation, requestId)
+			: null;
+		const names = activeTools.filter((name) => allowsReportTool(scope, name));
+		if (usesReportTools(requestId)) {
+			this.toolVisibility = { run: requestId, names };
 		}
 		return {
 			...(instructions !== system && { instructions }),
 			tools: turnTools,
-			activeTools: deliveryOnly
-				? []
-				: [...new Set([...Object.keys(tools), ...Object.keys(turnTools)])].filter(
-						(name) => name !== FILE_EDIT_ACTION && webToolVisible(name, webAllowed),
-					),
+			activeTools: names,
 			model: createModel(this.env, this.meter(requestId, true), selection),
 			maxOutputTokens: 16_000,
 			maxSteps: MAX_STEPS,
@@ -752,6 +779,21 @@ export abstract class Chat extends Think<Env> {
 			};
 		});
 		const result = changed ? { messages: scanned } : filtered;
+		const run = this.currentRun();
+		const visibility = this.toolVisibility;
+		const activeTools = visibility?.run === run ? visibility.names : undefined;
+		if (activeTools) {
+			const hub = await this.hub();
+			const scope = await hub.reportToolScope(this.conversation, run);
+			const webAllowed = await hub.webToolsEnabled(await this.webContext(run));
+			return {
+				...result,
+				...(instructions !== undefined && { instructions }),
+				activeTools: activeTools.filter(
+					(name) => allowsReportTool(scope, name) && webToolVisible(name, webAllowed),
+				),
+			};
+		}
 		return instructions === undefined ? result : { ...result, instructions };
 	}
 
@@ -774,7 +816,10 @@ export abstract class Chat extends Think<Env> {
 				};
 			}
 		}
-		const refusal = requestId && (await this.reportSkillRefusal(requestId));
+		const refusal =
+			requestId &&
+			((await this.reportSkillRefusal(requestId)) ??
+				(await this.reportToolRefusal(requestId, toolName)));
 		if (refusal) {
 			return { action: "block" as const, reason: refusal };
 		}

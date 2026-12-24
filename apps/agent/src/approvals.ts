@@ -82,6 +82,7 @@ export class Approvals {
 		private open: (conversation: string) => Promise<ApprovalTarget>,
 		private currentConversation?: () => string,
 		private previewSent?: (key: string) => boolean,
+		private parentSchedule?: (conversation: string, run: string) => string | undefined,
 	) {}
 
 	setUp() {
@@ -242,6 +243,9 @@ export class Approvals {
 			this.sql.exec(
 				`INSERT INTO approvals (id, execution, conversation, action, attended, created, expires, schedule_run, file_edit)
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT (execution) DO UPDATE SET schedule_run = excluded.schedule_run
+				WHERE approvals.conversation = excluded.conversation
+				  AND approvals.schedule_run IS NULL AND excluded.schedule_run IS NOT NULL
 				ON CONFLICT DO NOTHING`,
 				fileEdit ? crypto.randomUUID() : crypto.randomUUID().slice(0, 8),
 				executionId,
@@ -556,6 +560,9 @@ export class Approvals {
 				this.decisionFor(conversation, run.slice(CONTINUATION_PREFIX.length))?.schedule_run ??
 				undefined
 			);
+		}
+		if (run.startsWith("delegate:")) {
+			return this.parentSchedule?.(conversation, run);
 		}
 	}
 

@@ -17,6 +17,7 @@ import { mcpAskAction } from "./mcp.ts";
 import type { McpServers } from "./mcp.ts";
 import type { Monitors } from "./monitors.ts";
 import type { reminderTools } from "./reminders.ts";
+import { REPORT_TOOL_DENIED } from "./report-tools.ts";
 import { memoryAdminAction, readSecondBrain, secondBrainReads } from "./second-brain.ts";
 import type { Skills } from "./skills.ts";
 import { checkToolOutput, guardToolOutputs, safeToolError } from "./tool-output.ts";
@@ -25,6 +26,7 @@ import { UrlGrants, webTools } from "./web.ts";
 
 type SharedBindings = WebBindings & {
 	caller: Caller;
+	reportToolAllowed: (name: string) => boolean;
 	access: () => TurnAccess;
 	browsers: BrowserSessions;
 	reminders: (conversation: string, access: () => TurnAccess) => ReturnType<typeof reminderTools>;
@@ -39,6 +41,7 @@ type WebBindings = {
 	env: Env;
 	grants: UrlGrants;
 	webAllowed: () => boolean | Promise<boolean>;
+	reportAllowed?: (name: string) => boolean | Promise<boolean>;
 };
 type ChatBindings = { env: Env; conversation: string; hub: () => Hub | Promise<Hub> };
 type LocalBindings = {
@@ -65,7 +68,8 @@ const capabilities: ReadonlyArray<Capability> = [
 	{
 		shared: ({ web }) => web,
 		namedOutput: ({ env, storage }) => webTools(env, new UrlGrants(storage.sql), () => false),
-		delegate: ({ env, grants, webAllowed }) => webTools(env, grants, webAllowed),
+		delegate: ({ env, grants, webAllowed, reportAllowed }) =>
+			webTools(env, grants, webAllowed, reportAllowed),
 	},
 	{
 		shared: ({ browsers, caller, access }) => ({
@@ -75,8 +79,8 @@ const capabilities: ReadonlyArray<Capability> = [
 			browser: new BrowserSessions(storage.kv, env).tool(conversation, () => false),
 		}),
 		actions: ({ hub, conversation }) => ({
-			browser_open: browserOpenAction(async (request) =>
-				(await hub()).openBrowser(conversation, request),
+			browser_open: browserOpenAction(async (request, run) =>
+				(await hub()).openBrowser(conversation, request, run),
 			),
 		}),
 	},
@@ -112,20 +116,24 @@ const capabilities: ReadonlyArray<Capability> = [
 		shared: ({ skills }) => ({ skills: skills.tool() }),
 	},
 	{
-		shared: ({ memory, web, webAllowed, mcp, workspace }) =>
-			memory
-				? {
-						...directTools(memory.namespaces),
-						codemode: createCodemodeTool({
-							tools: async () => ({
-								...((await webAllowed()) && web),
-								mcp,
-								...createAITools({ workspace }),
-							}),
-							...memory,
-						}),
-					}
-				: {},
+		shared: ({ memory, env, grants, webAllowed, servers, workspace, reportToolAllowed }) => {
+			if (!memory) {
+				return {};
+			}
+			const allowed = (name: string) => reportToolAllowed("codemode") && reportToolAllowed(name);
+			return {
+				...directTools(memory.namespaces),
+				codemode: createCodemodeTool({
+					tools: async () => ({
+						...((await webAllowed()) && webTools(env, grants, webAllowed, allowed)),
+						mcp: servers.tool(allowed),
+						...createAITools({ workspace }),
+					}),
+					...memory,
+					allowed,
+				}),
+			};
+		},
 		delegate: async ({ env: { SECOND_BRAIN: brain } }, names) =>
 			brain && (names === null || names.some((name) => name.startsWith("second_brain__")))
 				? secondBrainReads(brain, await readSecondBrain(() => brain.catalog()))
@@ -154,11 +162,16 @@ const capabilities: ReadonlyArray<Capability> = [
 export function bindSharedTools(bindings: SharedBindings): ToolSet {
 	const bound = {
 		...bindings,
-		web: webTools(bindings.env, bindings.grants, bindings.webAllowed),
-		mcp: bindings.servers.tool(),
+		web: webTools(bindings.env, bindings.grants, bindings.webAllowed, bindings.reportToolAllowed),
+		mcp: bindings.servers.tool(bindings.reportToolAllowed),
 	};
 	return guardToolOutputs(
 		Object.fromEntries(capabilities.flatMap(({ shared }) => Object.entries(shared?.(bound) ?? {}))),
+		(name) => {
+			if (!bindings.reportToolAllowed(name)) {
+				throw new Error(REPORT_TOOL_DENIED);
+			}
+		},
 	);
 }
 
@@ -172,7 +185,7 @@ export function bindLocalTools(bindings: LocalBindings): ToolSet {
 
 export function bindActions(
 	bindings: ChatBindings & {
-		reportSkillRefusal: (run: string) => Promise<string | undefined>;
+		actionRefusal: (run: string, name: string) => Promise<string | undefined>;
 	},
 ): Actions {
 	return Object.fromEntries(
@@ -184,7 +197,7 @@ export function bindActions(
 					async execute(...args: Parameters<typeof config.execute>) {
 						try {
 							const context = args[1];
-							const refusal = await bindings.reportSkillRefusal(context.requestId);
+							const refusal = await bindings.actionRefusal(context.requestId, name);
 							if (refusal) {
 								throw new Error(refusal);
 							}

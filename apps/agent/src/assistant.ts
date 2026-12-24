@@ -76,9 +76,10 @@ import { MCP_CALLBACK_PATH, McpOAuthProvider, refreshKey } from "./mcp-oauth.ts"
 import type { RefreshState } from "./mcp-oauth.ts";
 import { SignInResults, SIGN_IN_FAILURE, SIGN_IN_SUCCESS } from "./mcp-result.ts";
 import { McpApprovals } from "./mcp-approvals.ts";
-import { McpServers, signInMessage } from "./mcp.ts";
+import { mcpReportToolName, McpServers, signInMessage } from "./mcp.ts";
 import type { McpApprovalBinding, McpCall } from "./mcp.ts";
 import { createModel } from "./model.ts";
+import { allowsReportTool, parseReportTools, REPORT_TOOL_DENIED } from "./report-tools.ts";
 import { ModelSettings } from "./model-settings.ts";
 import type { BackgroundModelRun } from "./model-settings.ts";
 import { Monitors, quietUntil } from "./monitors.ts";
@@ -116,6 +117,9 @@ const LAST_OWNER_MESSAGE = "last-owner-message";
 const REMINDER_RETRY = { maxAttempts: 3, baseDelayMs: 1000, maxDelayMs: 5000 };
 const REPORT_BUDGET_USAGE =
 	"Use /reminders budget ID to view a report's cap, add TOKENS to set it, or add clear to remove it.";
+
+const REPORT_TOOLS_USAGE =
+	"Use /reminders tools ID to view the list. Add set TOOL [TOOL ...] to choose tools, none to block all tools, or clear to use the default tools. Find the ID in /reminders.";
 
 // A background turn's ID names what started it, and Think keeps the ID across restarts.
 const ORIGINS = ["schedule", "event", "monitor", "delegate", "client"] as const;
@@ -209,6 +213,7 @@ export class Assistant extends Chat implements Hub {
 		(conversation) => this.open(conversation),
 		() => this.conversations.active(),
 		(key) => this.deliveries.sent(key),
+		(conversation, run) => this.recurring.reportTools.parent(conversation, run),
 	);
 	private readonly mcpApprovals = new McpApprovals(this.approvals, this.servers);
 	private readonly skills = new Skills(this.ctx.storage.kv);
@@ -247,6 +252,10 @@ export class Assistant extends Chat implements Hub {
 					});
 				}
 			},
+		},
+		parentTools: (conversation, run) => {
+			const scope = this.reportToolScope(conversation, run);
+			return scope?.filter((name) => webToolVisible(name, this.webToolsEnabled("report"))) ?? null;
 		},
 		availableTools: async (names) =>
 			Object.keys(
@@ -297,18 +306,19 @@ export class Assistant extends Chat implements Hub {
 				return null;
 			}
 		},
-		combine: async (conversation, work, prompt, filesSelected) => {
+		combine: async (conversation, work, prompt, filesSelected, parent) => {
+			const run = `delegate:${work}`;
+			const report = this.approvals.scheduleRun(conversation, parent);
+			if (report) {
+				this.recurring.reportTools.linkChild(conversation, run, report);
+			}
 			const epoch = this.approvals.mcpEpoch(conversation);
 			if (epoch === undefined || !this.conversations.has(conversation)) {
 				return;
 			}
 			const chat = await this.open(conversation);
 			if (this.conversations.has(conversation) && epoch === this.approvals.mcpEpoch(conversation)) {
-				await chat.startTurn(
-					`delegate:${work}`,
-					prompt,
-					filesSelected ? { origin: "delegate_files" } : undefined,
-				);
+				await chat.startTurn(run, prompt, filesSelected ? { origin: "delegate_files" } : undefined);
 			}
 		},
 	});
@@ -554,6 +564,10 @@ export class Assistant extends Chat implements Hub {
 		return this.skills.readReportSkill(skill);
 	}
 
+	reportToolScope(conversation: string, run: string) {
+		return this.recurring.reportTools.scope(this.approvals.scheduleRun(conversation, run));
+	}
+
 	async continuationScheduleRun(conversation: string, run: string) {
 		return this.approvals.scheduleRun(conversation, run);
 	}
@@ -638,7 +652,15 @@ export class Assistant extends Chat implements Hub {
 		this.runs.countTool(run, name);
 	}
 
+	private checkMcpReportTool(conversation: string, run: string, call: McpCall) {
+		const scope = this.reportToolScope(conversation, run);
+		if (!allowsReportTool(scope, "mcp_ask") || !allowsReportTool(scope, mcpReportToolName(call))) {
+			throw new Error(REPORT_TOOL_DENIED);
+		}
+	}
+
 	prepareMcpApproval(conversation: string, run: string, call: McpCall) {
+		this.checkMcpReportTool(conversation, run, call);
 		return this.mcpApprovals.prepare(conversation, run, call);
 	}
 
@@ -649,7 +671,9 @@ export class Assistant extends Chat implements Hub {
 		binding: McpApprovalBinding,
 		signal: AbortSignal,
 	) {
-		return this.mcpApprovals.dispatch(conversation, run, call, binding, signal);
+		return this.mcpApprovals.dispatch(conversation, run, call, binding, signal, () =>
+			this.checkMcpReportTool(conversation, run, call),
+		);
 	}
 
 	override async clearMessages() {
@@ -658,8 +682,14 @@ export class Assistant extends Chat implements Hub {
 		await this.mcpApprovals.reset(MAIN, () => super.clearMessages());
 	}
 
-	async openBrowser(conversation: string, request: BrowserRequest) {
-		return this.browsers.open(conversation, request);
+	async openBrowser(conversation: string, request: BrowserRequest, run = "") {
+		const authorize = () => {
+			if (!allowsReportTool(this.reportToolScope(conversation, run), "browser_open")) {
+				throw new Error(REPORT_TOOL_DENIED);
+			}
+		};
+		authorize();
+		return this.browsers.open(conversation, request, authorize);
 	}
 
 	async taskListAllowed(conversation: string, run: string) {
@@ -779,6 +809,11 @@ export class Assistant extends Chat implements Hub {
 			return direct && validId && chatId === this.env.TELEGRAM_OWNER_ID
 				? this.reportBudgetCommand(text, messageId)
 				: "Type /reminders budget ID in your private chat.";
+		}
+		if (text && /^\/reminders\s+tools(?:\s|$)/u.test(text)) {
+			return direct && validId && chatId === this.env.TELEGRAM_OWNER_ID
+				? this.reportToolsCommand(text, messageId)
+				: "Type /reminders tools ID in your private chat.";
 		}
 		if (validId && messageId > last) {
 			kv.put(LAST_OWNER_MESSAGE, messageId);
@@ -1648,6 +1683,58 @@ export class Assistant extends Chat implements Hub {
 		});
 	}
 
+	private reportToolsCommand(text: string, messageId: number) {
+		const [, , id, action, ...names] = text.trim().split(/\s+/u);
+		const selected = action === "set" ? parseReportTools(names) : undefined;
+		if (
+			!id ||
+			!REMINDER_ID.test(id) ||
+			(action === "set"
+				? !selected
+				: names.length || (action && action !== "none" && action !== "clear"))
+		) {
+			return REPORT_TOOLS_USAGE;
+		}
+		return this.recurring.mutate(async () => {
+			const local = this.recurring.get(id);
+			const schedule = local
+				? undefined
+				: await this.recurring.findSchedule(this.reminderScheduler, id);
+			const report = local ?? schedule?.payload;
+			if (!report) {
+				return "No reminder or scheduled report matches that ID. Check /reminders.";
+			}
+			if (report.mode !== "report") {
+				return "Tool lists apply to scheduled reports. Find a report ID in /reminders.";
+			}
+			const { kv } = this.ctx.storage;
+			const last = kv.get<number>(LAST_OWNER_MESSAGE) ?? 0;
+			if (action) {
+				if (messageId <= last) {
+					return "This tool change has expired. Send a new /reminders tools command.";
+				}
+				if (schedule && schedule.type !== "cron" && schedule.time * 1000 <= Date.now()) {
+					return `${id} is already due. Check /status jobs ${id}.`;
+				}
+				this.ctx.storage.transactionSync(() => {
+					this.recurring.reportTools.set(id, action === "clear" ? null : (selected ?? []));
+					kv.put(LAST_OWNER_MESSAGE, messageId);
+				});
+			} else if (messageId > last) {
+				kv.put(LAST_OWNER_MESSAGE, messageId);
+			}
+			const saved = this.recurring.reportTools.setting(id);
+			if (saved === null) {
+				return action
+					? `Future runs of ${id} use the default tools.`
+					: `${id} uses the default tools.`;
+			}
+			return saved.length
+				? `Tools selected for ${id}: ${saved.join(", ")}. Existing permissions still apply.`
+				: `No tools are allowed for ${id}.`;
+		});
+	}
+
 	private async reminderCommand(
 		action: string | undefined,
 		id: string | undefined,
@@ -1686,6 +1773,7 @@ export class Assistant extends Chat implements Hub {
 					...rows,
 					"Use /reminders run ID to run a job now, even when paused. Use /reminders reschedule ID WHEN to change timing or /reminders edit ID TEXT to change text. Use /reminders pause ID, /reminders resume ID, or /reminders cancel ID to manage delivery.",
 					REPORT_BUDGET_USAGE,
+					REPORT_TOOLS_USAGE,
 				].join("\n\n"),
 				"reminders.txt",
 			);
@@ -1697,7 +1785,7 @@ export class Assistant extends Chat implements Hub {
 			action !== "edit" &&
 			action !== "reschedule"
 		) {
-			return `Use /reminders to list jobs, or add run ID, reschedule ID WHEN, edit ID TEXT, pause ID, resume ID, or cancel ID. ${REPORT_BUDGET_USAGE}`;
+			return `Use /reminders to list jobs, or add run ID, reschedule ID WHEN, edit ID TEXT, pause ID, resume ID, or cancel ID. ${REPORT_BUDGET_USAGE} ${REPORT_TOOLS_USAGE}`;
 		}
 		const argument = action === "edit" ? " TEXT" : action === "reschedule" ? " WHEN" : "";
 		const usage = `/reminders ${action} ID${argument}`;
@@ -1766,6 +1854,7 @@ export class Assistant extends Chat implements Hub {
 		return {
 			...this.buildTools(
 				{ conversation: MAIN, run: () => this.payer(this.currentRun()) },
+				() => this.currentRun(),
 				await this.readNamespaces(),
 				async () => this.webToolsEnabled(await this.webContext(this.currentRun())),
 			),
@@ -1793,6 +1882,7 @@ export class Assistant extends Chat implements Hub {
 	/** The tools that every conversation has, for one caller. */
 	private buildTools(
 		caller: Caller,
+		run: () => string,
 		withMemory: boolean,
 		webAllowed: () => boolean | Promise<boolean>,
 	): ToolSet {
@@ -1800,6 +1890,8 @@ export class Assistant extends Chat implements Hub {
 			env: this.env,
 			grants: this.grants,
 			caller,
+			reportToolAllowed: (name) =>
+				allowsReportTool(this.reportToolScope(caller.conversation, run()), name),
 			webAllowed,
 			access: () => this.approvals.turnAccess(caller.conversation, caller.run()),
 			browsers: this.browsers,
@@ -1817,6 +1909,7 @@ export class Assistant extends Chat implements Hub {
 	async sharedTools(): Promise<SharedTools> {
 		const tools = this.buildTools(
 			{ conversation: MAIN, run: () => "" },
+			() => "",
 			await this.readNamespaces(),
 			() => false,
 		);
@@ -1843,6 +1936,13 @@ export class Assistant extends Chat implements Hub {
 		abortSignal?: AbortSignal,
 	): Promise<string> {
 		const webAllowed = () => this.webToolsEnabled(webContext);
+		const check = () => {
+			if (!allowsReportTool(this.reportToolScope(conversation, run), name)) {
+				throw new Error(REPORT_TOOL_DENIED);
+			}
+			abortSignal?.throwIfAborted();
+		};
+		check();
 		if (isWebTool(name) && !webAllowed()) {
 			throw new Error(WEB_TOOLS_DISABLED);
 		}
@@ -1851,6 +1951,7 @@ export class Assistant extends Chat implements Hub {
 			(this.namespaces.length > 0 || (await this.readNamespaces()));
 		const offered = this.buildTools(
 			{ conversation, run: () => this.payer(run) },
+			() => run,
 			withMemory,
 			webAllowed,
 		)[name];
@@ -1861,6 +1962,7 @@ export class Assistant extends Chat implements Hub {
 		if (checked && !checked.success) {
 			throw new Error(`Invalid input: ${checked.error.message}`);
 		}
+		check();
 		let result: unknown = await offered.execute(checked ? checked.value : input, {
 			toolCallId: id,
 			messages: [],

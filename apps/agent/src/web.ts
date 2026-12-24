@@ -1,6 +1,7 @@
 import type { WebFetchSource } from "agents/webfetch";
 import { webFetchTool } from "agents/webfetch/ai-sdk";
 import { webSearchTool } from "agents/websearch/ai-sdk";
+import { REPORT_TOOL_DENIED } from "./report-tools.ts";
 import { checkToolOutput } from "./tool-output.ts";
 import { WEB_TOOLS_DISABLED } from "./web-tool-policy.ts";
 import { createBrowserWebFetch } from "./web-fetch.ts";
@@ -52,7 +53,12 @@ export function primarySearch(env: Env) {
 	});
 }
 
-export function webTools(env: Env, grants: UrlGrants, allowed: () => boolean | Promise<boolean>) {
+export function webTools(
+	env: Env,
+	grants: UrlGrants,
+	allowed: () => boolean | Promise<boolean>,
+	reportAllowed?: (name: string) => boolean | Promise<boolean>,
+) {
 	const provider = env.WEB_SEARCH_FALLBACK;
 	const fallback =
 		provider === "ceramic" || provider === "linkup"
@@ -62,6 +68,7 @@ export function webTools(env: Env, grants: UrlGrants, allowed: () => boolean | P
 		{ search: primarySearch(env), page: pageSource(env), fallback },
 		grants,
 		allowed,
+		reportAllowed,
 	);
 }
 
@@ -77,10 +84,14 @@ export function bindWebTools(
 	},
 	grants: UrlGrants,
 	allowed: () => boolean | Promise<boolean>,
+	reportAllowed?: (name: string) => boolean | Promise<boolean>,
 ) {
-	async function authorize(signal?: AbortSignal) {
+	async function authorize(name: string, signal?: AbortSignal) {
 		if (!(await allowed())) {
 			throw new Error(WEB_TOOLS_DISABLED);
+		}
+		if (reportAllowed && !(await reportAllowed(name))) {
+			throw new Error(REPORT_TOOL_DENIED);
 		}
 		signal?.throwIfAborted();
 	}
@@ -98,6 +109,7 @@ export function bindWebTools(
 			if (!fallback) {
 				throw error;
 			}
+			await authorize("web_search", args[1]?.abortSignal);
 			console.warn("The first search provider failed");
 			return fallback.execute(...args);
 		}
@@ -106,7 +118,7 @@ export function bindWebTools(
 		web_search: {
 			...search,
 			execute: async (...args: Parameters<typeof search.execute>) => {
-				await authorize(args[1]?.abortSignal);
+				await authorize("web_search", args[1]?.abortSignal);
 				const result = await find(...args);
 				grants.allow(result.items.map((item) => item.url));
 				return result;
@@ -115,7 +127,7 @@ export function bindWebTools(
 		web_fetch: {
 			...fetchPage,
 			execute: async (...args: Parameters<typeof fetchPage.execute>) => {
-				await authorize(args[1]?.abortSignal);
+				await authorize("web_fetch", args[1]?.abortSignal);
 				if (!grants.has(args[0].url)) {
 					throw new Error("Only exact URLs from the owner or web_search results can be fetched.");
 				}

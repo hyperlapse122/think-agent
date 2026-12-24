@@ -32,6 +32,7 @@ export class McpApprovals {
 		call: McpCall,
 		{ target, decision, reuse }: McpApprovalBinding,
 		signal: AbortSignal,
+		reportCheck?: () => void,
 	) {
 		return this.servers.callApproved(
 			call,
@@ -52,6 +53,7 @@ export class McpApprovals {
 					}
 				}),
 			signal,
+			reportCheck,
 		);
 	}
 

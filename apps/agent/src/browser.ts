@@ -21,7 +21,7 @@ export type BrowserRequest = z.infer<typeof sessionSchema>;
 type Grant = { conversation: string; domains: Array<string>; until: number };
 
 /** Asks for one browser session. The approval covers everything the agent does in it. */
-export function browserOpenAction(open: (request: BrowserRequest) => Promise<string>) {
+export function browserOpenAction(open: (request: BrowserRequest, run: string) => Promise<string>) {
 	return action({
 		description:
 			"Ask the owner for a browser session on named domains, to use pages that need clicks, forms or a sign-in. The turn pauses until the owner decides in Telegram. Read pages with web_fetch instead when that is enough.",
@@ -30,7 +30,7 @@ export function browserOpenAction(open: (request: BrowserRequest) => Promise<str
 		approval: true,
 		approvalRisk: "high",
 		approvalSummary: "Use a browser for 30 minutes, with every click and form on these domains",
-		execute: open,
+		execute: (request, { requestId }) => open(request, requestId),
 	});
 }
 
@@ -70,9 +70,10 @@ export class BrowserSessions {
 		return grant && grant.until > Date.now() ? grant : undefined;
 	}
 
-	async open(conversation: string, { domains }: BrowserRequest) {
+	async open(conversation: string, { domains }: BrowserRequest, authorize?: () => void) {
 		// A running browser keeps the domains that it started with.
 		await this.close();
+		authorize?.();
 		this.kv.put(GRANT_KEY, { conversation, domains, until: Date.now() + SESSION_MS });
 		return `Approved for 30 minutes on ${domains.join(", ")}. Use the browser tool.`;
 	}

@@ -11,6 +11,7 @@ import { parseCodemodeSource } from "@earendil-works/pi-codemode/source";
 import { asSchema, tool } from "ai";
 import type { ToolSet } from "ai";
 import { z } from "zod";
+import { REPORT_TOOL_DENIED } from "./report-tools.ts";
 import { checkToolOutput, guardToolOutputs } from "./tool-output.ts";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -118,37 +119,46 @@ function formatResult(result: CodemodeResult) {
 }
 
 /** What scripts call: each tool checks its arguments as for a model's call, and resolves with text. */
-async function sandboxTools(tools: ToolSet, namespaces: Array<Namespace>) {
+async function sandboxTools(
+	tools: ToolSet,
+	namespaces: Array<Namespace>,
+	allowed: (name: string) => boolean,
+) {
 	const namespaceOf = new Map(
 		namespaces.flatMap((namespace) =>
 			Object.keys(namespace.tools).map((key) => [key, namespace.name]),
 		),
 	);
 	return Promise.all(
-		Object.entries(guardToolOutputs(tools)).flatMap(([key, offered]) =>
-			// No binding for a tool that code can't run.
-			forAISDKTools({ [key]: offered })().map(async (binding) => {
-				const { description, inputSchema } = offered;
-				return {
-					name: binding.name,
-					namespace: namespaceOf.get(binding.name),
-					...(typeof description === "string" && { description }),
-					inputSchema: { ...(await asSchema(inputSchema).jsonSchema) },
-					async execute(args: unknown, { signal }: { signal: AbortSignal }) {
-						const result = await binding.call(
-							scriptArguments.parse(args ?? {}),
-							// The binding reads only the signal.
-							// oxlint-disable-next-line typescript/no-unsafe-type-assertion
-							{ signal } as Parameters<typeof binding.call>[1],
-						);
-						if (result.isError) {
-							throw new Error(result.text);
-						}
-						return result.text;
-					},
-				};
-			}),
-		),
+		Object.entries(guardToolOutputs(tools))
+			.filter(([name]) => allowed(name))
+			.flatMap(([key, offered]) =>
+				// No binding for a tool that code can't run.
+				forAISDKTools({ [key]: offered })().map(async (binding) => {
+					const { description, inputSchema } = offered;
+					return {
+						name: binding.name,
+						namespace: namespaceOf.get(binding.name),
+						...(typeof description === "string" && { description }),
+						inputSchema: { ...(await asSchema(inputSchema).jsonSchema) },
+						async execute(args: unknown, { signal }: { signal: AbortSignal }) {
+							if (!allowed(binding.name)) {
+								throw new Error(REPORT_TOOL_DENIED);
+							}
+							const result = await binding.call(
+								scriptArguments.parse(args ?? {}),
+								// The binding reads only the signal.
+								// oxlint-disable-next-line typescript/no-unsafe-type-assertion
+								{ signal } as Parameters<typeof binding.call>[1],
+							);
+							if (result.isError) {
+								throw new Error(result.text);
+							}
+							return result.text;
+						},
+					};
+				}),
+			),
 	);
 }
 
@@ -160,10 +170,12 @@ export function createCodemodeTool({
 	tools,
 	namespaces,
 	kv,
+	allowed = () => true,
 }: {
 	tools: () => Promise<ToolSet>;
 	namespaces: Array<Namespace>;
 	kv: SyncKvStorage;
+	allowed?: (name: string) => boolean;
 }) {
 	return tool({
 		description: `${CODEMODE_DESCRIPTION}\n\`image()\` isn't supported here.`,
@@ -174,7 +186,7 @@ export function createCodemodeTool({
 			for (const namespace of namespaces) {
 				Object.assign(scriptable, namespace.tools);
 			}
-			const nested = await sandboxTools(scriptable, namespaces);
+			const nested = await sandboxTools(scriptable, namespaces, allowed);
 			const catalog = { tools: nested, namespaces: describeNamespaces(namespaces) };
 			const sandbox = createInlineCodemodeSandbox({
 				tools: nested,
