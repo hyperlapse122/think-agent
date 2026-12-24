@@ -144,6 +144,7 @@ export default defineConfig({
 						"test/migrate.test.ts",
 						"test/checkpoints.test.ts",
 						"test/transcript.test.ts",
+						"test/owner-search.test.ts",
 						"test/mcp.test.ts",
 						"test/mcp-oauth.test.ts",
 						"test/mcp-github-oauth.test.ts",

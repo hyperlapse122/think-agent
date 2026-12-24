@@ -144,14 +144,14 @@ export default {
 				route.capabilityInput !== undefined,
 			);
 			if (reply !== undefined) {
-				const { text, buttons } =
+				const { text, buttons, transcript } =
 					typeof reply === "string" ? { text: reply, buttons: undefined } : reply;
 				const outcome = await sendMessage(env, text, {
 					buttons,
-					kind: "command",
+					kind: transcript ? "transcript" : "command",
 					disablePreview: true,
 				});
-				if (outcome !== "sent") {
+				if (outcome !== "sent" && !transcript) {
 					await assistant.failedReply(route.message, reply, outcome);
 				}
 				return Response.json(

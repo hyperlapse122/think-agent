@@ -42,6 +42,25 @@ export function filterCredentialText(text: string): string {
 	return containsCredential(text) ? CREDENTIAL_BLOCKED : text;
 }
 
+type OwnerSecrets = Partial<
+	Pick<
+		Env,
+		"TELEGRAM_BOT_TOKEN" | "TELEGRAM_WEBHOOK_SECRET" | "OWNER_EVENT_SECRET" | "OWNER_CLIENT_SECRET"
+	>
+>;
+
+export function containsOwnerCredential(text: string, env: OwnerSecrets) {
+	return (
+		containsCredential(text) ||
+		[
+			env.TELEGRAM_BOT_TOKEN,
+			env.TELEGRAM_WEBHOOK_SECRET,
+			env.OWNER_EVENT_SECRET,
+			env.OWNER_CLIENT_SECRET,
+		].some((secret) => secret && text.includes(secret))
+	);
+}
+
 export function containsCredentialFields(value: unknown): boolean {
 	const pending = [value];
 	const seen = new WeakSet<object>();

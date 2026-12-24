@@ -8,6 +8,12 @@ import {
 
 const CONTEXT_CHARS = 300;
 const MAX_RESULTS = 20;
+const OWNER_SCAN_ROWS = 200;
+const OWNER_MAX_ROW_BYTES = 64 * 1024;
+const PAGE_ROWS = 2;
+export const OWNER_SEARCH_HITS = 8;
+export const OWNER_SEARCH_MAX_PAGE = 9;
+const OWNER_NEIGHBOR_ROWS = 40;
 
 type Row = {
 	session_id: string;
@@ -19,9 +25,26 @@ type Row = {
 	created_at: number;
 };
 const COLUMNS = "session_id, id, seq, role, content, content_chunks, created_at";
+const OWNER_COLUMNS = `session_id, id, seq, role, content_chunks, created_at,
+	CASE WHEN content_chunks = 0 AND octet_length(content) <= ${OWNER_MAX_ROW_BYTES}
+		THEN content ELSE '' END AS content`;
+const OWNER_MESSAGES = `type = 'message' AND role IN ('user', 'assistant')
+	AND (role != 'user' OR substr(id, -6) != ':input') AND substr(id, 1, 11) != 'compaction_'`;
 const messageSchema = z.object({
 	parts: z.array(z.looseObject({ type: z.string(), text: z.string().optional() })),
 });
+
+function excerpt(text: string, match = 0, length = 0) {
+	const start = Math.max(0, match - 60);
+	const end =
+		start + (length ? Math.min(CONTEXT_CHARS, Math.max(220, length + 60)) : CONTEXT_CHARS);
+	const body = text
+		.slice(start, end)
+		.toWellFormed()
+		.replaceAll(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ")
+		.trim();
+	return (start > 0 ? "…" : "") + body + (end < text.length ? "…" : "");
+}
 
 /**
  * Searches the stored conversation. Compaction only adds a summary on top, so the original messages
@@ -108,6 +131,99 @@ export class Transcript {
 			}
 		}
 		return results;
+	}
+
+	ownerSearch(session: string, query: string, blocked: (text: string) => boolean) {
+		const wanted = query.toLowerCase();
+		const hits = [];
+		for (const row of this.sql.exec<Row>(
+			`SELECT * FROM (
+				SELECT ${OWNER_COLUMNS}, type FROM cf_agents_session_messages
+				WHERE session_id = ? ORDER BY seq DESC LIMIT ?
+			) WHERE ${OWNER_MESSAGES} ORDER BY seq DESC`,
+			session,
+			OWNER_SCAN_ROWS,
+		)) {
+			const text = row.content ? this.text(row) : "";
+			const at = text.toLowerCase().indexOf(wanted);
+			if (at >= 0 && !blocked(text)) {
+				hits.push({
+					id: row.id,
+					seq: row.seq,
+					at,
+					time: row.created_at,
+					role: row.role,
+					text: excerpt(text, at, wanted.length),
+				});
+			}
+		}
+		return hits.sort((a, b) => b.time - a.time || b.seq - a.seq).slice(0, OWNER_SEARCH_HITS);
+	}
+
+	ownerWindow(
+		session: string,
+		id: string,
+		seq: number,
+		at: number,
+		page: number,
+		blocked: (text: string) => boolean,
+	) {
+		const [anchor] = this.sql
+			.exec<Row>(
+				`SELECT ${OWNER_COLUMNS} FROM cf_agents_session_messages
+				WHERE session_id = ? AND id = ? AND seq = ? AND ${OWNER_MESSAGES}`,
+				session,
+				id,
+				seq,
+			)
+			.toArray();
+		if (!anchor || !anchor.content) {
+			return;
+		}
+		const read = (row: Row) => {
+			const text = row.content ? this.text(row) : "";
+			const match = row.id === anchor.id;
+			return {
+				role: row.role,
+				match,
+				text: blocked(text) ? CREDENTIAL_BLOCKED : excerpt(text, match ? at : 0, match ? 1 : 0),
+			};
+		};
+		const neighbors = (before: boolean) => {
+			const offset = Math.abs(page) * PAGE_ROWS;
+			const rows = [];
+			const order = before ? "DESC" : "ASC";
+			for (const row of this.sql.exec<Row>(
+				`SELECT * FROM (
+					SELECT ${OWNER_COLUMNS}, type FROM cf_agents_session_messages
+					WHERE session_id = ? AND seq ${before ? "<" : ">"} ?
+					ORDER BY seq ${order} LIMIT ?
+				) WHERE ${OWNER_MESSAGES} ORDER BY seq ${order}`,
+				session,
+				seq,
+				OWNER_NEIGHBOR_ROWS,
+			)) {
+				const message = read(row);
+				if (message.text) {
+					rows.push(message);
+				}
+				if (rows.length > offset + PAGE_ROWS) {
+					break;
+				}
+			}
+			return rows.slice(offset);
+		};
+		const before = page <= 0 ? neighbors(true) : [];
+		const after = page >= 0 ? neighbors(false) : [];
+		return {
+			rows: [
+				...before.slice(0, PAGE_ROWS).reverse(),
+				...(page === 0 ? [read(anchor)] : []),
+				...after.slice(0, PAGE_ROWS),
+			].filter(({ text }) => text),
+			older: page > 0 || (page > -OWNER_SEARCH_MAX_PAGE && before.length > PAGE_ROWS),
+			newer: page < 0 || (page < OWNER_SEARCH_MAX_PAGE && after.length > PAGE_ROWS),
+		};
 	}
 
 	count() {

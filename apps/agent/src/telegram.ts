@@ -150,7 +150,7 @@ export function withSafeMarkdown(messenger: MessengerDefinition) {
 }
 
 /** An answer to a command. */
-export type Reply = string | { text: string; buttons: Buttons };
+export type Reply = string | { text: string; buttons: Buttons; transcript?: true };
 
 /** Sends one message to the owner. An `uncertain` one may have arrived, so don't repeat it. */
 export async function sendMessage(
@@ -206,6 +206,9 @@ export async function sendMessage(
 		}
 		return "uncertain";
 	};
+	if (kind === "transcript") {
+		return send(false);
+	}
 	const outcome = await send(true);
 	return outcome === "failed" ? send(false) : outcome;
 }
