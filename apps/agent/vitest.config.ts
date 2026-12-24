@@ -1,6 +1,7 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite-plus";
+import type { ModelSelection } from "./src/model-settings.ts";
 import type { Prices } from "./src/runs.ts";
 import type { ReleaseProfile } from "./test/tool-choice-provider.ts";
 import {
@@ -25,7 +26,7 @@ function worker(
 	config: boolean | string,
 	workers: Array<typeof secondBrain> = [],
 	ownerMedia = "false",
-	extraBindings: Record<string, string | Prices> = {},
+	extraBindings: Record<string, string | Prices | NonNullable<ModelSelection["fallbacks"]>> = {},
 	serviceBindings: Record<string, (request: Request) => Promise<Response>> = {},
 ) {
 	return cloudflareTest({
@@ -161,6 +162,22 @@ export default defineConfig({
 					include: ["test/fallback-canary.test.ts", "test/compaction.test.ts"],
 					testTimeout,
 				},
+			},
+			{
+				plugins: [
+					worker(true, [secondBrain], "false", {
+						SKILL_REVIEW_TOKEN_BUDGET: "12000",
+						ASSISTANT_FALLBACK_ROUTES: [
+							{ provider: "anthropic", id: "claude-review-fallback", tools: false },
+							{ provider: "workers-ai", id: "@cf/test/review-fallback", tools: false },
+						],
+						MODEL_PRICES: {
+							"claude-review-fallback": { input: 1, cached: 1, output: 1 },
+							"@cf/test/review-fallback": { input: 1, cached: 1, output: 1 },
+						},
+					}),
+				],
+				test: { name: "skill-review", include: ["test/skill-review.test.ts"], testTimeout },
 			},
 			{
 				plugins: [worker(true, [secondBrain], "true")],

@@ -37,6 +37,7 @@ import {
 	learnSource,
 	prepareLearningProposal,
 	readLearningSource,
+	SKILL_REVIEW_MAX_BYTES,
 } from "./learn.ts";
 import { Menus } from "./menus.ts";
 import { migrate } from "./migrate.ts";
@@ -220,6 +221,7 @@ export class Assistant extends Chat implements Hub {
 			this.delegations.runningIn(name) +
 			this.approvals.pending().filter(({ conversation }) => conversation === name).length,
 		dropWork: async (name) => {
+			this.cancelSkillReview(name);
 			this.approvals.drop(name);
 			await this.delegations.drop(name);
 			await this.browsers.drop(name);
@@ -229,6 +231,7 @@ export class Assistant extends Chat implements Hub {
 			return this.mcpApprovals.reset(name, clear);
 		},
 		erase: (name) => {
+			this.cancelSkillReview(name);
 			this.approvals.drop(name);
 			return this.dynamicAgents.delete(Conversation, name);
 		},
@@ -504,6 +507,7 @@ export class Assistant extends Chat implements Hub {
 
 	override async clearMessages() {
 		this.cancelLearningFrom(MAIN);
+		this.cancelSkillReview(MAIN);
 		await this.mcpApprovals.reset(MAIN, () => super.clearMessages());
 	}
 
@@ -636,6 +640,7 @@ export class Assistant extends Chat implements Hub {
 					return this.delegations.cancelTask(conversation, id, Number(position));
 				}
 				this.learning?.controller.abort();
+				this.cancelSkillReview();
 				this.cancelAllChats();
 				// A conversation that doesn't start must not keep the others running.
 				await Promise.allSettled(
@@ -696,6 +701,89 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	private learning?: { conversation?: string; controller: AbortController };
+	private skillReview?: { conversation: string; controller: AbortController };
+
+	private cancelSkillReview(conversation?: string) {
+		const review = this.skillReview;
+		if (review && (conversation === undefined || review.conversation === conversation)) {
+			review.controller.abort();
+		}
+	}
+
+	private async reviewCompletedTask(
+		conversation: string,
+		requestId: string,
+		reply: string,
+		answer: string,
+	) {
+		const limit = Number(this.env.SKILL_REVIEW_TOKEN_BUDGET);
+		const epoch = this.approvals.mcpEpoch(conversation);
+		if (
+			!(limit > 0) ||
+			epoch === undefined ||
+			!this.runs.claimSkillReview(requestId) ||
+			this.skillReview
+		) {
+			return;
+		}
+		const controller = new AbortController();
+		const { signal } = controller;
+		this.skillReview = { conversation, controller };
+		const sourceChanged = () =>
+			signal.aborted ||
+			this.approvals.mcpEpoch(conversation) !== epoch ||
+			!this.conversations.has(conversation);
+		try {
+			const request = await (await this.open(conversation)).reviewRequest(reply);
+			const source = { request, answer };
+			if (
+				!request ||
+				new TextEncoder().encode(JSON.stringify(source)).byteLength > SKILL_REVIEW_MAX_BYTES ||
+				learningRefusal(`${request}\n${answer}`, this.env) ||
+				sourceChanged()
+			) {
+				return;
+			}
+			const selection = await this.resolveModels();
+			if (sourceChanged()) {
+				return;
+			}
+			const run = `review:${requestId}`;
+			this.runs.start(run, "skill review");
+			let status: "completed" | "error" = "error";
+			try {
+				await this.skills.importProposal(
+					async () => {
+						const model = createModel(
+							this.env,
+							this.runs.skillReviewMeter(run, limit),
+							{ ...selection, fallback: undefined, fallbacks: undefined },
+							"skill review",
+						);
+						const draft = await draftLearnedSkill(model, source, signal);
+						if ("error" in draft) {
+							if (draft.noSkill) {
+								status = "completed";
+							}
+							return draft;
+						}
+						status = "completed";
+						return { text: draft.text, reason: "Proposed after a completed owner task." };
+					},
+					{
+						stale: "The skill changed during background review.",
+						sourceChanged,
+						scan: (text) => learningRefusal(text, this.env),
+						backgroundReview: true,
+					},
+				);
+			} finally {
+				this.runs.finish(run, signal.aborted ? "aborted" : status);
+			}
+		} finally {
+			this.skillReview = undefined;
+		}
+	}
 
 	private cancelLearningFrom(conversation: string) {
 		if (this.learning?.conversation === conversation) {
@@ -932,7 +1020,7 @@ export class Assistant extends Chat implements Hub {
 		return error && filterCredentialText(error.replaceAll(this.env.TELEGRAM_BOT_TOKEN, "[token]"));
 	}
 
-	async endTurn({ conversation, requestId, status, error, text, waiting }: EndedTurn) {
+	async endTurn({ conversation, requestId, status, error, text, waiting, reviewReply }: EndedTurn) {
 		const message = capabilityMessageId(requestId);
 		const source = message && this.capabilityMessages.get(message);
 		if (source) {
@@ -940,6 +1028,18 @@ export class Assistant extends Chat implements Hub {
 		}
 		const reason = this.safeRunError(error);
 		this.runs.finish(requestId, status, reason);
+		if (
+			reviewReply &&
+			/^(?:messenger|client):/u.test(requestId) &&
+			this.approvals.turnAccess(conversation, requestId) === "owner" &&
+			!waiting.some(({ run }) => run === requestId)
+		) {
+			this.ctx.waitUntil(
+				this.reviewCompletedTask(conversation, requestId, reviewReply, text).catch(() =>
+					console.error("Background skill review failed"),
+				),
+			);
+		}
 		await this.askForApprovals(conversation, waiting);
 		const run = this.runs.get(requestId);
 		if (run?.status === "budget") {

@@ -524,6 +524,7 @@ export class Skills {
 			stale: string;
 			sourceChanged?: () => boolean;
 			scan?: (text: string) => string | undefined;
+			backgroundReview?: boolean;
 		},
 	) {
 		const beforeImport = new Map(latest(this.state()).map(({ name, id }) => [name, id]));
@@ -572,7 +573,26 @@ export class Skills {
 		if (beforeImport.get(name) !== revision?.id) {
 			return options.stale;
 		}
+		const reviewKey = "skill-review:proposed";
+		const reviewed = options.backgroundReview ? (this.kv.get<Array<string>>(reviewKey) ?? []) : [];
+		if (options.backgroundReview) {
+			const terms = skillTerms(draft);
+			const existing = [...this.active(state), ...state.pending.map((entry) => entry.draft)];
+			if (
+				revision ||
+				reviewed.includes(name) ||
+				existing.some(
+					(other) =>
+						other.name === name || other.body === draft.body || overlaps(terms, skillTerms(other)),
+				)
+			) {
+				return "A similar skill was already proposed.";
+			}
+		}
 		const id = this.propose(state, draft);
+		if (id && options.backgroundReview) {
+			this.kv.put(reviewKey, [...reviewed.slice(-127), name]);
+		}
 		return id
 			? this.ownerCommand(`/skills review ${id}`)
 			: "Skill proposal or revision capacity reached.";
