@@ -675,6 +675,82 @@ it("fails the skills probe if procedure reads do not advance usage", async () =>
 });
 
 it.each([
+	"raw import bypasses approval",
+	"overlap discovery omits the imported skill",
+	"consolidation review omits a reference",
+	"consolidation leaves an original readable",
+	"rollback reuses an archived revision",
+])("fails the skills probe when %s", async (fault) => {
+	const { importProposal, ownerCommand, menu, tool } = Skills.prototype;
+	vi.spyOn(Skills.prototype, "importProposal").mockImplementation(async function (
+		this: Skills,
+		...args
+	) {
+		const result = await importProposal.call(this, ...args);
+		const pending = menu.call(this).pending.find(({ name }) => name === "release-manifest");
+		if (fault === "raw import bypasses approval" && pending) {
+			ownerCommand.call(this, `/skills approve ${pending.id}`);
+		}
+		return result;
+	});
+	vi.spyOn(Skills.prototype, "ownerCommand").mockImplementation(function (this: Skills, command) {
+		const result = ownerCommand.call(this, command);
+		if (fault === "overlap discovery omits the imported skill" && command === "/skills overlaps") {
+			return "No overlapping active skills found among unpinned skills.";
+		}
+		if (
+			fault === "consolidation review omits a reference" &&
+			command.startsWith("/skills review ") &&
+			result.includes("Consolidate release-fixture and release-manifest.")
+		) {
+			return result.replace("\n\nCount each parcel once. Keep the labels.", "");
+		}
+		return result;
+	});
+	vi.spyOn(Skills.prototype, "tool").mockImplementation(function (this: Skills) {
+		const definition = tool.call(this);
+		return {
+			...definition,
+			execute: (...args) => {
+				const [{ request }] = args;
+				if (fault === "consolidation leaves an original readable" && request.operation === "read") {
+					const state = menu.call(this);
+					const archived = state.archived.find(({ name }) => name === request.name);
+					if (archived && state.active.some(({ name }) => name === "release-dispatch")) {
+						return { revision: archived.id, procedure: "Still active.", references: [] };
+					}
+				}
+				return definition.execute(...args);
+			},
+		};
+	});
+	let archivedManifest: string | undefined;
+	vi.spyOn(Skills.prototype, "menu").mockImplementation(function (this: Skills) {
+		const state = menu.call(this);
+		if (fault === "rollback reuses an archived revision") {
+			const revision = (archivedManifest ??= state.archived.find(
+				({ name }) => name === "release-manifest",
+			)?.id);
+			if (revision) {
+				state.active = state.active.map((entry) =>
+					entry.name === "release-manifest" ? { ...entry, id: revision } : entry,
+				);
+			}
+		}
+		return state;
+	});
+	const response = await smoke("client-secret", env.RELEASE_SHA, "skills");
+	expect(await response.json()).toEqual({ release: env.RELEASE_SHA, checks: { skills: "failed" } });
+	expect(response.status).toBe(503);
+	await runInDurableObject(exports.SkillSmoke.getByName("skills-smoke"), async (_, { storage }) => {
+		expect(await storage.list()).toEqual(new Map());
+		expect(await storage.getAlarm()).toBeNull();
+	});
+	vi.restoreAllMocks();
+	expect((await smoke("client-secret", env.RELEASE_SHA, "skills")).status).toBe(200);
+});
+
+it.each([
 	"partial review omits the untouched reference",
 	"patch activates before approval",
 	"patch accepts an ambiguous match",
