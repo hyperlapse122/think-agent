@@ -385,6 +385,7 @@ export class Menus {
 				choice("Add skill", "/skills add", { ask: "Send the skill URL." }),
 				choice("Skill usage", "/skills usage"),
 				choice("Archived skills", "/skills archived"),
+				choice("Find overlapping skills", "/skills overlaps"),
 				...pending.map((p) => choice("Review " + p.name, "/skills review " + p.id)),
 				...active.map((p) => choice("Archive " + p.name, "/skills archive " + p.id)),
 				...active.map((p) => choice("Undo " + p.name, "/skills undo " + p.id, { confirm: true })),

@@ -23,6 +23,7 @@ const MAX_FILE_CHARS = 20_000;
 const MAX_STATE_CHARS = 600_000;
 const MAX_APPROVAL_RECORDS = 64;
 const MAX_REVISION_RECORDS = 128;
+const MAX_OVERLAPS = 8;
 const UUID_LENGTH = 36;
 const MAX_SKILL_NAME_LENGTH = 64;
 const staleRevision = "The skill revision is no longer active. Read the skill again.";
@@ -98,6 +99,8 @@ const skillRequest = z
 
 type Draft = z.infer<typeof draftSchema>;
 type Patch = Extract<z.infer<typeof skillRequest>, { operation: "patch" }>;
+type SkillVersion = { name: string; id: string };
+type SkillPair = [SkillVersion, SkillVersion];
 type Revision = {
 	id: string;
 	name: string;
@@ -105,8 +108,16 @@ type Revision = {
 	draft?: Draft;
 	restoredFrom?: string;
 	archived?: true;
+	archivedSources?: SkillPair;
 };
-type Pending = { id: string; base?: string; draft: Draft; editTarget?: string };
+type Pending = {
+	id: string;
+	base?: string;
+	draft: Draft;
+	editTarget?: string;
+	sources?: SkillPair;
+};
+type LoadedSkill = { revision: Revision; contentId: string; draft: Draft };
 type State = { revisions: Array<Revision>; pending: Array<Pending> };
 type Lifecycle = { from: string; id: string; archived: boolean };
 type Usage = { useCount: number; lastUsedAt?: number; pinned: boolean };
@@ -165,6 +176,59 @@ function contentRevision(state: State, revision?: Revision) {
 
 function activeDraft(state: State, revision?: Revision) {
 	return revision?.archived ? undefined : contentRevision(state, revision)?.draft;
+}
+
+function archivedSource({ revision, contentId }: LoadedSkill): Revision {
+	return {
+		id: crypto.randomUUID(),
+		name: revision.name,
+		parent: revision.id,
+		restoredFrom: contentId,
+		archived: true,
+	};
+}
+
+function skillTerms({ name, description }: Draft) {
+	return new Set(
+		`${name} ${description}`
+			.normalize("NFKC")
+			.toLowerCase()
+			.match(/[\p{L}\p{N}]{3,}/gu),
+	);
+}
+
+function overlaps(left: Set<string>, right: Set<string>) {
+	const shared = [...left].filter((term) => right.has(term)).length;
+	return shared >= 2 && shared * 2 >= left.size + right.size - shared;
+}
+
+function combinedDraft(name: string, left: Draft, right: Draft): Draft | { error: string } {
+	const references = new Map<string, string>();
+	for (const { path, content } of [...(left.references ?? []), ...(right.references ?? [])]) {
+		if (references.has(path) && references.get(path) !== content) {
+			return {
+				error: `The reference ${path} differs between the skills. Resolve it in a source skill before consolidating.`,
+			};
+		}
+		references.set(path, content);
+	}
+	if (references.size > 4) {
+		return { error: "A combined skill can contain at most four references." };
+	}
+	const description =
+		left.description === right.description
+			? left.description.slice(0, 120)
+			: `${left.description.slice(0, 58)} / ${right.description.slice(0, 58)}`;
+	return {
+		name,
+		description,
+		body:
+			left.body === right.body
+				? left.body
+				: `## ${left.name}\n\n${left.body}\n\n## ${right.name}\n\n${right.body}`,
+		reason: `Consolidate ${left.name} and ${right.name}.`,
+		references: Array.from(references, ([path, content]) => ({ path, content })),
+	};
 }
 
 function patchedDraft(state: State, { name, revision, path, match, replacement, reason }: Patch) {
@@ -364,7 +428,7 @@ export class Skills {
 				}
 				const editTarget =
 					request.operation === "patch" ? (request.path ?? "instructions") : undefined;
-				const id = this.propose(state, draft, editTarget);
+				const id = this.propose(state, draft, { editTarget });
 				return id
 					? { pending: id, review: `/skills review ${id}` }
 					: { error: "Skill proposal or revision capacity reached." };
@@ -476,13 +540,171 @@ export class Skills {
 		return true;
 	}
 
-	private propose(state: State, draft: Draft, editTarget?: string) {
-		if (state.pending.length >= 10 || state.revisions.length >= MAX_APPROVAL_RECORDS) {
+	private propose(state: State, draft: Draft, details?: Pick<Pending, "editTarget" | "sources">) {
+		const revisionsNeeded = details?.sources ? 3 : 1;
+		if (
+			state.pending.length >= 10 ||
+			state.revisions.length + revisionsNeeded > MAX_APPROVAL_RECORDS
+		) {
 			return;
 		}
 		const id = crypto.randomUUID();
-		state.pending.push({ id, base: current(state, draft.name)?.id, draft, editTarget });
+		state.pending.push({ id, base: current(state, draft.name)?.id, draft, ...details });
 		return this.save(state) ? id : undefined;
+	}
+
+	private findOverlaps(state: State) {
+		const eligible = this.active(state)
+			.filter((draft) => !this.usage(draft.name).pinned && !draftRefusal(draft))
+			.toSorted((left, right) => left.name.localeCompare(right.name, "en"))
+			.map((draft) => ({ ...draft, terms: skillTerms(draft) }));
+		const pairs: Array<string> = [];
+		for (const [index, left] of eligible.entries()) {
+			for (const right of eligible.slice(index + 1)) {
+				if (overlaps(left.terms, right.terms)) {
+					pairs.push(
+						`${left.name} + ${right.name}\n/skills consolidate ${left.id} ${right.id} NEW_NAME`,
+					);
+				}
+				if (pairs.length === MAX_OVERLAPS) {
+					break;
+				}
+			}
+			if (pairs.length === MAX_OVERLAPS) {
+				break;
+			}
+		}
+		return pairs.length
+			? [
+					"Potential overlaps. Replace NEW_NAME with the name of the combined skill.",
+					...pairs,
+				].join("\n\n")
+			: "No overlapping active skills found among unpinned skills.";
+	}
+
+	private consolidationSources(state: State, sources: SkillPair) {
+		const load = ({ name, id }: SkillVersion): LoadedSkill | { error: string } => {
+			const revision = current(state, name);
+			const content = contentRevision(state, revision);
+			if (revision?.id !== id || revision.archived || !content?.draft) {
+				return { error: "A source skill changed. Run /skills overlaps to find current revisions." };
+			}
+			if (this.usage(name).pinned) {
+				return { error: "A source skill is pinned. Choose two unpinned skills." };
+			}
+			const refusal = draftRefusal(content.draft);
+			return refusal
+				? { error: refusal }
+				: { revision, contentId: content.id, draft: content.draft };
+		};
+		const left = load(sources[0]);
+		if ("error" in left) {
+			return left;
+		}
+		const right = load(sources[1]);
+		return "error" in right ? right : { left, right };
+	}
+
+	private proposeConsolidation(state: State, first?: string, second?: string, name?: string) {
+		if (!first || !second || !name) {
+			return "Use /skills consolidate FIRST_REVISION SECOND_REVISION NEW_NAME. Find revisions with /skills overlaps.";
+		}
+		if (!skillName.safeParse(name).success) {
+			return "Choose a new skill name using lowercase letters, digits, and hyphens. Start with a letter and use at most 64 characters.";
+		}
+		if (first === second) {
+			return "Choose two different active skill revisions.";
+		}
+		if (current(state, name) || state.pending.some(({ draft }) => draft.name === name)) {
+			return "That skill name is already in use. Choose a new name.";
+		}
+		const active = latest(state);
+		const left = active.find(({ id, archived }) => id === first && !archived);
+		const right = active.find(({ id, archived }) => id === second && !archived);
+		if (!left || !right) {
+			return "Use two active revision IDs from /skills overlaps or /skills usage.";
+		}
+		const sources: SkillPair = [
+			{ name: left.name, id: first },
+			{ name: right.name, id: second },
+		];
+		const loaded = this.consolidationSources(state, sources);
+		if ("error" in loaded) {
+			return loaded.error;
+		}
+		const draft = combinedDraft(name, loaded.left.draft, loaded.right.draft);
+		if ("error" in draft) {
+			return draft.error;
+		}
+		const refusal = draftRefusal(draft);
+		if (refusal) {
+			return refusal;
+		}
+		const id = this.propose(state, draft, { sources });
+		return id
+			? `Consolidation proposed. Use /skills review ${id}.`
+			: "Skill proposal or revision capacity reached.";
+	}
+
+	private approveConsolidation(state: State, proposal: Pending, sources: SkillPair) {
+		const loaded = this.consolidationSources(state, sources);
+		if ("error" in loaded) {
+			return `${loaded.error} Use /skills reject ${proposal.id}.`;
+		}
+		if (state.revisions.length + 3 > MAX_APPROVAL_RECORDS) {
+			return "Skill revision capacity reached.";
+		}
+		const left = archivedSource(loaded.left);
+		const right = archivedSource(loaded.right);
+		const { id, draft } = proposal;
+		state.revisions.push(left, right, {
+			id,
+			name: draft.name,
+			draft,
+			archivedSources: [
+				{ name: left.name, id: left.id },
+				{ name: right.name, id: right.id },
+			],
+		});
+		state.pending = state.pending.filter(
+			(entry) =>
+				entry.id !== id && entry.draft.name !== left.name && entry.draft.name !== right.name,
+		);
+		return this.save(state)
+			? `Activated ${draft.name} and archived ${left.name} and ${right.name}. Use /skills undo ${id} to restore both originals.`
+			: "Skill revision capacity reached.";
+	}
+
+	private undoConsolidation(state: State, revision: Revision, sources: SkillPair) {
+		if (this.usage(revision.name).pinned) {
+			return "The combined skill is pinned. Unpin it in /skills usage before undoing consolidation.";
+		}
+		if (state.revisions.length + 3 > MAX_REVISION_RECORDS) {
+			return "Skill revision capacity reached.";
+		}
+		const restored: Array<Revision> = [];
+		for (const { name, id } of sources) {
+			const archived = current(state, name);
+			const content = contentRevision(state, archived);
+			if (archived?.id !== id || !archived.archived || !content?.draft) {
+				return "One of the original skills changed after consolidation. Undo would overwrite that change.";
+			}
+			const refusal = draftRefusal(content.draft);
+			if (refusal) {
+				return refusal;
+			}
+			const original = state.revisions.find(({ id }) => id === archived.parent);
+			restored.push({
+				id: crypto.randomUUID(),
+				name,
+				parent: original?.parent,
+				restoredFrom: content.id,
+			});
+		}
+		state.revisions.push(...restored, { id: crypto.randomUUID(), name: revision.name });
+		return this.save(state, false)
+			? `Restored ${sources[0].name} and ${sources[1].name}. Deactivated ${revision.name}.`
+			: "Skill revision capacity reached.";
 	}
 
 	private changeLifecycle(state: State, action: "archive" | "restore", id: string) {
@@ -512,8 +734,8 @@ export class Skills {
 			: `Restored ${name} as revision ${change.id}.`;
 	}
 
-	ownerCommand(command: string) {
-		const [, action, id, extra] = command.trim().split(/\s+/u);
+	ownerCommand(command: string): string {
+		const [, action, id, extra, name, trailing] = command.trim().split(/\s+/u);
 		if (action === "usage" && !id) {
 			return (
 				this.usageMenu()
@@ -532,6 +754,12 @@ export class Skills {
 			);
 		}
 		const state = this.state();
+		if (action === "overlaps" && !id) {
+			return this.findOverlaps(state);
+		}
+		if (action === "consolidate" && !trailing) {
+			return this.proposeConsolidation(state, id, extra, name);
+		}
 		if (action === "archived" && !id) {
 			return (
 				archivedSkills(state)
@@ -547,7 +775,7 @@ export class Skills {
 			);
 		}
 		if (!id || extra) {
-			return "Use /skills usage, /skills pin REVISION, /skills unpin REVISION, /skills pending, /skills add URL, /skills review ID, /skills approve ID, /skills reject ID, /skills undo REVISION, /skills archive REVISION, /skills archived, or /skills restore REVISION.";
+			return "Use /skills overlaps, /skills usage, /skills pin REVISION, /skills unpin REVISION, /skills pending, /skills add URL, /skills review ID, /skills approve ID, /skills reject ID, /skills undo REVISION, /skills archive REVISION, /skills archived, or /skills restore REVISION.";
 		}
 
 		if (action === "pin" || action === "unpin") {
@@ -569,6 +797,10 @@ export class Skills {
 			const revision = state.revisions.find((revision) => revision.id === id);
 			if (!revision || current(state, revision.name)?.id !== id || !activeDraft(state, revision)) {
 				return "Use the active revision ID to undo that skill.";
+			}
+			const sources = contentRevision(state, revision)?.archivedSources;
+			if (sources) {
+				return this.undoConsolidation(state, revision, sources);
 			}
 			if (state.revisions.length >= MAX_REVISION_RECORDS) {
 				return "Skill revision capacity reached.";
@@ -601,11 +833,17 @@ export class Skills {
 		if (!proposal) {
 			return "That proposal is no longer pending.";
 		}
-		const { draft, base, editTarget } = proposal;
+		const { draft, base, editTarget, sources } = proposal;
 		if (action === "review" || action === "approve") {
 			const refusal = draftRefusal(draft);
 			if (refusal) {
 				return `${refusal} Use /skills reject ${id}.`;
+			}
+			if (action === "review" && sources) {
+				const loaded = this.consolidationSources(state, sources);
+				if ("error" in loaded) {
+					return `${loaded.error} Use /skills reject ${id}.`;
+				}
 			}
 		}
 		if (action === "review") {
@@ -614,6 +852,12 @@ export class Skills {
 				draft.name,
 				draft.description,
 				draft.reason,
+				...(sources
+					? [
+							"Approval activates the combined skill and archives these two originals. Undo restores both originals.",
+							...sources.map(({ name, id }) => `${name} ${id}`),
+						]
+					: []),
 				...(editTarget ? [`Edit target: ${editTarget}`] : []),
 				draft.body,
 				...(draft.references ?? []).flatMap(({ path, content }) => [path, content]),
@@ -624,6 +868,9 @@ export class Skills {
 		if (action === "approve") {
 			if (current(state, draft.name)?.id !== base) {
 				return "The skill changed since this proposal. Reject it and request a new proposal.";
+			}
+			if (sources) {
+				return this.approveConsolidation(state, proposal, sources);
 			}
 			if (state.revisions.length >= MAX_APPROVAL_RECORDS) {
 				return "Skill revision capacity reached.";
