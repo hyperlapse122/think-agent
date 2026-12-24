@@ -331,6 +331,12 @@ The workspace delegation fixture writes synthetic files to the Think Workspace i
 
 The individual cancellation fixture uses the shipped delegation logic and SQLite storage in the Skills scratch object. It denies a stop from another conversation, interrupts the selected child’s stop, and reopens the parent over the same database to retry it. The owner report retains the original task positions and records the synthetic tool history for the stopped task. Late results and repeated completion callbacks leave one combined delivery containing the successful and failed siblings. Child launch, stop, tool evidence, and delivery are synthetic. The local delivery callback deduplicates by work ID to model the combining turn’s delivery contract. The fixture uses no owner data, provider generation, or network calls. Offline fault tests verify a failed verdict, removal of scratch storage and its alarm, and a successful rerun.
 
+The background review fixture runs repeated multi-step tasks through the AI SDK with a synthetic model. It stores the completed turns in scratch SQLite and calls the same review code as the assistant. A low review allowance blocks drafting while the foreground task still completes. Replay of a completed turn makes no second model call, and repeated work produces at most one proposal for a procedure.
+
+The fixture checks that pending and rejected skills stay out of the runtime catalog and cannot be read. After explicit approval, a later AI SDK turn reads the exact revision and procedure through the shipped `skills` tool. Archiving removes that access. Resetting the source during generation discards the in-flight draft. Offline fault tests require HTTP 503, scratch storage and alarm cleanup, and a successful rerun after each fault is removed.
+
+The fixture supplies synthetic chat messages, model selection, usage, and owner commands. It exercises transcript lookup, review admission and accounting, and skill approval and retrieval. Live provider routing, model judgment, and Telegram delivery are outside this probe. It uses no owner data, network calls, or release model budget.
+
 To rerun the probe alone, use the checkpoint command above with the header `Accept: application/vnd.think-agent.skills-smoke+json`. HTTP 200 returns `{"release":"<release-sha>","checks":{"skills":"ok"}}`. HTTP 503 returns the same fields with `"skills":"failed"`. Deploy validates the expected release and the exact response shape before it records the release and verdict in the log and step summary.
 
 ### Production fallback acceptance
