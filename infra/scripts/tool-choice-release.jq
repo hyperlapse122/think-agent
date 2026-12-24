@@ -1,4 +1,4 @@
-(map(.scenario) | sort) == ["control-1", "control-2", "memory-correction", "memory-isolation", "memory-recall", "page-1", "page-2", "skill-use"] and
+(map(.scenario) | sort) == ["control-1", "control-2", "delegation", "memory-correction", "memory-isolation", "memory-recall", "page-1", "page-2", "skill-use"] and
 all(.[]; .verdict == "pass") and
 all(.[] | select(.scenario | IN("memory-recall", "memory-isolation"));
   .requests == 1 and .recalled == (.scenario == "memory-recall") and
@@ -16,4 +16,12 @@ all(.[] | select(.scenario == "memory-correction");
   (.provider | map(.spend.reserved) == [34260000, 34160000, 32820000] and all(.[];
     .stage == "generation" and .http == 200 and
     (.spend.actual | type == "number") and .spend.actual <= .spend.reserved and
-    .spend.committed <= 210000000)))
+    .spend.committed <= 210000000))) and
+all(.[] | select(.scenario == "delegation");
+  .assertion == null and .requests == 5 and .delegated == true and .scoped == true and
+  .childResult == true and .completions == 1 and
+  (.provider | map(.spend.reserved) == [31560000, 31560000, 6280000, 6280000, 31560000] and all(.[];
+    .stage == "generation" and .http == 200 and (.counted | type == "number" and . > 0 and . <= 11600) and
+    (.spend.actual | type == "number" and . > 0) and .spend.actual <= .spend.reserved and
+    (.spend.committed | type == "number") and .spend.committed <= 210000000) and
+    all(.[2:4][]; .counted <= 2000)))

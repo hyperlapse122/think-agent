@@ -197,6 +197,17 @@ export default defineConfig({
 			},
 			{
 				plugins: [
+					worker("test/memory-off.config.ts", [], "false", releaseModel, provider("delegation")),
+				],
+				test: {
+					name: "release-delegation",
+					include: ["test/release-delegation.test.ts"],
+					env: liveEnv,
+					sequence: { groupOrder: 4 },
+				},
+			},
+			{
+				plugins: [
 					worker("test/memory-off.config.ts", [], "false", {
 						OWNER_CLIENT_SECRET: "",
 						ASSISTANT_FALLBACK_MODEL: "@cf/test/fallback",

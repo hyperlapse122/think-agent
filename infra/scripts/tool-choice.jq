@@ -16,22 +16,29 @@ def diagnostic:
 def memory: .scenario | IN("memory-recall", "memory-isolation");
 def skill: .scenario == "skill-use";
 def correction: .scenario == "memory-correction";
+def delegation: .scenario == "delegation";
 
 map(select(
-  ((.scenario | IN("page-1", "page-2", "control-1", "control-2")) or memory or correction or skill) and
+  ((.scenario | IN("page-1", "page-2", "control-1", "control-2")) or memory or correction or skill or delegation) and
   (.verdict | IN("pass", "fail")) and
   .model == "claude-sonnet-5-6" and .release == $release and
   (.date | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$")) and
   (.requests | count) and
-  (if memory then (.recalled | type == "boolean") elif correction then true elif skill then all(.loaded, .isolated; type == "boolean") else (.webFetches | count) end) and
+  (if memory then (.recalled | type == "boolean")
+   elif correction then true
+   elif skill then all(.loaded, .isolated; type == "boolean")
+   elif delegation then all(.delegated, .scoped, .childResult; type == "boolean") and (.completions | count)
+   else (.webFetches | count) end) and
   all(.input, .cached, .output; optional_count) and
   (.assertion | IN(null, "setup", "delivery", "transport", "run", "status", "answer",
                    "model", "usage", "tools", "page", "search", "requests", "retrieval", "isolation",
-                   "restart", "workspace", "write", "deprecation", "provenance", "skill-load"))
+                   "restart", "workspace", "write", "deprecation", "provenance", "skill-load",
+                   "delegation", "scope", "child-result", "completion"))
 ) | {
   scenario, verdict, model, release, date, requests, input, cached, output,
   assertion, provider: (.provider | map(diagnostic))
-} + (if memory then {recalled} elif skill then {loaded, isolated} elif correction then {
+} + (if memory then {recalled} elif skill then {loaded, isolated}
+elif delegation then {delegated, scoped, childResult, completions} elif correction then {
   operation: (if (.operation | IN("codemode", "discovery", "error", "other")) then .operation else null end),
   writes: (if (.writes | type == "object" and (.remembered | count) and (.deprecated | count))
            then (.writes | {remembered, deprecated}) else null end)
