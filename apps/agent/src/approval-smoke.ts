@@ -13,6 +13,29 @@ const ACTION = "count_effect";
 const OWNER = 1;
 const CLEANUP_SECONDS = 60;
 
+export const approvalStages = [
+	"release",
+	"identity",
+	"alarm",
+	"reset",
+	"setup",
+	"submit",
+	"park",
+	"notice",
+	"queue",
+	"authorization",
+	"expired",
+	"approved",
+	"rejected",
+	"decision",
+	"apply",
+	"settle",
+	"effects",
+	"replay",
+	"cleanup",
+] as const;
+type ApprovalStage = (typeof approvalStages)[number];
+
 type LocalModel = Extract<LanguageModel, { specificationVersion: "v4" }>;
 type ModelChunk =
 	Awaited<ReturnType<LocalModel["doStream"]>>["stream"] extends ReadableStream<infer Chunk>
@@ -125,25 +148,25 @@ async function waitFor<T>(read: () => Promise<T>, ready: (value: T) => boolean, 
 }
 
 export class ApprovalSmoke extends Agent<Env> {
-	private current?: Promise<boolean>;
+	private current?: Promise<boolean | ApprovalStage>;
 
-	async run(release: string) {
-		if (
-			!release ||
-			release !== this.env.RELEASE_SHA ||
-			(this.name !== SESSION && this.name !== MCP_GRANT_SMOKE)
-		) {
-			return false;
+	async run(release: string, diagnose = false) {
+		if (!release || release !== this.env.RELEASE_SHA) {
+			return diagnose ? "release" : false;
+		}
+		if (this.name !== SESSION && this.name !== MCP_GRANT_SMOKE) {
+			return diagnose ? "identity" : false;
 		}
 		this.current ??= this.runOnce().finally(() => {
 			this.current = undefined;
 		});
-		return this.current;
+		const result = await this.current;
+		return diagnose ? result : result === true;
 	}
 
 	async clearInterruptedFixture() {
 		this.current ??= this.clearFixture()
-			.then(() => false)
+			.then(() => "cleanup" as const)
 			.finally(() => {
 				this.current = undefined;
 			});
@@ -165,21 +188,29 @@ export class ApprovalSmoke extends Agent<Env> {
 	}
 
 	private async runOnce() {
-		const cleanup = await this.schedule(CLEANUP_SECONDS, "clearInterruptedFixture", null);
+		const progress: { stage: ApprovalStage } = { stage: "alarm" };
 		try {
-			await this.clearFixture();
-			return this.name === MCP_GRANT_SMOKE
-				? await exerciseMcpGrants(this.ctx.storage)
-				: await this.exercise();
+			const cleanup = await this.schedule(CLEANUP_SECONDS, "clearInterruptedFixture", null);
+			try {
+				progress.stage = "reset";
+				await this.clearFixture();
+				return this.name === MCP_GRANT_SMOKE
+					? await exerciseMcpGrants(this.ctx.storage)
+					: await this.exercise(progress);
+			} catch {
+				return progress.stage;
+			} finally {
+				progress.stage = "cleanup";
+				await this.clearFixture();
+				await this.cancelSchedule(cleanup.id);
+			}
 		} catch {
-			return false;
-		} finally {
-			await this.clearFixture();
-			await this.cancelSchedule(cleanup.id);
+			return progress.stage;
 		}
 	}
 
-	private async exercise() {
+	private async exercise(progress: { stage: ApprovalStage }): Promise<true | ApprovalStage> {
+		progress.stage = "setup";
 		const chat = await this.dynamicAgents.get(ApprovalSmokeFacet, SESSION);
 		const deadline = Date.now() + 12_000;
 		const decisions: Array<ApprovalDecision> = [];
@@ -215,6 +246,7 @@ export class ApprovalSmoke extends Agent<Env> {
 
 		let effects = 0;
 		for (const expected of ["rejected", "expired", "approved"] as const) {
+			progress.stage = "submit";
 			await chat.submitMessages(
 				[
 					{
@@ -225,6 +257,7 @@ export class ApprovalSmoke extends Agent<Env> {
 				],
 				{ submissionId: expected },
 			);
+			progress.stage = "park";
 			const parked = await waitFor(
 				() => chat.snapshot(),
 				({ waiting, idle }) => waiting.length > 0 || idle,
@@ -235,9 +268,11 @@ export class ApprovalSmoke extends Agent<Env> {
 				parked.waiting[0]?.action !== ACTION ||
 				parked.effects !== effects
 			) {
-				return false;
+				return progress.stage;
 			}
+			progress.stage = "notice";
 			await approvals.askFor(SESSION, parked.waiting, () => true);
+			progress.stage = "queue";
 			const [row, extra] = approvals.pending();
 			const [notice, extraNotice] = notices.splice(0);
 			const approve = `approve:${row?.id}`;
@@ -251,28 +286,35 @@ export class ApprovalSmoke extends Agent<Env> {
 				buttons?.length !== 2 ||
 				buttons[0] !== approve ||
 				buttons[1] !== reject ||
-				approvals.queue() !== `${row.id} ${ACTION}` ||
+				approvals.queue() !== `${row.id} ${ACTION}`
+			) {
+				return progress.stage;
+			}
+			progress.stage = "authorization";
+			if (
 				(await press(approve, OWNER + 1)) !== undefined ||
 				(await press(approve, OWNER, "group")) !== undefined ||
 				decisions.length !== 0 ||
 				approvals.queue() !== `${row.id} ${ACTION}`
 			) {
-				return false;
+				return progress.stage;
 			}
 
+			progress.stage = expected;
 			if (expected === "expired") {
 				this.ctx.storage.sql.exec("UPDATE approvals SET expires = 0 WHERE id = ?", row.id);
 				if ((await press(approve)) !== "Expired. Ask for it again." || decisions.length !== 0) {
-					return false;
+					return progress.stage;
 				}
 				await approvals.askFor(SESSION, [], () => true);
 			} else {
 				const result = await press(expected === "approved" ? approve : reject);
 				if (result !== (expected === "approved" ? "Approved." : "Rejected.")) {
-					return false;
+					return progress.stage;
 				}
 			}
 
+			progress.stage = "decision";
 			const [decision, extraDecision] = decisions.splice(0);
 			if (
 				!decision ||
@@ -282,14 +324,17 @@ export class ApprovalSmoke extends Agent<Env> {
 				approvals.pending().length !== 0 ||
 				(await chat.snapshot()).effects !== effects
 			) {
-				return false;
+				return progress.stage;
 			}
+			progress.stage = "apply";
 			await approvals.apply(decision);
+			progress.stage = "settle";
 			const settled = await waitFor(
 				() => chat.snapshot(),
 				({ waiting, idle }) => waiting.length === 0 && idle,
 				deadline,
 			);
+			progress.stage = "effects";
 			effects += expected === "approved" ? 1 : 0;
 			if (
 				settled.effects !== effects ||
@@ -297,13 +342,14 @@ export class ApprovalSmoke extends Agent<Env> {
 				(await press(reject)) !== `Already ${decision.decision}.` ||
 				decisions.length !== 0
 			) {
-				return false;
+				return progress.stage;
 			}
+			progress.stage = "replay";
 			// The production scheduler can retry the same persisted decision.
 			await approvals.apply(decision);
 			const replayed = await chat.snapshot();
 			if (replayed.effects !== effects || replayed.waiting.length !== 0 || !replayed.idle) {
-				return false;
+				return progress.stage;
 			}
 		}
 		return true;

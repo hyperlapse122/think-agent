@@ -4,7 +4,7 @@ import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } fro
 import { env, exports } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
-import { ApprovalSmokeFacet } from "../src/approval-smoke.ts";
+import { ApprovalSmoke, ApprovalSmokeFacet } from "../src/approval-smoke.ts";
 import { Approvals } from "../src/approvals.ts";
 import { Checkpoints } from "../src/checkpoints.ts";
 import { ConversationSmokeFacet } from "../src/conversation-smoke.ts";
@@ -1218,6 +1218,63 @@ it("denies unauthorized and stale approval smoke before consulting the approval 
 	expect(ask).not.toHaveBeenCalled();
 });
 
+it("reports object release skew once without touching the fixture", async () => {
+	const fixture = await approvalFixture();
+	expect(await fixture.run("stale")).toBe(false);
+	const run = ApprovalSmoke.prototype.run;
+	const calls = vi.spyOn(ApprovalSmoke.prototype, "run").mockImplementationOnce(function (
+		this: ApprovalSmoke,
+		...args
+	) {
+		args[0] = "other-release";
+		return run.apply(this, args);
+	});
+	const response = await approvalSmoke();
+	expect(response.status).toBe(503);
+	expect(await response.json()).toEqual({
+		release: env.RELEASE_SHA,
+		checks: { approvals: "failed" },
+		stage: "release",
+	});
+	expect(calls).toHaveBeenCalledTimes(1);
+	await expectApprovalFixtureClean();
+});
+
+it.each([false, "private detail", new Error("private failure")])(
+	"fails closed on an unrecognized approval RPC result or exception",
+	async (result) => {
+		const calls = vi.fn(async () => {
+			if (result instanceof Error) {
+				throw result;
+			}
+			return result;
+		});
+		const request = new Request("https://agent.test/owner/smoke", {
+			headers: {
+				authorization: "Bearer client-secret",
+				"if-match": `"${env.RELEASE_SHA}"`,
+				accept: "application/vnd.think-agent.approvals-smoke+json",
+			},
+		});
+		const response = await smokeCheck(request, env, {
+			events: unexpectedFixture,
+			checkpoints: unexpectedFixture,
+			transcript: unexpectedFixture,
+			conversations: unexpectedFixture,
+			approvals: calls,
+			"mcp-grants": unexpectedFixture,
+			skills: unexpectedFixture,
+		});
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({
+			release: env.RELEASE_SHA,
+			checks: { approvals: "failed" },
+			stage: "rpc",
+		});
+		expect(calls).toHaveBeenCalledTimes(1);
+	},
+);
+
 it.each(["missing queue", "storage error"])(
 	"returns a sanitized failure and recovers after approval fixture %s",
 	async (failure) => {
@@ -1236,11 +1293,26 @@ it.each(["missing queue", "storage error"])(
 		expect(await response.json()).toEqual({
 			release: env.RELEASE_SHA,
 			checks: { approvals: "failed" },
+			stage: failure === "missing queue" ? "queue" : "notice",
 		});
 		await expectApprovalFixtureClean();
 		expect((await approvalSmoke()).status).toBe(200);
 	},
 );
+
+it("fails the approval probe when cleanup cannot cancel its alarm", async () => {
+	vi.spyOn(ApprovalSmoke.prototype, "cancelSchedule").mockRejectedValueOnce(
+		new Error("private cleanup failure"),
+	);
+	const response = await approvalSmoke();
+	expect(response.status).toBe(503);
+	expect(await response.json()).toEqual({
+		release: env.RELEASE_SHA,
+		checks: { approvals: "failed" },
+		stage: "cleanup",
+	});
+	await expectApprovalFixtureClean();
+});
 
 it("clears interrupted approval state through the scheduled cleanup", async () => {
 	const fixture = await approvalFixture();
