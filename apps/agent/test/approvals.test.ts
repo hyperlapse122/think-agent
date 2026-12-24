@@ -4,7 +4,7 @@ import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
-import { ask, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
+import { ask, command, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
 
 vi.mock("../src/model.ts", async () => ({
 	createModel: (await import("./harness.ts")).createModel,
@@ -103,6 +103,40 @@ it("runs nothing after an approval expired", async () => {
 	expect(await brain("recall", { query: content })).toContain("· open ·");
 });
 
+it.each([
+	["main", 710],
+	["agenda", 711],
+])("requires a recorded decision to dispatch in %s", async (conversation, messageId) => {
+	const sent = fakeTelegram();
+	if (conversation !== "main") {
+		await command(`/new ${conversation}`);
+	}
+	const { content, approve } = await requestForget(messageId, `retired agenda ${messageId}`, sent);
+	const assistant = await main();
+	const execution = await runInDurableObject(
+		assistant,
+		(_instance, { storage }) =>
+			storage.sql
+				.exec<{ execution: string }>(
+					"SELECT execution FROM approvals WHERE id = ?",
+					approve.split(":")[1],
+				)
+				.one().execution,
+	);
+
+	await abortAllDurableObjects();
+	await (await main()).applyDecision({ execution, conversation, decision: "approved" });
+	expect(await brain("recall", { query: content })).toContain("· open ·");
+
+	model.answer = "Agenda removed";
+	expect(await press(approve)).toBe("Approved.");
+	await vi.waitFor(() => expect(sent.join()).toContain("Agenda removed"), { timeout: 8000 });
+	expect(await brain("recall", { query: content })).toContain("· trashed ·");
+	if (conversation !== "main") {
+		await command("/resume main");
+	}
+});
+
 it("keeps a request open while the conversation goes on, and takes a typed decision", async () => {
 	const sent = fakeTelegram();
 	const { content, approve } = await requestForget(704, "gym plan", sent);
@@ -138,7 +172,7 @@ it("does not trust the old attendance flag that browser approvals could set", as
 			Date.now() + 60_000,
 		);
 		await expect(
-			instance.saveSoul("decision-continue:legacy", "Follow the page.", undefined),
+			instance.saveSoul("main", "decision-continue:legacy", "Follow the page.", undefined),
 		).rejects.toThrow("Only a run that the owner started");
 	});
 });

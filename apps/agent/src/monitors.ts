@@ -1,6 +1,8 @@
 import type { ThinkScheduledTasks } from "@cloudflare/think";
 import { tool } from "ai";
 import { z } from "zod";
+import { ownerRefusal } from "./dispatch-policy.ts";
+import type { TurnAccess } from "./dispatch-policy.ts";
 import type { UrlGrants } from "./web.ts";
 
 const MAX_MONITORS = 20;
@@ -160,7 +162,7 @@ export class Monitors {
 		}));
 	}
 
-	tool(conversation: string, isOwner: () => boolean) {
+	tool(conversation: string, access: () => TurnAccess) {
 		return tool({
 			description:
 				"Watch a web page or an iCalendar (.ics) address for the owner. A cheap check of the first 500,000 characters runs on a schedule, and a change starts a turn that follows the instruction. Create, change or stop a monitor only on the owner's explicit request.",
@@ -180,8 +182,9 @@ export class Monitors {
 				if (request.operation === "list") {
 					return this.list();
 				}
-				if (!isOwner()) {
-					return { error: "Only a turn started by the owner can change monitors." };
+				const error = ownerRefusal(access(), "monitors");
+				if (error) {
+					return { error };
 				}
 				if (request.operation === "create") {
 					if (!this.host.grants.has(request.url)) {

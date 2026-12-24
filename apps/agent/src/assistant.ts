@@ -25,6 +25,8 @@ import { Delegate, Delegations } from "./delegate.ts";
 import type { Caller } from "./delegate.ts";
 import { Deliveries } from "./deliveries.ts";
 import type { Outgoing } from "./deliveries.ts";
+import { ownerRefusal } from "./dispatch-policy.ts";
+import type { TurnAccess } from "./dispatch-policy.ts";
 import { doctorReport } from "./doctor.ts";
 import { EventLog } from "./events.ts";
 import type { OwnerEvent } from "./events.ts";
@@ -433,9 +435,10 @@ export class Assistant extends Chat implements Hub {
 		return this.browsers.open(conversation, request);
 	}
 
-	async saveSoul(run: string, text: string, etag: string | undefined) {
-		if (this.turnAccess(run) !== "owner") {
-			throw new Error("Only a run that the owner started can change SOUL.md.");
+	async saveSoul(conversation: string, run: string, text: string, etag: string | undefined) {
+		const refusal = ownerRefusal(this.turnAccess(conversation, run), "soul");
+		if (refusal) {
+			throw new Error(refusal);
 		}
 		const saved = await this.soul.write(text, etag);
 		if (saved !== etag) {
@@ -631,6 +634,9 @@ export class Assistant extends Chat implements Hub {
 		conversation: string;
 		decision: "approved" | "rejected" | "expired";
 	}) {
+		if (!this.approvals.matchesDecision(conversation, execution, decision)) {
+			return;
+		}
 		const chat = await this.open(conversation);
 		if (decision === "approved") {
 			await chat.approveExecution(execution);
@@ -643,9 +649,9 @@ export class Assistant extends Chat implements Hub {
 		}
 	}
 
-	private turnAccess(run: string) {
+	private turnAccess(conversation: string, run: string): TurnAccess {
 		if (run.startsWith(DECISION_PREFIX)) {
-			return this.approvals.continuationAccess(run.slice(DECISION_PREFIX.length));
+			return this.approvals.continuationAccess(conversation, run.slice(DECISION_PREFIX.length));
 		}
 		return run.startsWith("messenger:") || originOf(run) === "client" ? "owner" : "none";
 	}
@@ -660,7 +666,11 @@ export class Assistant extends Chat implements Hub {
 				{ idempotent: true },
 			);
 		}
-		await this.approvals.ask(conversation, waiting, (run) => this.turnAccess(run) === "owner");
+		await this.approvals.ask(
+			conversation,
+			waiting,
+			(run) => this.turnAccess(conversation, run) === "owner",
+		);
 	}
 
 	async resolveModels() {
@@ -900,7 +910,7 @@ export class Assistant extends Chat implements Hub {
 		return super.beforeTurn(context);
 	}
 
-	private getReminderTools(conversation: string, isOwner: () => boolean) {
+	private getReminderTools(conversation: string, access: () => TurnAccess) {
 		return reminderTools(
 			{
 				add: (when, reminder) =>
@@ -916,7 +926,7 @@ export class Assistant extends Chat implements Hub {
 			this.recurring,
 			this.env.OWNER_TIME_ZONE,
 			conversation,
-			isOwner,
+			access,
 		);
 	}
 
@@ -954,9 +964,9 @@ export class Assistant extends Chat implements Hub {
 			env: this.env,
 			grants: this.grants,
 			caller,
-			access: () => this.turnAccess(caller.run()),
+			access: () => this.turnAccess(caller.conversation, caller.run()),
 			browsers: this.browsers,
-			reminders: (conversation, isOwner) => this.getReminderTools(conversation, isOwner),
+			reminders: (conversation, access) => this.getReminderTools(conversation, access),
 			workspace: this.workspace,
 			delegations: this.delegations,
 			servers: this.servers,

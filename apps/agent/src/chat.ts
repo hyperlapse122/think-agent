@@ -181,7 +181,12 @@ export interface Hub {
 	reportCapability(conversation: string, run: string): Promise<string>;
 	openBrowser(conversation: string, request: BrowserRequest): Promise<string>;
 	/** Writes SOUL.md over the revision `etag`, if the owner started the run. Resolves with the new etag. */
-	saveSoul(run: string, text: string, etag: string | undefined): Promise<string | undefined>;
+	saveSoul(
+		conversation: string,
+		run: string,
+		text: string,
+		etag: string | undefined,
+	): Promise<string | undefined>;
 }
 
 /** A block whose changes are appended to the conversation, so the cached prefix stays. */
@@ -316,7 +321,7 @@ export abstract class Chat extends Think<Env> {
 			: [];
 		return [
 			soulBlock(new Soul(this.env.SOUL), kv, async (text, etag) =>
-				(await this.hub()).saveSoul(this.currentRun(), text, etag),
+				(await this.hub()).saveSoul(this.conversation, this.currentRun(), text, etag),
 			),
 			...memory,
 			remindBlock("skills", () => this.block("skills")),

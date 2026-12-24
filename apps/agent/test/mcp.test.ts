@@ -190,12 +190,15 @@ it("turns a changed tool off, survives a server that is down, and reverts a serv
 	expect(await command("/mcp")).toContain("Use /mcp add");
 });
 
-it.each(["replacement", "description", "schema", "revocation", "regrant", "recreation"])(
+it.each(["replacement", "description", "schema", "revocation", "regrant", "recreation", "trust"])(
 	"does not dispatch a pending approval after %s",
 	async (change) => {
 		const sent = fakeTelegram(serve);
 		const add = "/mcp add shop https://tools.test/mcp";
 		const allow = "/mcp allow shop find_order";
+		if (change === "trust") {
+			await command("/new order-check");
+		}
 		await command(add);
 		expect(await command(allow)).toContain("find_order [ask]");
 		const before = service.calls.length;
@@ -222,7 +225,9 @@ it.each(["replacement", "description", "schema", "revocation", "regrant", "recre
 		} else {
 			await command("/mcp revoke shop find_order");
 		}
-		if (change !== "revocation") {
+		if (change === "trust") {
+			expect(await command("/mcp trust shop find_order")).toContain("find_order [auto]");
+		} else if (change !== "revocation") {
 			expect(await command(allow)).toContain("find_order [ask]");
 		}
 		await abortAllDurableObjects();
@@ -230,9 +235,46 @@ it.each(["replacement", "description", "schema", "revocation", "regrant", "recre
 		await command(`/approvals approve ${id}`);
 		await vi.waitFor(() => expect(sent.join()).toContain("Decision processed"), { timeout: 8000 });
 		expect(service.calls).toHaveLength(before);
+		if (change === "trust") {
+			expect(model.prompts.at(-1)).toContain("The MCP approval is stale");
+			model.answer = "pong";
+			expect(await call("mcp", request("find_order"), sent)).toContain("tools.test did find_order");
+			await command("/resume main");
+		}
 		await command("/mcp remove shop");
 	},
 );
+
+it("refuses a delegate's call to a trusted MCP tool", async () => {
+	const sent = fakeTelegram(serve);
+	await command("/mcp add shop https://tools.test/mcp");
+	await command("/mcp trust shop find_order");
+	const before = service.calls.length;
+	let attempted = false;
+	model.respond = (prompt) => {
+		if (prompt.includes("You do one task") && !attempted) {
+			attempted = true;
+			return { toolName: "mcp", input: request("find_order") };
+		}
+		if (prompt.includes("Combine these results")) {
+			return "Order task finished";
+		}
+		return model.toolCalls.shift() ?? "pong";
+	};
+	model.toolCalls.push({
+		toolName: "delegate",
+		input: { request: { operation: "start", goal: "Check order", tasks: ["Look up order 7"] } },
+	});
+	await ask(messageId++, "Delegate the order lookup", sent);
+	await vi.waitFor(() => expect(sent.join()).toContain("Order task finished"), {
+		timeout: 8000,
+	});
+	expect(attempted).toBe(true);
+	expect(service.calls).toHaveLength(before);
+	model.respond = undefined;
+	expect(await call("mcp", request("find_order"), sent)).toContain("tools.test did find_order");
+	await command("/mcp remove shop");
+});
 
 it("opens no socket on the sign-in callback", async () => {
 	const response = await exports.default.fetch("https://agent.test/mcp/callback", {

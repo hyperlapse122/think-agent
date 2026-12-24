@@ -2,6 +2,8 @@ import type { ThinkWallClockSchedule, ThinkScheduledTasks } from "@cloudflare/th
 import { tool } from "ai";
 import type { Schedule } from "agents";
 import { z } from "zod";
+import { ownerRefusal } from "./dispatch-policy.ts";
+import type { TurnAccess } from "./dispatch-policy.ts";
 
 const callback = "deliverReminder";
 const RECURRING_KEY = "recurring:v1";
@@ -109,15 +111,16 @@ export function reminderTools(
 	recurring: RecurringReminders,
 	timeZone: string,
 	conversation: string,
-	isOwner: () => boolean,
+	access: () => TurnAccess,
 ) {
 	return {
 		schedule_reminder: tool({
 			description: `Create a Telegram reminder or a recurring report only on the owner's explicit request. The owner's time zone is ${timeZone}.`,
 			inputSchema,
 			execute: async ({ when, text, mode }) => {
-				if (!isOwner()) {
-					return { error: "Only a turn started by the owner can change reminders." };
+				const error = ownerRefusal(access(), "reminders");
+				if (error) {
+					return { error };
 				}
 				const value = when.trim();
 				const local = value.toLowerCase().replaceAll(/\s*,\s*/gu, ",");
@@ -168,8 +171,9 @@ export function reminderTools(
 				"Cancel an upcoming reminder or report using its ID only on the owner's explicit request.",
 			inputSchema: z.object({ id: z.string() }),
 			execute: async ({ id }) => {
-				if (!isOwner()) {
-					return { error: "Only a turn started by the owner can change reminders." };
+				const error = ownerRefusal(access(), "reminders");
+				if (error) {
+					return { error };
 				}
 				if (recurring.remove(id)) {
 					await scheduler.reschedule();

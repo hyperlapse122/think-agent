@@ -1,4 +1,5 @@
 import type { Outgoing } from "./deliveries.ts";
+import type { TurnAccess } from "./dispatch-policy.ts";
 
 const EXPIRES_MS = 24 * 60 * 60 * 1000;
 const KEEP_MS = 30 * EXPIRES_MS;
@@ -108,14 +109,30 @@ export class Approvals {
 		return { text: approve ? "Approved." : "Rejected.", row };
 	}
 
-	continuationAccess(execution: string) {
-		const row = this.sql
-			.exec<Row>("SELECT * FROM approvals WHERE execution = ?", execution)
+	private decisionFor(conversation: string, execution: string) {
+		return this.sql
+			.exec<Row>(
+				"SELECT * FROM approvals WHERE conversation = ? AND execution = ?",
+				conversation,
+				execution,
+			)
 			.toArray()[0];
-		if (row?.attended === OWNER_STARTED) {
+	}
+
+	matchesDecision(conversation: string, execution: string, decision: Exclude<State, "pending">) {
+		const row = this.decisionFor(conversation, execution);
+		return row !== undefined && row.state === decision;
+	}
+
+	continuationAccess(conversation: string, execution: string): TurnAccess {
+		const row = this.decisionFor(conversation, execution);
+		if (row?.state !== "approved" && row?.state !== "rejected") {
+			return "none";
+		}
+		if (row.attended === OWNER_STARTED) {
 			return "owner";
 		}
-		return row?.action === "browser_open" && row.state === "approved" ? "browser" : "none";
+		return row.action === "browser_open" && row.state === "approved" ? "browser" : "none";
 	}
 
 	/** Closes the open requests of a conversation that is being reset. */

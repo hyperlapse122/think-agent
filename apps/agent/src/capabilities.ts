@@ -11,6 +11,7 @@ import type { Hub, SharedTools } from "./chat.ts";
 import { createCodemodeTool, directTools } from "./codemode.ts";
 import type { Namespace } from "./codemode.ts";
 import type { Caller, Delegations } from "./delegate.ts";
+import type { TurnAccess } from "./dispatch-policy.ts";
 import { createExecTool } from "./exec.ts";
 import { mcpAskAction } from "./mcp.ts";
 import type { McpServers } from "./mcp.ts";
@@ -26,9 +27,9 @@ type SharedBindings = {
 	env: Env;
 	grants: UrlGrants;
 	caller: Caller;
-	access: () => "owner" | "browser" | "none";
+	access: () => TurnAccess;
 	browsers: BrowserSessions;
-	reminders: (conversation: string, isOwner: () => boolean) => ReturnType<typeof reminderTools>;
+	reminders: (conversation: string, access: () => TurnAccess) => ReturnType<typeof reminderTools>;
 	workspace: Workspace;
 	delegations: Delegations;
 	servers: McpServers;
@@ -78,8 +79,7 @@ const capabilities: ReadonlyArray<Capability> = [
 		}),
 	},
 	{
-		shared: ({ reminders, caller, access }) =>
-			reminders(caller.conversation, () => access() === "owner"),
+		shared: ({ reminders, caller, access }) => reminders(caller.conversation, access),
 	},
 	{
 		shared: ({ workspace }) => ({ checkpoint: new Checkpoints(workspace).tool() }),
@@ -102,7 +102,7 @@ const capabilities: ReadonlyArray<Capability> = [
 	},
 	{
 		shared: ({ monitors, caller, access }) => ({
-			monitor: monitors.tool(caller.conversation, () => access() === "owner"),
+			monitor: monitors.tool(caller.conversation, access),
 		}),
 	},
 	{

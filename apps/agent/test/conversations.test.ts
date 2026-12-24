@@ -198,6 +198,35 @@ it("asks for an approval in a named conversation, and goes on there from another
 	expect(model.prompts.at(-1)).toContain("Forget the old plan");
 });
 
+it("refuses to use another conversation's restored owner authority to cancel a job", async () => {
+	await runInDurableObject(await main(), async (instance, { storage }) => {
+		const job = await instance.schedule("0 0 * * *", "deliverReminder", {
+			mode: "report",
+			text: "Check this schedule",
+			conversation: "jobs",
+		});
+		storage.sql.exec(
+			`INSERT INTO approvals (id, execution, conversation, action, attended, state, created, expires)
+			VALUES ('decided', 'decided', 'jobs', 'memory_admin', 2, 'approved', ?, ?)`,
+			Date.now(),
+			Date.now() + 60_000,
+		);
+		const call = {
+			id: "cancel-restored",
+			name: "cancel_reminder",
+			input: { id: job.id },
+			run: "decision-continue:decided",
+		};
+		await instance.beginRun("jobs", call.run);
+		expect(JSON.parse(await instance.callSharedTool({ ...call, conversation: "other" }))).toEqual({
+			error: "Only a turn started by the owner can change reminders.",
+		});
+		expect(JSON.parse(await instance.callSharedTool({ ...call, conversation: "jobs" }))).toEqual({
+			cancelled: true,
+		});
+	});
+});
+
 it("combines delegated work in the conversation that asked for it", async () => {
 	const sent = fakeTelegram();
 	await command("/new hosts");
