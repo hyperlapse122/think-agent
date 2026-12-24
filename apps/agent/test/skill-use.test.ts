@@ -40,7 +40,14 @@ function instructions(label: string) {
 }
 
 type Fault = "no-read" | "wrong-read" | "pending-approved" | "wrong-answer";
-type Run = { status: string; model: string; input: number; output: number; tools: string };
+type Run = {
+	status: string;
+	model: string;
+	input: number;
+	cached: number;
+	output: number;
+	tools: string;
+};
 
 async function evaluate(id: number, fault?: Fault) {
 	const name = `dispatch-label-${id}`;
@@ -57,6 +64,7 @@ async function evaluate(id: number, fault?: Fault) {
 	});
 	const signal = AbortSignal.timeout(45_000);
 	let requests = 0;
+	let run: Run | undefined;
 	let revision: string | undefined;
 	let loaded = false;
 	let isolated = false;
@@ -178,14 +186,14 @@ async function evaluate(id: number, fault?: Fault) {
 		expect((await deliver(update(id, prompt))).status).toBe(200);
 		assertion = "run";
 		const assistant = await getAgentByName(exports.Assistant, "main");
-		const run = await vi.waitFor(
+		run = await vi.waitFor(
 			async () => {
 				const row = await runInDurableObject(
 					assistant,
 					(_, { storage }) =>
 						storage.sql
 							.exec<Run>(
-								"SELECT status, model, input, output, tools FROM runs WHERE id = ? AND ended IS NOT NULL",
+								"SELECT status, model, input, cached, output, tools FROM runs WHERE id = ? AND ended IS NOT NULL",
 								`messenger:telegram:message:telegram:42:42:${id}`,
 							)
 							.toArray()[0],
@@ -249,6 +257,9 @@ async function evaluate(id: number, fault?: Fault) {
 					release: env.RELEASE_SHA,
 					date: new Date().toISOString(),
 					requests,
+					input: run?.input ?? null,
+					cached: run?.cached ?? null,
+					output: run?.output ?? null,
 					provider,
 					loaded,
 					isolated,

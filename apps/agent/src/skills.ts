@@ -52,6 +52,32 @@ const draftSchema = z.object({
 	reason: z.string().trim().min(1).max(240),
 	references: referencesSchema.optional(),
 });
+// The SDK advertises the pipe input on every turn. Validate each operation with the full union.
+const skillRequest = z
+	.object({
+		operation: z.enum(["list", "read", "read_reference", "propose"]),
+		name: z.string().optional(),
+		description: z.string().optional(),
+		body: z.string().optional(),
+		reason: z.string().optional(),
+		references: z.array(z.object({ path: z.string(), content: z.string() })).optional(),
+		revision: z.string().optional(),
+		path: z.string().optional(),
+	})
+	.pipe(
+		z.union([
+			z.object({ operation: z.literal("list") }),
+			z.object({ operation: z.literal("read"), name: skillName }),
+			z.object({
+				operation: z.literal("read_reference"),
+				name: skillName,
+				revision: z.uuid(),
+				path: referencePath,
+			}),
+			draftSchema.extend({ operation: z.literal("propose") }),
+		]),
+	);
+
 type Draft = z.infer<typeof draftSchema>;
 type Revision = { id: string; name: string; parent?: string; draft?: Draft; restoredFrom?: string };
 type Pending = { id: string; base?: string; draft: Draft };
@@ -146,19 +172,9 @@ export class Skills {
 	tool() {
 		return tool({
 			description:
-				"List or read active owner-approved procedures. Use read_reference with the revision and a path returned by read to load one bundled reference. Propose a complete replacement for owner review, with text files under references/ when needed. Store personal facts and preferences in Second Brain.",
+				"List approved skills or read by name. Use read_reference with name and the revision and path from read. Propose a full replacement with name, description, body, reason for owner review. Optional references use references/*.md or .txt. Keep personal facts and preferences in Second Brain.",
 			inputSchema: z.object({
-				request: z.union([
-					z.object({ operation: z.literal("list") }),
-					z.object({ operation: z.literal("read"), name: skillName }),
-					z.object({
-						operation: z.literal("read_reference"),
-						name: skillName,
-						revision: z.uuid(),
-						path: referencePath,
-					}),
-					draftSchema.extend({ operation: z.literal("propose") }),
-				]),
+				request: skillRequest,
 			}),
 			execute: ({ request }) => {
 				const state = this.state();
