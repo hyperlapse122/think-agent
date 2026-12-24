@@ -45,6 +45,14 @@ Use the SDK's feature when it has one. Write code only for a gap that you can na
 - `skills.ts` holds the skills. A skill that the agent writes to an SDK source takes effect without review.
 - Do not use `createExecuteTool` or `@cloudflare/codemode`. Think marks the execute tool as deprecated.
 
+### Model fallback policy
+
+`routeModel` tries the primary first, then the optional `fallback`, then the entries in `fallbacks` in order. It skips routes that lack support for tools or files present in the request. A provider and model ID pair is tried at most once per call.
+
+A retryable provider error can advance the chain before the stream emits output. The router buffers up to 32 preamble parts while another route is available. Once it forwards the buffer or receives content, tool activity, or any other part outside the preamble, it keeps that stream. Calls with provider tools stay on the primary because the provider can execute a tool before it emits output. SDK callers using a fallback chain should set `maxRetries: 0` and leave `streamRetries` unset so the SDK does not start a second chain.
+
+Every attempt uses the same output cap. The meter must admit each attempt and settle it against the model that ran before routing can continue. Abort, admission refusal, settlement failure, and permanent provider errors stop the chain. When the last route fails, its error reaches the caller through the original generation or stream interface.
+
 ### Telegram delivery across restarts
 
 The Agents 0.37.1 channel sink clears its posting checkpoint before the task settles. If the Worker restarts in that gap, recovery can post the same reply again. The local patch keeps the checkpoint until settlement unless the channel confirms a retryable failure. A new send also clears the previous attempt’s failure flag so recovery cannot tell the owner a successful reply failed.
