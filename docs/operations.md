@@ -118,6 +118,8 @@ The contract uses a subset of JSON Schema draft 7. Every schema node declares on
 
 The schema may use up to 4,096 UTF-8 bytes and the reply up to 20,000. Both are limited to 16 levels of nesting and 2,000 JSON values. References, regular expressions, combinators and other keywords are rejected. Credential scans apply to the encoded and decoded data. A malformed, unsupported or unsafe schema rejects the batch before any task starts.
 
+Numbers in contracts and replies must survive parsing and serialization with the same decimal value. Equivalent decimal and exponent spellings are accepted. Integers must be between −9,007,199,254,740,991 and 9,007,199,254,740,991 inclusive. For larger exact values, use a string in the schema and reply.
+
 The parent stores the contract before launch and validates the child's JSON against that same contract after completion, including after a restart. Malformed, truncated, oversized, unsafe or mismatched JSON produces a generic task failure in the combining turn, with the child's tool history still available. Valid siblings are delivered in the same reply. Structured replies use the existing model, tool permissions and run budget.
 
 Each task shows up to 32 actual tool executions in start order. An execution can succeed, fail, or end without a recorded outcome. The report distinguishes tasks that ran no tools from tasks with unavailable history and shows when the limit was reached. History becomes visible when the task ends. A task from before this feature can have unavailable history.

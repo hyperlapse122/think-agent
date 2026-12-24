@@ -3,7 +3,7 @@ import { getAgentByName } from "agents";
 import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
-import { validatedResult } from "../src/delegate-schema.ts";
+import { readResultSchema, validatedResult } from "../src/delegate-schema.ts";
 import {
 	ask,
 	command,
@@ -237,6 +237,35 @@ it.each([
 	["an invalid Unicode escape result", String.raw`{"code":"\ud800"}`],
 ])("rejects %s", (_label, text) => {
 	expect(validatedResult('{"type":"object"}', text)).toBeUndefined();
+});
+
+it.each([
+	['{"type":"integer"}', "9007199254740993"],
+	['{"type":"integer","const":0}', "1e-400"],
+	['{"type":"object"}', '{"nested":[{"value":0.10000000000000001}]}'],
+	['{"type":"object"}', '{"nested":[{"value":-9007199254740992}]}'],
+])("rejects lossy and unsafe JSON number results for %s", (schema, result) => {
+	expect(validatedResult(schema, result)).toBeUndefined();
+});
+
+it.each([
+	'{"type":"integer","maximum":9007199254740992}',
+	'{"type":"array","items":{"type":"number","minimum":1e-400}}',
+	'{"type":"number","enum":[0.10000000000000001]}',
+])("rejects lossy and unsafe JSON number contracts %s", (schema) => {
+	expect(readResultSchema(schema)).toBeUndefined();
+});
+
+it("accepts decimal and exponent spellings, safe integers, and quoted numbers", () => {
+	const result = String.raw`{"amount":1.2500e-2,"ordinary":0.1,"high":9007199254740991,"low":-9007199254740991,"label":"\"9007199254740993\" 1e-400"}`;
+	expect(
+		validatedResult(
+			'{"type":"object","properties":{"amount":{"type":"number","const":125e-4}}}',
+			result,
+		),
+	).toBe(
+		String.raw`{"amount":0.0125,"ordinary":0.1,"high":9007199254740991,"low":-9007199254740991,"label":"\"9007199254740993\" 1e-400"}`,
+	);
 });
 
 it("upgrades the previous delegation table and still reports legacy rows", async () => {

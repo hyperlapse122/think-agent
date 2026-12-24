@@ -9,6 +9,7 @@ const MAX_DEPTH = 16;
 const MAX_NODES = 2000;
 const encoder = new TextEncoder();
 const forbiddenKeys = new Set(["__proto__", "constructor", "prototype"]);
+const jsonStringOrNumber = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/gu;
 
 const count = z.number().int().nonnegative().optional();
 const literal = z.union([z.string(), z.number(), z.boolean(), z.null()]);
@@ -45,6 +46,37 @@ const schemaNode = z.discriminatedUnion("type", [
 	z.strictObject({ ...common, type: z.enum(["boolean", "null"]) }),
 ]);
 
+function decimalValue(token: string): string {
+	const negative = token.startsWith("-");
+	const [mantissa, exponent = "0"] = (negative ? token.slice(1) : token).toLowerCase().split("e");
+	const [whole, fraction = ""] = mantissa.split(".");
+	const digits = (whole + fraction).replace(/^0+/u, "");
+	if (!digits) {
+		return "0";
+	}
+	const significant = digits.replace(/(?<=[1-9])0+$/u, "");
+	const power = Number(exponent) - fraction.length + digits.length - significant.length;
+	return `${negative ? "-" : ""}${significant}e${power}`;
+}
+
+function hasLosslessNumbers(text: string): boolean {
+	// JSON.parse has checked the syntax. Skip whole strings, including escaped quotes.
+	for (const [token] of text.matchAll(jsonStringOrNumber)) {
+		if (token.startsWith('"')) {
+			continue;
+		}
+		const number = Number(token);
+		if (!Number.isFinite(number) || (Number.isInteger(number) && !Number.isSafeInteger(number))) {
+			return false;
+		}
+		const serialized = String(number);
+		if (token !== serialized && decimalValue(token) !== decimalValue(serialized)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 function safeJson(text: string, maxBytes: number): { value: unknown } | undefined {
 	if (text.length > maxBytes || encoder.encode(text).byteLength > maxBytes) {
 		return undefined;
@@ -55,6 +87,9 @@ function safeJson(text: string, maxBytes: number): { value: unknown } | undefine
 	} catch {
 		return undefined;
 	}
+	if (!hasLosslessNumbers(text)) {
+		return undefined;
+	}
 	const pending: Array<{ value: unknown; depth: number }> = [{ value, depth: 0 }];
 	let nodes = 0;
 	while (pending.length) {
@@ -63,10 +98,7 @@ function safeJson(text: string, maxBytes: number): { value: unknown } | undefine
 			return undefined;
 		}
 		const { value: entry, depth } = item;
-		if (
-			(typeof entry === "number" && !Number.isFinite(entry)) ||
-			(typeof entry === "string" && !entry.isWellFormed())
-		) {
+		if (typeof entry === "string" && !entry.isWellFormed()) {
 			return undefined;
 		}
 		if (entry !== null && typeof entry === "object") {
