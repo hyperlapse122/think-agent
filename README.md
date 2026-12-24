@@ -181,10 +181,21 @@ characters. The text goes to the owner's Telegram chat. With `"mode":"task"` in
 the body, the agent treats the text as a request instead: it works on it with
 all tools and sends the result.
 
-HTTP 202 means queued and 200 means the ID was already accepted within the past
-24 hours. The webhook accepts up to 50 distinct IDs per rolling 24 hours and
-returns 429 at capacity. Retry a 503 with the same ID. An accepted event is
-stored before the response, and `/deliveries` lists it if Telegram refuses it.
+HTTP 202 means queued. Concurrent requests with the same ID wait for the first
+start, even if they specify different modes. After a successful start, duplicates
+receive 200 for 24 hours. Duplicates do not extend that window. Use a new ID for
+each new event because delivery and task records can outlive the window.
+
+The webhook accepts up to 50 distinct IDs per rolling 24 hours. Starts in
+progress reserve slots. At capacity, a new ID receives 429. A failed start
+releases its slot. After a restart, an interrupted start keeps its slot until
+you retry or the reservation expires after 24 hours.
+
+Retry a 503 or a lost response with the same ID, mode and text. A retry can
+repeat the queue operation if the Worker stopped before recording acceptance.
+Each queue deduplicates by ID. HTTP 409 means an unfinished attempt used a
+different mode. Retry in the original mode. Acceptance does not confirm Telegram
+delivery. Check `/deliveries` for rejected messages.
 
 With `OWNER_EVENT_ORIGIN` and `OWNER_EVENT_SECRET` already set in the command
 environment, use the following commands to submit a JSON file or queue a sample notification.
