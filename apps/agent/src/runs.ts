@@ -413,13 +413,12 @@ export class Runs {
 	meter(id: string): Meter {
 		return {
 			admit: (estimate) => {
-				const budget = this.reportBudget(this.payer(id));
-				const refusal =
-					this.deploymentRefusal(id, estimate) ?? this.reportRefusal(budget, estimate);
+				const refusal = this.refusal(id, estimate);
 				if (refusal) {
 					this.stop(id, refusal);
 					throw new BudgetError(refusal);
 				}
+				const budget = this.reportBudget(this.payer(id));
 				if (budget) {
 					// Keep the estimate if a restart or a provider failure leaves usage unknown.
 					this.chargeReport(budget.id, estimate);
