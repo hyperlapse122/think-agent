@@ -124,7 +124,7 @@ jobs:
         with:
           install_args: node pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - name: Expect seven credential failures
+      - name: Expect eight credential failures
         env:
           TOOL_CHOICE_ANTHROPIC_KEY: ""
         run: |
@@ -132,7 +132,7 @@ jobs:
           rows=$(infra/scripts/tool-choice.sh) || status=$?
           test "$status" -eq 1
           jq -e '
-            (map(.scenario) | sort) == ["control-1", "control-2", "memory-correction", "memory-isolation", "memory-recall", "page-1", "page-2"] and
+            (map(.scenario) | sort) == ["control-1", "control-2", "memory-correction", "memory-isolation", "memory-recall", "page-1", "page-2", "skill-use"] and
             all(.[];
               .verdict == "fail" and .assertion == "transport" and .requests == 1 and
               .provider == [{stage:"credential", http:null, counted:null}])

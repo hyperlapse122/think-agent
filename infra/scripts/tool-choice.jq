@@ -14,23 +14,24 @@ def diagnostic:
   ) | {stage, http, counted} + (if .stage == "generation" then {spend: spend} // {} else {} end);
 
 def memory: .scenario | IN("memory-recall", "memory-isolation");
+def skill: .scenario == "skill-use";
 def correction: .scenario == "memory-correction";
 
 map(select(
-  ((.scenario | IN("page-1", "page-2", "control-1", "control-2")) or memory or correction) and
+  ((.scenario | IN("page-1", "page-2", "control-1", "control-2")) or memory or correction or skill) and
   (.verdict | IN("pass", "fail")) and
   .model == "claude-sonnet-5-6" and .release == $release and
   (.date | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$")) and
   (.requests | count) and
-  (if memory then (.recalled | type == "boolean") elif correction then true else (.webFetches | count) end) and
+  (if memory then (.recalled | type == "boolean") elif correction then true elif skill then all(.loaded, .isolated; type == "boolean") else (.webFetches | count) end) and
   all(.input, .cached, .output; optional_count) and
   (.assertion | IN(null, "setup", "delivery", "transport", "run", "status", "answer",
                    "model", "usage", "tools", "page", "search", "requests", "retrieval", "isolation",
-                   "restart", "workspace", "write", "deprecation", "provenance"))
+                   "restart", "workspace", "write", "deprecation", "provenance", "skill-load"))
 ) | {
   scenario, verdict, model, release, date, requests, input, cached, output,
   assertion, provider: (.provider | map(diagnostic))
-} + (if memory then {recalled} elif correction then {
+} + (if memory then {recalled} elif skill then {loaded, isolated} elif correction then {
   operation: (if (.operation | IN("codemode", "discovery", "error", "other")) then .operation else null end),
   writes: (if (.writes | type == "object" and (.remembered | count) and (.deprecated | count))
            then (.writes | {remembered, deprecated}) else null end)

@@ -10,13 +10,16 @@ export const correctionLimits = [
 export const releaseLimits = {
 	toolChoice: { maxInput: 11_600, maxCalls: 6 },
 	memory: { maxInput: 13_000, maxCalls: 2 },
+	skill: { maxInput: 11_600, maxCalls: 2 },
 	correction: { maxInput: correctionLimits[1].maxInput, maxCalls: correctionLimits.length },
 } as const;
 export type ReleaseProfile = keyof typeof releaseLimits;
 export const maxOutput = 512;
+export const skillOutput = 96;
 const provider = "https://api.anthropic.com/v1/messages";
 const releaseBudget = 210_000_000;
 const rates = { input: 2000, write: 2500, read: 200, output: 10_000 };
+const cacheBreakpoint = { type: "ephemeral" };
 const maxStreamBytes = 256 * 1024;
 const choiceRequest = z.object({
 	model: z.literal(choiceModel),
@@ -70,8 +73,7 @@ export function createReleaseLedger(limit = releaseBudget) {
 			outputLimit: number,
 			inputLimit = releaseLimits[profile].maxInput,
 		) {
-			const inputRate = profile === "correction" ? rates.input : rates.write;
-			const reserved = inputLimit * inputRate + outputLimit * rates.output;
+			const reserved = inputLimit * rates.write + outputLimit * rates.output;
 			if (pending) {
 				return "busy";
 			}
@@ -223,12 +225,13 @@ export function releaseProvider(
 			return report(400);
 		}
 		try {
-			const payload = parseChoiceRequest(body, profile !== "correction");
+			const payload = parseChoiceRequest(body, false);
 			const correction = profile === "correction" ? correctionLimits[calls - 1] : undefined;
 			const inputLimit = correction?.maxInput ?? maxInput;
-			if (correction) {
-				payload.max_tokens = Math.min(payload.max_tokens, correction.maxOutput);
-			}
+			payload.max_tokens = Math.min(
+				payload.max_tokens,
+				correction?.maxOutput ?? (profile === "skill" ? skillOutput : maxOutput),
+			);
 			const headers = new Headers({
 				"content-type": "application/json",
 				"anthropic-version": wire.headers.get("anthropic-version") ?? "2023-06-01",
@@ -272,7 +275,16 @@ export function releaseProvider(
 				}
 				stage = "generation";
 				http = undefined;
-				const result = await send("", { ...payload, service_tier: "standard_only" });
+				// The tool definitions can be reused across turns even when system context
+				// or messages change. Leave that changing suffix outside the cache.
+				const generationTools = tools.map((tool, index) =>
+					index === tools.length - 1 ? { ...tool, cache_control: cacheBreakpoint } : tool,
+				);
+				const result = await send("", {
+					...payload,
+					tools: generationTools,
+					service_tier: "standard_only",
+				});
 				http = result.status;
 				if (result.ok) {
 					const contentType = result.headers.get("content-type");

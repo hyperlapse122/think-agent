@@ -152,6 +152,17 @@ export default defineConfig({
 			},
 			{
 				plugins: [
+					worker("test/memory-off.config.ts", [], "false", releaseModel, provider("skill")),
+				],
+				test: {
+					name: "skill-use",
+					include: ["test/skill-use.test.ts"],
+					env: liveEnv,
+					sequence: { groupOrder: 1 },
+				},
+			},
+			{
+				plugins: [
 					worker(
 						true,
 						[secondBrain],
@@ -164,7 +175,7 @@ export default defineConfig({
 					name: "memory-recall",
 					include: ["test/memory-recall.test.ts"],
 					env: liveEnv,
-					sequence: { groupOrder: 1 },
+					sequence: { groupOrder: 2 },
 				},
 			},
 			{
@@ -181,7 +192,7 @@ export default defineConfig({
 					name: "memory-correction",
 					include: ["test/memory-correction.test.ts"],
 					env: liveEnv,
-					sequence: { groupOrder: 2 },
+					sequence: { groupOrder: 3 },
 				},
 			},
 			{
