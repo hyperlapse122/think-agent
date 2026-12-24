@@ -4,7 +4,7 @@ set -euo pipefail
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 status=0
-NO_COLOR=1 TOOL_CHOICE_LIVE=1 pnpm --filter @h82/agent run test test/tool-choice.test.ts --silent=false >"$log" 2>&1 || status=$?
+NO_COLOR=1 TOOL_CHOICE_LIVE=1 pnpm --filter @h82/agent run test test/tool-choice.test.ts test/memory-recall.test.ts --silent=false >"$log" 2>&1 || status=$?
 printf 'Tool choice test exit %s\n' "$status" >&2
 
 # Only the allowlisted JSON and fixed diagnostics may leave the private log.

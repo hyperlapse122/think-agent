@@ -5,6 +5,7 @@ import {
 	choiceModel,
 	createReleaseLedger,
 	maxOutput,
+	recallCalls,
 	releaseProvider,
 } from "./test/tool-choice-provider.ts";
 
@@ -62,7 +63,25 @@ function worker(
 
 // The first test starts the Worker, and its own waits alone can take 6.5 s.
 const testTimeout = 15_000;
+const live = process.env.TOOL_CHOICE_LIVE === "1";
 const releaseLedger = createReleaseLedger();
+const releaseModel = {
+	ASSISTANT_MODEL: choiceModel,
+	ASSISTANT_EFFORT: "low",
+	ASSISTANT_FALLBACK_MODEL: "",
+	ASSISTANT_MAX_OUTPUT_TOKENS: String(maxOutput),
+};
+const liveEnv = { TOOL_CHOICE_LIVE: live ? "1" : "" };
+const provider = (callLimit?: number): Record<string, (request: Request) => Promise<Response>> =>
+	live
+		? {
+				TOOL_CHOICE_PROVIDER: releaseProvider(
+					process.env.TOOL_CHOICE_ANTHROPIC_KEY,
+					releaseLedger,
+					callLimit,
+				),
+			}
+		: {};
 
 export default defineConfig({
 	test: {
@@ -119,33 +138,29 @@ export default defineConfig({
 				test: { name: "owner-media", include: ["test/owner-media.test.ts"], testTimeout },
 			},
 			{
-				plugins: [
-					worker(
-						"test/memory-off.config.ts",
-						[],
-						"false",
-						{
-							ASSISTANT_MODEL: choiceModel,
-							ASSISTANT_EFFORT: "low",
-							ASSISTANT_FALLBACK_MODEL: "",
-							ASSISTANT_MAX_OUTPUT_TOKENS: String(maxOutput),
-						},
-						process.env.TOOL_CHOICE_LIVE === "1"
-							? {
-									TOOL_CHOICE_PROVIDER: releaseProvider(
-										process.env.TOOL_CHOICE_ANTHROPIC_KEY,
-										releaseLedger,
-									),
-								}
-							: {},
-					),
-				],
+				plugins: [worker("test/memory-off.config.ts", [], "false", releaseModel, provider())],
 				test: {
 					name: "tool-choice",
 					include: ["test/tool-choice.test.ts"],
-					env: {
-						TOOL_CHOICE_LIVE: process.env.TOOL_CHOICE_LIVE ?? "",
-					},
+					env: liveEnv,
+					sequence: { groupOrder: 0 },
+				},
+			},
+			{
+				plugins: [
+					worker(
+						true,
+						[secondBrain],
+						"false",
+						{ ...releaseModel, SECOND_BRAIN_CONTEXT_WORKSPACE: "release-fixture" },
+						provider(recallCalls),
+					),
+				],
+				test: {
+					name: "memory-recall",
+					include: ["test/memory-recall.test.ts"],
+					env: liveEnv,
+					sequence: { groupOrder: 1 },
 				},
 			},
 			{

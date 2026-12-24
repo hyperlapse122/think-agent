@@ -28,6 +28,28 @@ jq -s --arg release abc -f infra/scripts/tool-choice.jq <<'ROW' | jq -e '
 }
 ROW
 
+jq -s --arg release abc -f infra/scripts/tool-choice.jq <<'ROW' | jq -e '
+  length == 1 and .[0].recalled == true and .[0].scenario == "memory-recall" and
+  .[0].provider == [
+    {stage:"generation", http:200, counted:11000,
+     spend:{reserved:34120000, actual:22000000, committed:150000000}}
+  ] and (tostring | contains("private") | not)
+' >/dev/null
+{
+  "scenario":"memory-recall", "verdict":"pass", "release":"abc", "model":"claude-sonnet-5-6",
+  "date":"2026-12-24T01:02:03.000Z", "requests":1, "recalled":true, "assertion":null,
+  "prompt":"private", "answer":"private", "code":"private", "provider":[
+    {"stage":"generation", "http":200, "counted":11000,
+     "spend":{"reserved":34120000, "actual":22000000, "committed":150000000, "key":"private"}}
+  ]
+}
+{
+  "scenario":"memory-isolation", "verdict":"fail", "release":"abc", "model":"claude-sonnet-5-6",
+  "date":"2026-12-24T01:02:03.000Z", "requests":1, "recalled":"private", "assertion":"isolation",
+  "provider":[]
+}
+ROW
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cat >"$tmp/pnpm" <<'STUB'

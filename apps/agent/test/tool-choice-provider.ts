@@ -49,6 +49,8 @@ const delta = z.object({
 });
 const streamEvent = z.looseObject({ type: z.string() });
 
+export const recallCalls = 2;
+
 type Spend = { reserved: number; actual: number | null; committed: number };
 
 export function createReleaseLedger(limit = releaseBudget) {
@@ -171,7 +173,11 @@ export function parseChoiceRequest(body: string) {
 	);
 }
 
-export function releaseProvider(apiKey: string | undefined, ledger = createReleaseLedger()) {
+export function releaseProvider(
+	apiKey: string | undefined,
+	ledger = createReleaseLedger(),
+	callLimit = maxCalls,
+) {
 	let calls = 0;
 	return async (wire: Request) => {
 		let stage = "credential";
@@ -196,7 +202,7 @@ export function releaseProvider(apiKey: string | undefined, ledger = createRelea
 		}
 		stage = "request";
 		const body = await wire.text();
-		if (wire.method !== "POST" || ++calls > maxCalls || body.length > 40_000) {
+		if (wire.method !== "POST" || ++calls > callLimit || body.length > 40_000) {
 			return report(400);
 		}
 		try {

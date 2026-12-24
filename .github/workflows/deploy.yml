@@ -35,8 +35,8 @@ jobs:
         with:
           install_args: node pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - name: Check real model tool choice
-        timeout-minutes: 3
+      - name: Check real model behavior
+        timeout-minutes: 4
         env:
           TOOL_CHOICE_ANTHROPIC_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
@@ -44,13 +44,18 @@ jobs:
           rows=$(infra/scripts/tool-choice.sh) || status=$?
           printf '%s\n' "$rows"
           if ! jq -e '
-            (map(.scenario) | sort) == ["control-1", "control-2", "page-1", "page-2"] and
-            all(.[]; .verdict == "pass")
+            (map(.scenario) | sort) == ["control-1", "control-2", "memory-isolation", "memory-recall", "page-1", "page-2"] and
+            all(.[]; .verdict == "pass") and
+            all(.[] | select(.scenario | startswith("memory-"));
+              .requests == 1 and .recalled == (.scenario == "memory-recall") and
+              (.provider | length == 1 and all(.[];
+                .stage == "generation" and .http == 200 and (.spend.committed | type == "number") and
+                .spend.committed <= 210000000)))
           ' <<<"$rows" >/dev/null; then
             status=1
           fi
           {
-            echo "### Real model tool choice"
+            echo "### Real model behavior"
             echo
             printf 'Commit `%s`\n' "$GITHUB_SHA"
             echo
