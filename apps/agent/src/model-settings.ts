@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { fallbackRoutesSchema } from "./fallback-routes.ts";
+import { fallbackRoutes, fallbackRoutesSchema } from "./fallback-routes.ts";
+import type { ModelTarget } from "./fallback-routes.ts";
 
 const efforts = ["low", "medium", "high", "xhigh", "max"] as const;
 const effortSchema = z.enum(efforts);
@@ -30,7 +31,6 @@ export const modelSelectionSchema = z.object({
 	warnings: z.array(z.string()),
 });
 export type ModelSelection = z.infer<typeof modelSelectionSchema>;
-export type ModelTarget = { provider: "anthropic" | "workers-ai"; id: string };
 type Provider = z.infer<typeof catalogProvider>;
 export const modelPurposes = {
 	compaction: { label: "Compaction", requiresTools: false },
@@ -125,18 +125,6 @@ export function deploymentModels(env: Env): ModelSelection {
 		effort: effortSchema.parse(env.ASSISTANT_EFFORT),
 		warnings: [],
 	};
-}
-
-export function fallbackRoutes(env: Env, selection: ModelSelection) {
-	const routes =
-		selection.fallbacks ??
-		(selection.fallback ? [{ provider: "workers-ai" as const, ...selection.fallback }] : []);
-	const primaryProvider = selection.provider ?? "anthropic";
-	return routes.filter(
-		({ provider, id }) =>
-			(provider !== primaryProvider || id !== selection.primary) &&
-			(!selection.fallbacks || Object.hasOwn(env.MODEL_PRICES, id)),
-	);
 }
 
 async function anthropic(env: Env, path: string, params?: URLSearchParams) {

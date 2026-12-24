@@ -6,7 +6,7 @@ mock_dir=$(mktemp -d)
 trap 'rm -rf "$mock_dir"' EXIT
 export PATH="$mock_dir:$PATH"
 export OWNER_CLIENT_SECRET=test-secret TELEGRAM_BOT_TOKEN=test-token
-unset MEMORY_ENABLED
+unset MEMORY_ENABLED ASSISTANT_MODEL ASSISTANT_FALLBACK_MODEL ASSISTANT_FALLBACK_ROUTES MODEL_PRICES
 
 cat >"$mock_dir/curl" <<'MOCK'
 #!/usr/bin/env bash
@@ -64,6 +64,7 @@ case "$*" in
 				wrong-memory) memory_status=disabled ;;
 				wrong-fallback) fallback_status=ok ;;
 				fallback-configured) fallback_status=ok ;;
+				fallback-unavailable) fallback_status=failed; checks_status=failed; http_status=503 ;;
 				extra-fields) extra=',"detail":"private detail"' ;;
 			esac
 			printf '{"release":"test-sha","statusRelease":"%s","checks":{"diagnostics":"%s","memory":"%s","fallback":"%s"}%s}\n%s' \
@@ -366,6 +367,27 @@ for probe in auth nonempty binary malformed; do
 	[[ $(cat "$GITHUB_STEP_SUMMARY") == "$checkpoint_summary" ]]
 done
 ASSISTANT_FALLBACK_MODEL=@cf/test/fallback DIAGNOSTICS_PROBE=fallback-configured expect_success 'Configured fallback' "$healthy"
+ordered_routes='[{"provider":"anthropic","id":"claude-test-fallback","tools":true},{"provider":"workers-ai","id":"@cf/test/ordered","tools":false}]'
+ordered_prices='{"claude-test-fallback":{"input":1,"cached":1,"output":1},"@cf/test/ordered":{"input":1,"cached":1,"output":1}}'
+ASSISTANT_FALLBACK_ROUTES=$ordered_routes MODEL_PRICES=$ordered_prices DIAGNOSTICS_PROBE=fallback-configured \
+	expect_success 'Ordered mixed fallbacks' "$healthy"
+ASSISTANT_FALLBACK_ROUTES='[]' ASSISTANT_FALLBACK_MODEL=@cf/test/legacy \
+	expect_success 'Explicit empty routes disable the legacy check' "$healthy"
+ASSISTANT_FALLBACK_ROUTES='[{"provider":"anthropic","id":"claude-sonnet-5-6","tools":true}]' \
+	MODEL_PRICES='{"claude-sonnet-5-6":{"input":1,"cached":1,"output":1}}' \
+	expect_success 'The default primary is excluded' "$healthy"
+ASSISTANT_MODEL=claude-test-fallback ASSISTANT_FALLBACK_ROUTES=$ordered_routes MODEL_PRICES=$ordered_prices \
+	DIAGNOSTICS_PROBE=fallback-configured expect_success 'Only the configured primary is excluded' "$healthy"
+ASSISTANT_FALLBACK_ROUTES=$ordered_routes MODEL_PRICES=$ordered_prices \
+	expect_failure 'Worker disabled a configured fallback' "$healthy" 'Diagnostics smoke received an invalid release or response'
+ASSISTANT_FALLBACK_ROUTES=$ordered_routes MODEL_PRICES=$ordered_prices DIAGNOSTICS_PROBE=fallback-unavailable \
+	expect_failure 'Worker could not reach configured fallback metadata' "$healthy" 'Diagnostics smoke: {"release":"test-sha","checks":{"diagnostics":"failed"}}'
+for invalid in 'private detail' 'null' '{}' '[{"provider":"private detail","id":"claude-test-fallback","tools":true}]'; do
+	ASSISTANT_FALLBACK_ROUTES=$invalid MODEL_PRICES=$ordered_prices \
+		expect_failure 'Malformed ordered fallback config' "$healthy" 'Invalid deployment fallback configuration'
+done
+ASSISTANT_FALLBACK_ROUTES=$ordered_routes MODEL_PRICES='{}' \
+	expect_failure 'Ordered fallback without prices' "$healthy" 'Invalid deployment fallback configuration'
 DIAGNOSTICS_PROBE=failed expect_failure 'Diagnostics failed' "$healthy" 'Diagnostics smoke: {"release":"test-sha","checks":{"diagnostics":"failed"}}'
 for probe in stale wrong-status-release wrong-memory wrong-fallback extra-fields; do
 	DIAGNOSTICS_PROBE=$probe expect_failure "$probe" "$healthy" 'Diagnostics smoke'

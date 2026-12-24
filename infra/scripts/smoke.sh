@@ -5,6 +5,26 @@ origin=${origin%/}
 expected=${2:?Expected release SHA}
 : "${OWNER_CLIENT_SECRET:?Expected owner client secret}"
 : "${TELEGRAM_BOT_TOKEN:?Expected Telegram bot token}"
+
+fallback=disabled
+if [[ -n ${ASSISTANT_FALLBACK_ROUTES-} ]]; then
+	if ! fallback=$(
+		cd "$(dirname "${BASH_SOURCE[0]}")/../../apps/agent" &&
+			node --input-type=module <<'NODE'
+import { readSettings } from "./settings.ts";
+import { deploymentDiagnosticFallbacks } from "./src/fallback-routes.ts";
+
+const routes = deploymentDiagnosticFallbacks(readSettings(process.env));
+console.log(routes.length > 0 ? "ok" : "disabled");
+NODE
+	) 2>/dev/null; then
+		echo "Invalid deployment fallback configuration" >&2
+		exit 1
+	fi
+elif [[ -n ${ASSISTANT_FALLBACK_MODEL-} ]]; then
+	fallback=ok
+fi
+
 webhook="$origin/messengers/telegram/webhook"
 deadline=$((SECONDS + 90))
 until curl -qfs --max-time 5 "$origin/healthz" |
@@ -231,10 +251,6 @@ check_fixture() {
 	[[ $verdict == ok ]]
 }
 
-fallback=disabled
-if [[ -n ${ASSISTANT_FALLBACK_MODEL-} ]]; then
-	fallback=ok
-fi
 check_fixture checkpoints 'Checkpoint smoke'
 check_fixture transcript 'Transcript smoke'
 check_fixture diagnostics 'Diagnostics smoke'

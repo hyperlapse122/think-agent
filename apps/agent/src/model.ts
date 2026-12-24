@@ -2,7 +2,8 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { routeModel } from "@h82/models";
 import { createAI } from "agents/models/ai-sdk";
 import { wrapLanguageModel } from "ai";
-import { deploymentModels, fallbackRoutes } from "./model-settings.ts";
+import { fallbackRoutes } from "./fallback-routes.ts";
+import { deploymentModels } from "./model-settings.ts";
 import { meterCalls } from "./runs.ts";
 import type { AuxiliaryPurpose, Meter } from "./runs.ts";
 
