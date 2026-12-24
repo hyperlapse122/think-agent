@@ -1,11 +1,17 @@
 def count: type == "number" and . >= 0 and . == floor;
 def optional_count: . == null or count;
+def spend:
+  .spend | select(
+    type == "object" and (.reserved | count and . > 0) and
+    (.actual | optional_count) and (.committed | count) and
+    .committed >= (.actual // .reserved)
+  ) | {reserved, actual, committed};
 def diagnostic:
   select(
     (.stage | IN("credential", "request", "count", "budget", "generation")) and
     (.http | . == null or (count and . >= 100 and . <= 599)) and
     (.counted | optional_count)
-  ) | {stage, http, counted};
+  ) | {stage, http, counted} + (if .stage == "generation" then {spend: spend} // {} else {} end);
 
 map(select(
   (.scenario | IN("page-1", "page-2", "control-1", "control-2")) and
