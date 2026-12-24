@@ -1,10 +1,14 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vite-plus/test";
+import { Approvals } from "../src/approvals.ts";
 import { JobHistory } from "../src/job-history.ts";
 import { ReminderState } from "../src/reminders.ts";
 import { ReportSkill } from "../src/report-skill.ts";
+import { ReportTools } from "../src/report-tools.ts";
 import { Runs } from "../src/runs.ts";
+// oxlint-disable-next-line import/no-namespace -- Vitest spies on the deployed tool binder.
+import * as web from "../src/web.ts";
 
 const probe = () =>
 	exports.default.fetch("https://agent.test/owner/smoke", {
@@ -28,6 +32,118 @@ async function expectClean() {
 }
 
 afterEach(() => vi.restoreAllMocks());
+
+async function expectRejectedProbe(regression: { mockRestore(): void }) {
+	const model = vi.spyOn(env.AI, "run").mockRejectedValue(new Error("Unexpected model call"));
+	const outbound = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected fetch"));
+	const response = await probe();
+	expect(response.status).toBe(503);
+	expect(await response.json()).toEqual({ release: env.RELEASE_SHA, checks: { skills: "failed" } });
+	await expectClean();
+
+	regression.mockRestore();
+	expect((await probe()).status).toBe(200);
+	await expectClean();
+	expect(model).not.toHaveBeenCalled();
+	expect(outbound).not.toHaveBeenCalled();
+}
+
+it.each([
+	"manual tool snapshots are dropped",
+	"scheduled tool snapshots are dropped",
+	"tightening fails to restrict queued runs",
+	"clearing widens existing tool scopes",
+	"a policy change affects a sibling report",
+	"a stale web dispatch bypasses the report tool gate",
+	"a synthetic child loses its parent report",
+	"an approval continuation loses its parent report",
+] as const)("fails the skills smoke and cleans up when %s", async (fault) => {
+	const { snapshot, set, scope, linkChild } = ReportTools.prototype;
+	const { scheduleRun } = Approvals.prototype;
+	const { bindWebTools } = web;
+	const regression = {
+		"manual tool snapshots are dropped": () =>
+			vi.spyOn(ReportTools.prototype, "snapshot").mockImplementation(function (
+				this: ReportTools,
+				id,
+				run,
+			) {
+				if (!run.includes(":manual:")) {
+					snapshot.call(this, id, run);
+				}
+			}),
+		"scheduled tool snapshots are dropped": () =>
+			vi.spyOn(ReportTools.prototype, "snapshot").mockImplementation(function (
+				this: ReportTools,
+				id,
+				run,
+			) {
+				if (run.includes(":manual:")) {
+					snapshot.call(this, id, run);
+				}
+			}),
+		"tightening fails to restrict queued runs": () =>
+			vi.spyOn(ReportTools.prototype, "set").mockImplementation(function (
+				this: ReportTools,
+				id,
+				tools,
+			) {
+				if (tools?.join() !== "web_fetch") {
+					set.call(this, id, tools);
+				}
+			}),
+		"clearing widens existing tool scopes": () =>
+			vi.spyOn(ReportTools.prototype, "scope").mockImplementation(function (
+				this: ReportTools,
+				run,
+			) {
+				const id = run?.split(":")[1];
+				return id && this.setting(id) === null ? null : scope.call(this, run);
+			}),
+		"a policy change affects a sibling report": () => {
+			let other: string | undefined;
+			return vi.spyOn(ReportTools.prototype, "set").mockImplementation(function (
+				this: ReportTools,
+				id,
+				tools,
+			) {
+				set.call(this, id, tools);
+				if (tools?.join() === "web_search") {
+					other = id;
+				}
+				if (other && id !== other && tools?.join() === "web_fetch") {
+					set.call(this, other, tools);
+				}
+			});
+		},
+		"a stale web dispatch bypasses the report tool gate": () =>
+			vi.spyOn(web, "bindWebTools").mockImplementation((providers, grants, allowed) => {
+				return bindWebTools(providers, grants, allowed);
+			}),
+		"a synthetic child loses its parent report": () =>
+			vi.spyOn(ReportTools.prototype, "linkChild").mockImplementation(function (
+				this: ReportTools,
+				conversation,
+				run,
+				report,
+			) {
+				if (!run.startsWith("delegate:job-smoke")) {
+					linkChild.call(this, conversation, run, report);
+				}
+			}),
+		"an approval continuation loses its parent report": () =>
+			vi.spyOn(Approvals.prototype, "scheduleRun").mockImplementation(function (
+				this: Approvals,
+				conversation,
+				run,
+			) {
+				return run.startsWith("decision-continue:job-smoke")
+					? undefined
+					: scheduleRun.call(this, conversation, run);
+			}),
+	}[fault]();
+	await expectRejectedProbe(regression);
+});
 
 it.each([
 	"edited text is lost",
@@ -161,16 +277,5 @@ it.each([
 				return reason === "Today's limit of 220 tokens is reached." ? undefined : reason;
 			}),
 	}[fault]();
-	const model = vi.spyOn(env.AI, "run").mockRejectedValue(new Error("Unexpected model call"));
-	const outbound = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected fetch"));
-	const response = await probe();
-	expect(response.status).toBe(503);
-	expect(await response.json()).toEqual({ release: env.RELEASE_SHA, checks: { skills: "failed" } });
-	await expectClean();
-
-	regression.mockRestore();
-	expect((await probe()).status).toBe(200);
-	await expectClean();
-	expect(model).not.toHaveBeenCalled();
-	expect(outbound).not.toHaveBeenCalled();
+	await expectRejectedProbe(regression);
 });
