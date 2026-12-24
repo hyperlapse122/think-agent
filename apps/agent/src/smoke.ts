@@ -71,6 +71,13 @@ export async function smokeCheck(
 		return new Response(null, { status: 412, headers });
 	}
 	const accept = request.headers.get("accept") ?? "";
+	if (accept === "application/vnd.think-agent.model-fallback-smoke+json") {
+		// The release ledger cannot authorize a deployment-side charge yet.
+		return Response.json(
+			{ release, checks: { modelFallback: "blocked" } },
+			{ status: 503, headers },
+		);
+	}
 	if (accept === "application/vnd.think-agent.diagnostics-smoke+json") {
 		const { bindings, secrets, primary, fallback, memory } = await inspectDoctor(
 			env,

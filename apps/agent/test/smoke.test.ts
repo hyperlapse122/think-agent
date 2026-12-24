@@ -1,4 +1,5 @@
 import { getAgentByName } from "agents";
+import { streamText } from "ai";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vite-plus/test";
@@ -10,6 +11,8 @@ import { Conversations } from "../src/conversations.ts";
 import { Deliveries } from "../src/deliveries.ts";
 import { MCP_GRANT_SMOKE } from "../src/mcp-grant-smoke.ts";
 import { McpOAuthProvider } from "../src/mcp-oauth.ts";
+import { createModel } from "../src/model.ts";
+import { BudgetError, Runs } from "../src/runs.ts";
 import { smokeCheck } from "../src/smoke.ts";
 import { Transcript } from "../src/transcript.ts";
 import { spyOnGateway } from "./harness.ts";
@@ -30,7 +33,8 @@ function smoke(
 		| "conversations"
 		| "approvals"
 		| "mcp-grants"
-		| "events",
+		| "events"
+		| "model-fallback",
 ) {
 	const headers = new Headers({ "if-match": `"${release}"` });
 	if (fixture) {
@@ -52,6 +56,176 @@ function smoke(
 afterEach(() => vi.restoreAllMocks());
 
 const unexpectedFixture = () => Promise.reject(new Error("Unexpected fixture"));
+
+it("fails closed on repeated fallback smoke requests without calling any dependency", async () => {
+	const provider = spyOnGateway().mockRejectedValue(new Error("Unexpected primary call"));
+	const fallback = vi.spyOn(env.AI, "run").mockRejectedValue(new Error("Unexpected fallback call"));
+	const search = vi.spyOn(env.AI, "websearch").mockRejectedValue(new Error("Unexpected search"));
+	await env.SECOND_BRAIN?.call("test_requests", {});
+	for (const [secret, release, status] of [
+		[undefined, env.RELEASE_SHA, 401],
+		["wrong", env.RELEASE_SHA, 401],
+		["client-secret", "stale", 412],
+	] as const) {
+		const response = await smoke(secret, release, "model-fallback");
+		expect(response.status).toBe(status);
+		expect(await response.text()).toBe("");
+	}
+	for (const response of await Promise.all([
+		smoke("client-secret", env.RELEASE_SHA, "model-fallback"),
+		smoke("client-secret", env.RELEASE_SHA, "model-fallback"),
+	])) {
+		expect(response.status).toBe(503);
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(await response.json()).toEqual({
+			release: env.RELEASE_SHA,
+			checks: { modelFallback: "blocked" },
+		});
+	}
+	expect(provider).not.toHaveBeenCalled();
+	expect(fallback).not.toHaveBeenCalled();
+	expect(search).not.toHaveBeenCalled();
+	expect((await env.SECOND_BRAIN?.call("test_requests", {}))?.text).toBe("[]");
+});
+
+const smokeModel = "@cf/zai-org/glm-5.3";
+const smokePrices = { [smokeModel]: { input: 1.4, cached: 0.26, output: 4.4 } };
+const smokeModelEnv = {
+	...env,
+	ASSISTANT_FALLBACK_MODEL: smokeModel,
+	ASSISTANT_MAX_OUTPUT_TOKENS: "64",
+	MODEL_PRICES: smokePrices,
+};
+
+function fallbackStream() {
+	const chunk = { id: "fixture", object: "chat.completion.chunk", model: smokeModel };
+	const events = [
+		{
+			...chunk,
+			choices: [{ index: 0, delta: { role: "assistant", content: "OK" }, finish_reason: null }],
+		},
+		{ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+		{
+			...chunk,
+			choices: [],
+			usage: {
+				prompt_tokens: 120,
+				prompt_tokens_details: { cached_tokens: 20 },
+				completion_tokens: 32,
+				total_tokens: 152,
+			},
+		},
+	];
+	return new Response(
+		events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n",
+		{
+			headers: { "content-type": "text/event-stream" },
+		},
+	);
+}
+
+it.each([
+	{ primaryStatus: 503, fallbackStatus: 200, budget: 1000, attempts: [1, 1], verdict: "completed" },
+	{ primaryStatus: 503, fallbackStatus: 200, budget: 1, attempts: [0, 0], verdict: "budget" },
+	{ primaryStatus: 401, fallbackStatus: 200, budget: 1000, attempts: [1, 0], verdict: "error" },
+	{ primaryStatus: 503, fallbackStatus: 503, budget: 1000, attempts: [1, 1], verdict: "error" },
+] as const)(
+	"routes and accounts for a fallback through the real adapters ($verdict, $primaryStatus, $fallbackStatus)",
+	async (test) => {
+		const primary = spyOnGateway().mockImplementation(async () =>
+			Response.json(
+				{ type: "error", error: { type: "api_error", message: "Synthetic primary failure" } },
+				{ status: test.primaryStatus },
+			),
+		);
+		const workersAI: {
+			run(
+				model: typeof smokeModel,
+				input: AiModels[typeof smokeModel]["inputs"],
+				options: AiOptions & { returnRawResponse: true },
+			): Promise<Response>;
+		} = env.AI;
+		const fallback = vi
+			.spyOn(workersAI, "run")
+			.mockImplementation(async () =>
+				test.fallbackStatus === 200
+					? fallbackStream()
+					: new Response("Synthetic fallback failure", { status: test.fallbackStatus }),
+			);
+		const scratch = exports.CheckpointSmoke.getByName("model-routing-offline-fixture");
+		await runInDurableObject(scratch, async (_, { storage }) => {
+			try {
+				const runs = new Runs(storage.sql, { run: test.budget, day: 1000 }, smokePrices, "UTC");
+				runs.setUp();
+				runs.start("fixture", "other");
+				const model = createModel(smokeModelEnv, runs.meter("fixture"));
+				const errors: Array<unknown> = [];
+				const result = streamText({
+					model,
+					prompt: "Reply with OK.",
+					maxOutputTokens: 64,
+					maxRetries: 0,
+					reasoning: "low",
+					onError: ({ error }) => {
+						errors.push(error);
+					},
+				});
+				let text = "";
+				for await (const part of result.fullStream) {
+					if (part.type === "text-delta") {
+						text += part.text;
+					}
+				}
+				runs.finish("fixture", errors.length ? "error" : "completed");
+				expect(primary).toHaveBeenCalledTimes(test.attempts[0]);
+				expect(fallback).toHaveBeenCalledTimes(test.attempts[1]);
+				if (test.verdict === "completed") {
+					expect(errors).toEqual([]);
+					expect(text).toBe("OK");
+					expect(fallback).toHaveBeenCalledWith(
+						smokeModel,
+						expect.objectContaining({
+							max_tokens: 64,
+							stream: true,
+							stream_options: { include_usage: true },
+						}),
+						expect.objectContaining({ returnRawResponse: true }),
+					);
+					expect(runs.get("fixture")).toMatchObject({
+						status: test.verdict,
+						model: smokeModel,
+						input: 120,
+						cached: 20,
+						output: 32,
+						unpriced: 0,
+					});
+					expect(runs.get("fixture")?.cost).toBeCloseTo(0.000286, 10);
+					expect(runs.report()).toEqual([
+						"Today: 134 of 1000 budget tokens, $0.0003",
+						expect.stringMatching(/^other completed \d+s, 152 tokens, \$0\.0003$/u),
+					]);
+				} else {
+					expect(text).toBe("");
+					expect(errors).toHaveLength(1);
+					if (test.verdict === "budget") {
+						expect(errors[0]).toBeInstanceOf(BudgetError);
+					}
+					expect(runs.get("fixture")).toMatchObject({
+						status: test.verdict,
+						model: null,
+						input: 0,
+						cached: 0,
+						output: 0,
+						cost: 0,
+						unpriced: 0,
+					});
+				}
+			} finally {
+				await storage.deleteAll();
+			}
+		});
+	},
+);
 
 it("checks deployed doctor metadata and the status release without reading owner data", async () => {
 	const provider = spyOnGateway().mockImplementation(async () =>

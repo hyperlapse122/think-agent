@@ -265,6 +265,14 @@ On 2026-12-24, the previous seven scenarios spent $0.2079427 with a cold cache. 
 
 The ledger replaces a reservation with the reported cost after a complete Anthropic stream with usable input, cache-write, cache-read, and output counts. Failed generations and streams with missing usage keep the full reservation. The workflow summary shows `reserved`, `actual`, and `committed` in nanodollars for each generation. An `actual` of `null` means the ledger retained the estimate. The ledger applies to one evaluation run. Anthropic's preflight token count can differ from billed input, so the budget is a release estimate.
 
+### Production fallback acceptance
+
+The authenticated `POST /owner/smoke` request with `Accept: application/vnd.think-agent.model-fallback-smoke+json` and `If-Match` for the deployed SHA returns HTTP 503 with `checks.modelFallback: "blocked"`. The response carries the release SHA. This request performs zero provider or owner-data calls, including on replay. The deploy workflow continues to use the existing smoke requests.
+
+The offline Worker test substitutes responses at the two AI binding calls. It exercises the deployed model factory, the Workers AI adapter and the status formatter on isolated SQL storage. A transient primary failure triggers one fallback. The recorded fallback model, input, cached input, output and price must match the status totals. A budget denial must reach neither provider.
+
+Live acceptance remains pending under [#197](https://github.com/hyperlapse122/think-agent/issues/197). The Anthropic ledger estimates cost from a preflight token count that can differ from billable input, while the fixture's run budget estimates tokens from prompt size. The release job's in-memory ledger also disappears before production smoke and starts fresh on a workflow rerun. A hard shared $0.21 ceiling requires a billable upper bound for every attempt, including reasoning tokens on the configured Workers AI model, and a release-bound reservation claimed once across jobs, retries and replays. The fallback allowance must come out of the existing ledger before the first trial. Reported usage after generation is evidence for accounting. It arrives too late to authorize the call. [Anthropic token counting](https://platform.claude.com/docs/en/build-with-claude/token-counting) · [GLM-5.3 request limits and pricing](https://developers.cloudflare.com/workers-ai/models/glm-5.3/)
+
 [Changesets](https://changesets.dev) decides the version of `@h82/agent`, which is the version of the product. It follows [Semantic Versioning](https://semver.org).
 
 1. In a pull request that changes the agent, run `pnpm changeset`, choose the bump and describe the change for the owner. Commit the file that it writes to `.changeset`. For a change that needs no release, run `pnpm changeset --empty`. CI fails without either.
