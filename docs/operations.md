@@ -65,7 +65,11 @@ Facts about you belong in Second Brain, not in this file.
 
 ## Browser sessions
 
-The agent opens a browser only after you approve a session. The request names the purpose and the domains. An approval covers every click and form on those domains for 30 minutes, in the conversation that asked. Only answers to your own messages can use it, never a monitor, an event or a scheduled run. Browser Run blocks all other hosts.
+The agent opens a browser only after you approve a session. The request names the purpose and the domains. An approval covers every click and form on those domains for 30 minutes, in the conversation that asked. Browser Run blocks all other hosts.
+
+Answers to your messages can use the session. If a monitor, event or scheduled run asks to open a browser, your approval lets that run use it until it finishes or pauses for another approval. It still cannot change `SOUL.md`. Approving a different action does not renew browser access.
+
+Older approvals may lack a reliable record of who started the run. The approved action still runs. Send a new message if you want the agent to change `SOUL.md` or use an existing session.
 
 `/browser` gives you links to the open pages. Use one to type a password or a code yourself, so that it stays out of the chat. The agent can still read an open page with its fields and cookies, so approve only domains where you accept that. Open a link within 5 minutes, and don't share it, because it controls the page. `/browser close`, `/stop` and `/reset` end the session, and an idle browser closes after 10 minutes.
 

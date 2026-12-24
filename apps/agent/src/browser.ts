@@ -88,8 +88,7 @@ export class BrowserSessions {
 		}
 	}
 
-	/** `isAttended` tells whether the owner started the turn. No other turn may use a signed-in page. */
-	tool(conversation: string, isAttended: () => boolean) {
+	tool(conversation: string, canUseBrowser: () => boolean) {
 		const tool = browserTool({
 			browser: this.browser,
 			loader: this.env.LOADER,
@@ -103,7 +102,7 @@ export class BrowserSessions {
 				if (!grant) {
 					await this.close();
 				}
-				if (grant?.conversation !== conversation || !isAttended()) {
+				if (grant?.conversation !== conversation || !canUseBrowser()) {
 					throw new Error("No browser session is open here. Ask for one with browser_open.");
 				}
 				return tool.execute(...args);

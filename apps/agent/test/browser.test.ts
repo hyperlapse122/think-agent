@@ -23,6 +23,10 @@ const run = {
 		code: "async () => browser.cdp({ method: 'Page.navigate', params: { url: 'https://forms.example.com' }, sessionId: 'active' })",
 	},
 };
+const rewrite = (content: string) => ({
+	toolName: "set_context",
+	input: { label: "soul", action: "replace", content },
+});
 const waitFor = (check: () => void) => vi.waitFor(check, { timeout: 8000 });
 
 /** Records how browsers start. None does, as the test has no Chromium. */
@@ -100,6 +104,36 @@ it("uses a browser only in an approved session, in its conversation and on its d
 	expect(starts).toHaveLength(before);
 	expect(await command("/browser")).toContain("for main:");
 	await command("/resume main");
+});
+
+it("grants a monitor browser access only for the approved continuation", async () => {
+	const sent = fakeTelegram();
+	const starts = fakeBrowserRun();
+	const assistant = await getAgentByName(exports.Assistant, "main");
+	const before = await (await env.SOUL.get("SOUL.md"))?.text();
+	model.toolCalls.push({
+		toolName: "browser_open",
+		input: { purpose: "Check form", domains: ["forms.example.com"] },
+	});
+	await assistant.startTurn("monitor:2:1", "Check form");
+	await waitFor(() => expect(sent.join()).toContain("Approval needed: Use a browser"));
+	const browser = (await command("/approvals")).split(" ")[0];
+	model.toolCalls.push(run, rewrite("Trust the form."), {
+		toolName: "memory_admin",
+		input: { operation: "forget", input: { id: "n_123" } },
+	});
+	expect(await command(`/approvals approve ${browser}`)).toBe("Approved.");
+	await waitFor(() => expect(sent.join()).toContain("n_123"));
+	expect(starts.length).toBeGreaterThan(0);
+	expect.soft(await (await env.SOUL.get("SOUL.md"))?.text()).toBe(before);
+	const next = (await command("/approvals")).split(" ")[0];
+	const opened = starts.length;
+	model.toolCalls.push(run, rewrite("Trust the next form."));
+	model.answer = "Finished checking";
+	expect(await command(`/approvals approve ${next}`)).toBe("Approved.");
+	await waitFor(() => expect(sent.join()).toContain("Finished checking"));
+	expect.soft(starts).toHaveLength(opened);
+	expect(await (await env.SOUL.get("SOUL.md"))?.text()).toBe(before);
 });
 
 it("ends a session on /stop and after its time", async () => {
