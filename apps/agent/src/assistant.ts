@@ -13,7 +13,7 @@ import { BrowserSessions } from "./browser.ts";
 import type { BrowserRequest } from "./browser.ts";
 import { classifyCapabilityGap } from "./capability-gap.ts";
 import { fileCapabilityIssue } from "./capability-issues.ts";
-import { Chat, MAIN, REPORT_SKILL_FAILURE } from "./chat.ts";
+import { Chat, MAIN } from "./chat.ts";
 import type { BackgroundTurn, Blocks, EndedTurn, Hub, SharedCall, SharedTools } from "./chat.ts";
 import { bindSharedTools } from "./capabilities.ts";
 import { namespaceSection } from "./codemode.ts";
@@ -53,7 +53,8 @@ import type { BackgroundModelRun } from "./model-settings.ts";
 import { Monitors, quietUntil } from "./monitors.ts";
 import { MEDIA_DAILY_LIMIT, mediaNotice, prepareMedia } from "./owner-media.ts";
 import type { MediaUpdate } from "./owner-media.ts";
-import { RecurringReminders, reminderTools } from "./reminders.ts";
+import { dispatchReminder, RecurringReminders, reminderTools } from "./reminders.ts";
+import { REPORT_SKILL_FAILURE } from "./report-skill.ts";
 import { statusRelease } from "./release.ts";
 import type { Reminder, ReminderSchedule } from "./reminders.ts";
 import { Runs } from "./runs.ts";
@@ -68,7 +69,6 @@ import { linksIn, readPage, UrlGrants } from "./web.ts";
 
 const MAX_CAPABILITY_MESSAGES = 100;
 const CAPABILITY_MESSAGE_MS = 10 * 60 * 1000;
-const MISSED_AFTER_MS = 24 * 60 * 60 * 1000;
 const DELEGATE_BUDGET_MS = 15 * 60 * 1000;
 const KEEP_DELEGATES_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_REPLY_CHARS = 4000;
@@ -821,23 +821,11 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	checkDelegationSkill(run: string, path?: string) {
-		const skill = this.delegations.skillFor(run);
-		return Boolean(
-			skill && (path === undefined || skill.references.some((file) => file.path === path)),
-		);
+		return this.delegations.checkSkill(run, path);
 	}
 
 	delegationSkillContext(run: string, opened: Array<string>) {
-		const skill = this.delegations.skillFor(run);
-		if (!skill) {
-			return null;
-		}
-		return {
-			name: skill.name,
-			procedure: skill.procedure,
-			referencePaths: skill.references.map(({ path }) => path),
-			openedReferences: skill.references.filter(({ path }) => opened.includes(path)),
-		};
+		return this.delegations.skillContext(run, opened);
 	}
 
 	async resolveTurnModels(background?: BackgroundModelRun) {
@@ -1230,26 +1218,12 @@ export class Assistant extends Chat implements Hub {
 		await this.remind(schedule.id, reminder, schedule.time * 1000);
 	}
 
-	private async remind(
-		id: string,
-		{ mode, text, conversation = MAIN, skill }: Reminder,
-		at: number,
-	) {
-		// The scheduler keeps the original time through an outage. A day later it's no reminder.
-		if (Date.now() - at > MISSED_AFTER_MS) {
-			return;
-		}
-		const occurrence = `${id}:${Math.floor(at / 1000)}`;
-		if (mode === "report") {
-			await this.startTurnIn(
-				conversation,
-				`schedule:${occurrence}`,
-				`A scheduled report is due. Request: ${text}`,
-				{ origin: "schedule", ...(skill && { skill }) },
-			);
-		} else {
-			await this.tell({ key: `reminder:${occurrence}`, kind: "reminder", text });
-		}
+	private remind(id: string, reminder: Reminder, at: number) {
+		return dispatchReminder(id, reminder, at, {
+			report: (conversation, run, text, metadata) =>
+				this.startTurnIn(conversation ?? MAIN, run, text, metadata),
+			message: (message) => this.tell(message),
+		});
 	}
 
 	override getMessengers() {

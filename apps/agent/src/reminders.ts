@@ -2,6 +2,7 @@ import type { ThinkWallClockSchedule, ThinkScheduledTasks } from "@cloudflare/th
 import { tool } from "ai";
 import type { Schedule } from "agents";
 import { z } from "zod";
+import type { Outgoing } from "./deliveries.ts";
 import { ownerRefusal } from "./dispatch-policy.ts";
 import type { TurnAccess } from "./dispatch-policy.ts";
 import { skillRevisionSchema } from "./skills.ts";
@@ -10,6 +11,7 @@ import type { Skills } from "./skills.ts";
 const callback = "deliverReminder";
 const RECURRING_KEY = "recurring:v1";
 const MAX_RECURRING = 50;
+const MISSED_AFTER_MS = 24 * 60 * 60 * 1000;
 
 const DAY = "(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)";
 const TIME = String.raw`(?:[01]\d|2[0-3]):[0-5]\d`;
@@ -43,6 +45,42 @@ export type Reminder = Pick<z.infer<typeof inputSchema>, "text" | "mode" | "skil
 	/** Where a report runs. */
 	conversation?: string;
 };
+export type ScheduledReport = { origin: "schedule"; skill?: Reminder["skill"] };
+
+export async function dispatchReminder(
+	id: string,
+	{ mode, text, conversation, skill }: Reminder,
+	at: number,
+	host: {
+		report: (
+			conversation: string | undefined,
+			run: string,
+			text: string,
+			metadata: ScheduledReport,
+		) => Promise<void>;
+		message: (message: Outgoing) => Promise<boolean>;
+	},
+) {
+	// The scheduler keeps the original time through an outage. A day later it's no reminder.
+	if (Date.now() - at > MISSED_AFTER_MS) {
+		return;
+	}
+	const occurrence = `${id}:${Math.floor(at / 1000)}`;
+	if (mode === "report") {
+		await host.report(
+			conversation,
+			`schedule:${occurrence}`,
+			`A scheduled report is due. Request: ${text}`,
+			{
+				origin: "schedule",
+				...(skill && { skill }),
+			},
+		);
+	} else {
+		await host.message({ key: `reminder:${occurrence}`, kind: "reminder", text });
+	}
+}
+
 export type ReminderSchedule = Schedule<Reminder>;
 type Recurring = Omit<Reminder, "dueAt"> & {
 	schedule: ThinkWallClockSchedule;
