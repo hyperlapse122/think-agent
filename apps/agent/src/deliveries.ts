@@ -25,6 +25,9 @@ type Row = {
 	not_before: number | null;
 	created: number;
 };
+type DeliveryStep = Pick<TaskStep, "sleep" | "sleepUntil"> & {
+	do(name: string, callback: () => Promise<number | null>): Promise<number | null>;
+};
 
 export interface Outgoing {
 	/** Names the occurrence. A second message with the same key is dropped. */
@@ -64,6 +67,7 @@ export class Deliveries {
 		private storage: DurableObjectStorage,
 		private env: Env,
 		private start: (id: number, run: number) => Promise<object>,
+		private send: typeof sendMessage = sendMessage,
 	) {}
 
 	setUp() {
@@ -156,7 +160,7 @@ export class Deliveries {
 	}
 
 	/** The body of the delivery task. */
-	async deliver({ id }: { id: number }, step: TaskStep) {
+	async deliver({ id }: { id: number }, step: DeliveryStep) {
 		const row = this.row(id);
 		if (!row) {
 			return;
@@ -195,7 +199,7 @@ export class Deliveries {
 		const last = row.next === parts.length - 1;
 		this.set(id, "sending");
 		await this.storage.sync();
-		const outcome = await sendMessage(this.env, text, {
+		const outcome = await this.send(this.env, text, {
 			kind: row.kind,
 			disablePreview: row.kind === "command" || row.kind === "event" || row.kind === "approval",
 			buttons: last ? readButtons(row) : undefined,

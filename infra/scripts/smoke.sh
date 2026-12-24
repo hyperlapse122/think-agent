@@ -227,7 +227,8 @@ check_fixture() {
 		| if $fixture == "events" and $verdict == "failed" and has("stage") then
 			.stage as $stage
 			| select(["release","rpc","storage","setup","authorization","replay","rejection",
-				"capacity","acknowledgement","overflow","cleanup"] | any(. == $stage))
+				"capacity","acknowledgement","overflow","delivery-rollback","delivery-replay",
+				"delivery-recovery","delivery-uncertain","cleanup"] | any(. == $stage))
 			| select(. == {release: $release, checks: {events: "failed"}, stage: $stage})
 		elif $fixture == "models" and $verdict == "failed" then
 			.stage as $stage

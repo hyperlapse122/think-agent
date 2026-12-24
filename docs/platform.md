@@ -315,6 +315,10 @@ Deploy runs the event probe after the saved MCP grant probe. It submits syntheti
 
 The probe uses one fixed `EventSmoke` Durable Object with its own SQLite storage and a local delivery launcher. It uses synthetic event credentials and makes no model or Telegram calls. The object serializes runs, clears storage after each run, and arms a 60-second cleanup alarm before writing.
 
+Before admitting events, the probe advances a synthetic job cursor and inserts a delivery using the shipped queue in one SQLite transaction. It throws after observing both writes and checks that the cursor and row roll back together. On commit, a rejected launch leaves the original row pending. A replay with replacement text must preserve the original row. A fresh queue over the same storage resumes that row and enters its task body with the original ID, run, and text.
+
+The local send callback interrupts that task after it records `sending`. A second queue instance must mark the row `uncertain`, keep its text, and make no further send attempt during replay or recovery. Failures report `delivery-rollback`, `delivery-replay`, `delivery-recovery`, or `delivery-uncertain`. The probe uses scratch storage and local callbacks only. It simulates interruption by reopening the queue and does not verify Durable Object eviction, Agents task journaling, a real job cursor, or Telegram delivery.
+
 To rerun the probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.events-smoke+json`. HTTP 200 returns `{"release":"<release-sha>","checks":{"events":"ok"}}`. HTTP 503 returns `events: "failed"`. Deploy requires the expected release and exact response format. On failure, the log and step summary also include a fixed stage name when available. The Worker calls the event fixture once. Release skew after readiness fails the probe immediately. Older objects return only a boolean, so their failures have no stage and fail immediately. Use the live procedure to verify Telegram delivery, calendars, and monitors. [Live acceptance procedure](parity-acceptance.md)
 
 ### Approved skills smoke check

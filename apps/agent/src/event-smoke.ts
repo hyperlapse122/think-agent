@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { Deliveries } from "./deliveries.ts";
+import type { Outgoing } from "./deliveries.ts";
 import { EVENT_PATH, EventLog, eventWebhook } from "./events.ts";
 import type { OwnerEvent } from "./events.ts";
 
@@ -33,8 +34,161 @@ type ExerciseStage =
 	| "rejection"
 	| "capacity"
 	| "acknowledgement"
-	| "overflow";
+	| "overflow"
+	| "delivery-rollback"
+	| "delivery-replay"
+	| "delivery-recovery"
+	| "delivery-uncertain";
 export type EventStage = ExerciseStage | "release" | "storage" | "cleanup";
+
+async function exerciseAtomicDelivery(
+	storage: DurableObjectStorage,
+	env: Env,
+	enter: (stage: ExerciseStage) => void,
+) {
+	const message: Outgoing = {
+		key: "smoke:atomic-delivery",
+		kind: "alert",
+		text: "Synthetic job notification",
+	};
+	const { sql } = storage;
+	const cursor = () =>
+		sql.exec<{ sequence: number }>("SELECT sequence FROM delivery_smoke_cursor").one().sequence;
+	const rows = () =>
+		sql
+			.exec<Launch & { key: string; state: string }>(
+				"SELECT id, key, run, parts, state FROM deliveries",
+			)
+			.toArray();
+	const launches: Array<{ id: number; run: number }> = [];
+	const sends: Array<string> = [];
+	const lostLaunch = new Error("Fixture lost delivery launch");
+	const interrupted = new Error("Fixture interrupted delivery");
+	const send = async (_env: Env, text: string) => {
+		sends.push(text);
+		throw interrupted;
+	};
+	const queue = new Deliveries(
+		storage,
+		env,
+		async (id, run) => {
+			launches.push({ id, run });
+			throw lostLaunch;
+		},
+		send,
+	);
+	queue.setUp();
+	sql.exec("CREATE TABLE delivery_smoke_cursor (sequence INTEGER NOT NULL)");
+	sql.exec("INSERT INTO delivery_smoke_cursor VALUES (0)");
+
+	enter("delivery-rollback");
+	const rollback = new Error("Fixture aborted transaction");
+	try {
+		storage.transactionSync(() => {
+			sql.exec("UPDATE delivery_smoke_cursor SET sequence = 1");
+			requireCheck(queue.insert(message));
+			const [inserted, extra] = rows();
+			requireCheck(cursor() === 1 && !extra && inserted?.key === message.key);
+			throw rollback;
+		});
+		throw new Error("Fixture transaction did not throw");
+	} catch (error) {
+		requireCheck(error === rollback);
+	}
+	await queue.launchPending(message.key);
+	requireCheck(cursor() === 0 && rows().length === 0 && launches.length === 0);
+
+	enter("delivery-recovery");
+	storage.transactionSync(() => {
+		sql.exec("UPDATE delivery_smoke_cursor SET sequence = 1");
+		requireCheck(queue.insert(message));
+	});
+	await storage.sync();
+	const [pending, duplicate] = rows();
+	requireCheck(
+		cursor() === 1 &&
+			!duplicate &&
+			pending?.key === message.key &&
+			pending.state === "pending" &&
+			pending.run === 1 &&
+			pending.parts === JSON.stringify([message.text]) &&
+			launches.length === 0,
+	);
+	if (!pending) {
+		throw new Error("Fixture lost committed delivery");
+	}
+	try {
+		await queue.launchPending(message.key);
+		throw new Error("Fixture launch did not throw");
+	} catch (error) {
+		requireCheck(error === lostLaunch);
+	}
+	requireCheck(cursor() === 1 && rows()[0]?.state === "pending" && launches.length === 1);
+
+	enter("delivery-replay");
+	const replacement = { ...message, text: "Synthetic replacement" };
+	requireCheck(!queue.insert(replacement));
+	requireCheck(rows().length === 1 && rows()[0]?.parts === pending.parts);
+
+	function openQueue() {
+		const reopened = new Deliveries(
+			storage,
+			env,
+			async (id, run) => {
+				launches.push({ id, run });
+				await reopened.deliver(
+					{ id },
+					{
+						do: async (_name, callback) => callback(),
+						sleep: async () => {
+							throw new Error("Unexpected fixture sleep");
+						},
+						sleepUntil: async () => {
+							throw new Error("Unexpected fixture sleep");
+						},
+					},
+				);
+				return {};
+			},
+			send,
+		);
+		return reopened;
+	}
+	enter("delivery-recovery");
+	try {
+		await openQueue().resume();
+		throw new Error("Fixture resumed task did not interrupt");
+	} catch (error) {
+		requireCheck(error === interrupted);
+	}
+	requireCheck(
+		cursor() === 1 &&
+			rows()[0]?.state === "sending" &&
+			sends.length === 1 &&
+			sends[0] === message.text &&
+			launches.length === 2,
+	);
+
+	enter("delivery-uncertain");
+	const recovered = openQueue();
+	await recovered.resume();
+	requireCheck(!recovered.insert(replacement));
+	await recovered.launchPending(message.key);
+	await recovered.resume();
+	const [uncertain, extra] = rows();
+	requireCheck(
+		cursor() === 1 &&
+			!extra &&
+			uncertain?.id === pending.id &&
+			uncertain.state === "uncertain" &&
+			uncertain.run === pending.run &&
+			uncertain.parts === pending.parts &&
+			sends.length === 1 &&
+			launches.length === 3 &&
+			launches.every(({ id, run }) => id === pending.id && run === pending.run),
+	);
+	sql.exec("DELETE FROM deliveries WHERE key = ?", message.key);
+}
 
 async function exerciseEvents(
 	storage: DurableObjectStorage,
@@ -205,10 +359,13 @@ export class EventSmoke extends DurableObject<Env> {
 				await storage.deleteAll();
 				await storage.setAlarm(Date.now() + CLEANUP_DELAY_MS);
 				try {
-					stage = "setup";
-					return await exerciseEvents(storage, this.env, (next) => {
+					const enter = (next: ExerciseStage) => {
 						stage = next;
-					});
+					};
+					stage = "setup";
+					await exerciseAtomicDelivery(storage, this.env, enter);
+					stage = "setup";
+					return await exerciseEvents(storage, this.env, enter);
 				} catch {
 					return failure(stage);
 				} finally {

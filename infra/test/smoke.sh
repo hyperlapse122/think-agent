@@ -151,6 +151,7 @@ case "$*" in
 			ok) printf '{"release":"test-sha","checks":{"%s":"ok"}}\n200' "$fixture" ;;
 			failed) printf '{"release":"test-sha","checks":{"%s":"failed"}}\n503' "$fixture" ;;
 			staged) printf '{"release":"test-sha","checks":{"events":"failed"},"stage":"replay"}\n503' ;;
+			event-*) printf '{"release":"test-sha","checks":{"events":"failed"},"stage":"%s"}\n503' "${verdict#event-}" ;;
 			private-stage) printf '{"release":"test-sha","checks":{"events":"failed"},"stage":"private detail"}\n503' ;;
 			checkpoint-*) printf '{"release":"test-sha","checks":{"checkpoints":"failed"},"stage":"%s"}\n503' "${verdict#checkpoint-}" ;;
 			check-pass) printf '{"release":"test-sha","checks":{"checkpoints":"ok"},"stage":"diff"}\n200' ;;
@@ -509,6 +510,12 @@ staged_failure='{"release":"test-sha","checks":{"events":"failed"},"stage":"repl
 EVENTS_PROBE=staged expect_failure 'Event replay failed' "$healthy" "Event smoke: $staged_failure"
 [[ $(wc -l <"$MOCK_DIR/events-attempts") == 1 ]]
 [[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "Event smoke: \`$staged_failure\`" ]]
+for stage in delivery-rollback delivery-replay delivery-recovery delivery-uncertain; do
+	staged_failure="{\"release\":\"test-sha\",\"checks\":{\"events\":\"failed\"},\"stage\":\"$stage\"}"
+	EVENTS_PROBE=event-$stage expect_failure "Event $stage failed" "$healthy" "Event smoke: $staged_failure"
+	[[ $(wc -l <"$MOCK_DIR/events-attempts") == 1 ]]
+	[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "Event smoke: \`$staged_failure\`" ]]
+done
 for probe in private-stage stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
 	EVENTS_PROBE=$probe expect_failure "$probe" "$healthy" 'Event smoke'
 	[[ $(cat "$GITHUB_STEP_SUMMARY") != *'Event smoke'* ]]
