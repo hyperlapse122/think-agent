@@ -1143,12 +1143,7 @@ export class Assistant extends Chat implements Hub {
 					delivery: { splitText: messageParts },
 					userName: "think_agent",
 					secretToken: this.env.TELEGRAM_WEBHOOK_SECRET,
-					conversation: ({ message }) => {
-						const name = this.conversations.route(message?.id);
-						return name === MAIN
-							? { target: "self" }
-							: { target: "subagent", agentClass: Conversation, name };
-					},
+					conversation: ({ message }) => this.conversations.replyTarget(message?.id, Conversation),
 				}),
 			),
 		};

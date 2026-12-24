@@ -8,10 +8,11 @@ import { secretsMatch } from "./telegram.ts";
 import { primarySearch } from "./web.ts";
 
 export const SMOKE_PATH = "/owner/smoke";
-type Fixture = "checkpoints" | "transcript";
+type Fixture = "checkpoints" | "transcript" | "conversations";
 const fixtureMediaTypes = new Map<string, Fixture>([
 	["application/vnd.think-agent.checkpoints-smoke+json", "checkpoints"],
 	["application/vnd.think-agent.transcript-smoke+json", "transcript"],
+	["application/vnd.think-agent.conversations-smoke+json", "conversations"],
 ]);
 
 const TIMEOUT_MS = 15_000;

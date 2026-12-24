@@ -149,3 +149,4 @@ fi
 check_fixture checkpoints 'Checkpoint smoke'
 check_fixture transcript 'Transcript smoke'
 check_fixture diagnostics 'Diagnostics smoke'
+check_fixture conversations 'Conversations smoke'

@@ -3,6 +3,8 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { Checkpoints } from "../src/checkpoints.ts";
+import { ConversationSmokeFacet } from "../src/conversation-smoke.ts";
+import { Conversations } from "../src/conversations.ts";
 import { smokeCheck } from "../src/smoke.ts";
 import { Transcript } from "../src/transcript.ts";
 import { spyOnGateway } from "./harness.ts";
@@ -16,7 +18,7 @@ const checks = {
 function smoke(
 	secret?: string,
 	release = env.RELEASE_SHA,
-	fixture?: "checkpoints" | "transcript" | "diagnostics",
+	fixture?: "checkpoints" | "transcript" | "diagnostics" | "conversations",
 ) {
 	const headers = new Headers({ "if-match": `"${release}"` });
 	if (fixture) {
@@ -138,6 +140,7 @@ it.each([
 	const response = await smokeCheck(request, deployment, {
 		checkpoints: unexpectedFixture,
 		transcript: unexpectedFixture,
+		conversations: unexpectedFixture,
 	});
 	expect(response.status).toBe(test.code);
 	expect(await response.json()).toEqual({
@@ -455,5 +458,140 @@ it.each(["missing", "wrong-role", "extra", "false-positive", "error"])(
 		await expectCleared();
 		expect((await transcriptSmoke()).status).toBe(200);
 		await expectCleared();
+	},
+);
+
+function conversationSmoke() {
+	return smoke("client-secret", env.RELEASE_SHA, "conversations");
+}
+
+it("reports a release-matched verdict for concurrent named-conversation fixture runs", async () => {
+	const owner = await getAgentByName(exports.Assistant, "main");
+	const before = await runInDurableObject(owner, async ({ session }) => {
+		await session.appendMessage({
+			id: "owner-conversation-sentinel",
+			role: "user",
+			parts: [{ type: "text", text: "Owner conversation sentinel" }],
+		});
+		return session.getHistory();
+	});
+	const gateway = spyOnGateway().mockRejectedValue(new Error("Unexpected gateway call"));
+	const search = vi.spyOn(env.AI, "websearch").mockRejectedValue(new Error("Unexpected search"));
+	const outbound = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected fetch"));
+	await env.SECOND_BRAIN?.call("test_requests", {});
+	const concurrent = await Promise.all([conversationSmoke(), conversationSmoke()]);
+	for (const response of [...concurrent, await conversationSmoke()]) {
+		expect(response.status).toBe(200);
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(await response.json()).toEqual({
+			release: env.RELEASE_SHA,
+			checks: { conversations: "ok" },
+		});
+	}
+	expect(gateway).not.toHaveBeenCalled();
+	expect(search).not.toHaveBeenCalled();
+	expect(outbound).not.toHaveBeenCalled();
+	expect((await env.SECOND_BRAIN?.call("test_requests", {}))?.text).toBe("[]");
+	await runInDurableObject(owner, async ({ session }) => {
+		expect(await session.getHistory()).toEqual(before);
+	});
+});
+
+function conversationFixture() {
+	return getAgentByName(exports.ConversationSmoke, "conversations-smoke");
+}
+
+async function expectConversationFixtureClean() {
+	await runInDurableObject(await conversationFixture(), async ({ dynamicAgents }, { storage }) => {
+		expect(dynamicAgents.list(ConversationSmokeFacet)).toEqual([]);
+		expect(
+			storage.sql.exec("SELECT name FROM sqlite_master WHERE name LIKE 'conversation%'").toArray(),
+		).toEqual([]);
+		expect(await storage.getAlarm()).toBeNull();
+	});
+}
+
+it("rejects unauthorized and stale requests and clears an interrupted conversation run on alarm", async () => {
+	const fixture = await conversationFixture();
+	const marker = { id: "interrupted", role: "user", text: "Interrupted synthetic turn" } as const;
+	await runInDurableObject(fixture, async ({ dynamicAgents }, { storage }) => {
+		await storage.setAlarm(Date.now() + 60_000);
+		storage.sql.exec("CREATE TABLE conversation_routes (message TEXT)");
+		const child = await dynamicAgents.get(ConversationSmokeFacet, "smoke-alpha");
+		expect(await child.append(marker)).toBe(true);
+	});
+	const denied = await Promise.all([
+		smoke(undefined, env.RELEASE_SHA, "conversations"),
+		smoke("wrong", env.RELEASE_SHA, "conversations"),
+		smoke("client-secret", "stale", "conversations"),
+	]);
+	expect(denied.map(({ status }) => status)).toEqual([401, 401, 412]);
+	expect(await Promise.all(denied.map((response) => response.text()))).toEqual(["", "", ""]);
+	expect(await fixture.run("stale")).toBe(false);
+	await runInDurableObject(fixture, async ({ dynamicAgents }) => {
+		const child = await dynamicAgents.get(ConversationSmokeFacet, "smoke-alpha");
+		expect(await child.matches([marker], [])).toBe(true);
+	});
+	expect(await runDurableObjectAlarm(fixture)).toBe(true);
+	await expectConversationFixtureClean();
+	expect((await conversationSmoke()).status).toBe(200);
+	await expectConversationFixtureClean();
+});
+
+it.each(["selection", "reroute", "search leak", "storage error"])(
+	"fails closed and cleans up on conversation fixture %s",
+	async (failure) => {
+		switch (failure) {
+			case "selection": {
+				const command = Conversations.prototype.ownerCommand;
+				vi.spyOn(Conversations.prototype, "ownerCommand").mockImplementation(function (
+					this: Conversations,
+					input,
+					message,
+				) {
+					return input.startsWith("/resume ")
+						? Promise.resolve("Private command error")
+						: command.call(this, input, message);
+				});
+				break;
+			}
+			case "reroute":
+				vi.spyOn(Conversations.prototype, "route").mockImplementation(function (
+					this: Conversations,
+				) {
+					return this.active();
+				});
+				break;
+			case "search leak": {
+				const search = Transcript.prototype.search;
+				vi.spyOn(Transcript.prototype, "search").mockImplementation(function (
+					this: Transcript,
+					query,
+					limit,
+				) {
+					const matches = search.call(this, query, limit);
+					return matches.length
+						? matches
+						: search.call(this, query.replace("smoke-alpha", "smoke-beta"), limit);
+				});
+				break;
+			}
+			case "storage error":
+				vi.spyOn(ConversationSmokeFacet.prototype, "append").mockRejectedValueOnce(
+					new Error("Private storage error"),
+				);
+				break;
+		}
+		const response = await conversationSmoke();
+		vi.restoreAllMocks();
+		expect(response.status).toBe(503);
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(await response.json()).toEqual({
+			release: env.RELEASE_SHA,
+			checks: { conversations: "failed" },
+		});
+		await expectConversationFixtureClean();
+		expect((await conversationSmoke()).status).toBe(200);
+		await expectConversationFixtureClean();
 	},
 );

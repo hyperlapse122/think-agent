@@ -37,6 +37,7 @@ function worker(
 			durableObjects: {
 				MESSENGER_STATE: { className: "ThinkMessengerStateAgent", useSQLite: true },
 				CONVERSATION: { className: "Conversation", useSQLite: true },
+				CONVERSATION_SMOKE_FACET: { className: "ConversationSmokeFacet", useSQLite: true },
 				DELEGATE: { className: "Delegate", useSQLite: true },
 			},
 			bindings: {

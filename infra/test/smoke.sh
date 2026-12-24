@@ -55,6 +55,11 @@ case "$*" in
 			verdict=${CHECKPOINT_PROBE:-ok}
 			[[ -s $attempts ]]
 			;;
+		*'Accept: application/vnd.think-agent.conversations-smoke+json'*)
+			fixture=conversations
+			verdict=${CONVERSATIONS_PROBE:-ok}
+			[[ $(cat "$GITHUB_STEP_SUMMARY") == *'Diagnostics smoke:'* ]]
+			;;
 		*'Accept: application/vnd.think-agent.transcript-smoke+json'*)
 			fixture=transcript
 			verdict=${TRANSCRIPT_PROBE:-ok}
@@ -107,6 +112,7 @@ export attempts="$mock_dir/attempts"
 export MOCK_DIR="$mock_dir"
 export checkpoint_attempts="$mock_dir/checkpoints-attempts"
 export transcript_attempts="$mock_dir/transcript-attempts"
+export conversation_attempts="$mock_dir/conversations-attempts"
 export GITHUB_STEP_SUMMARY="$mock_dir/step-summary"
 
 origin=https://worker.test
@@ -125,6 +131,7 @@ run_smoke() {
 	: >"$attempts"
 	: >"$checkpoint_attempts"
 	: >"$transcript_attempts"
+	: >"$conversation_attempts"
 	: >"$GITHUB_STEP_SUMMARY"
 	WEBHOOK_INFO=$1 bash "$smoke" "$origin" test-sha
 }
@@ -151,8 +158,14 @@ expect_success() {
 		echo "$label should record a release-matched diagnostics pass" >&2
 		exit 1
 	fi
-	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`" ]]
+	local conversations='{"release":"test-sha","checks":{"conversations":"ok"}}'
+	if [[ $output != *"Conversations smoke: $conversations"* ]]; then
+		echo "$label should record a release-matched conversations pass" >&2
+		exit 1
+	fi
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`" ]]
 	[[ $(wc -l <"$checkpoint_attempts") == 1 && $(wc -l <"$transcript_attempts") == 1 ]]
+	[[ $(wc -l <"$conversation_attempts") == 1 ]]
 }
 
 expect_failure() {
@@ -205,5 +218,13 @@ DIAGNOSTICS_PROBE=failed expect_failure 'Diagnostics failed' "$healthy" 'Diagnos
 for probe in stale wrong-status-release wrong-memory wrong-fallback extra-fields; do
 	DIAGNOSTICS_PROBE=$probe expect_failure "$probe" "$healthy" 'Diagnostics smoke'
 	[[ $(cat "$GITHUB_STEP_SUMMARY") != *'Diagnostics smoke'* ]]
+done
+conversation_failure='{"release":"test-sha","checks":{"conversations":"failed"}}'
+CONVERSATIONS_PROBE=failed expect_failure 'Conversation isolation failed' "$healthy" "Conversations smoke: $conversation_failure"
+[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "Conversations smoke: \`$conversation_failure\`" ]]
+for probe in stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
+	CONVERSATIONS_PROBE=$probe expect_failure "$probe" "$healthy" 'Conversations smoke'
+	[[ $(wc -l <"$conversation_attempts") == 1 ]]
+	[[ $(cat "$GITHUB_STEP_SUMMARY") != *'Conversations smoke'* ]]
 done
 echo 'Deploy smoke checks passed.'
