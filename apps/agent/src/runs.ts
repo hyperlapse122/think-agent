@@ -42,6 +42,7 @@ export interface Meter {
 	admit(estimate: number): void | Promise<void>;
 	/** Replaces the reservation with what the call used, if it got that far. */
 	settle(estimate: number, usage?: ModelUsage): void | Promise<void>;
+	recordInput?(tokens: number): void;
 }
 
 export type Prices = Readonly<Record<string, { input: number; cached: number; output: number }>>;
@@ -88,17 +89,22 @@ export function meterCalls(meter: Meter, purpose?: AuxiliaryPurpose): CallMeter 
 			: estimateTokens(prompt, maxOutputTokens);
 	return {
 		admit: (call) => meter.admit(estimate(call)),
-		settle: (call, { modelId }, usage) =>
-			meter.settle(
+		settle: (call, { modelId }, usage) => {
+			const input = usage?.inputTokens.total;
+			if (input !== undefined) {
+				meter.recordInput?.(input);
+			}
+			return meter.settle(
 				estimate(call),
 				usage && {
 					model: modelId,
 					purpose,
-					input: usage.inputTokens.total ?? 0,
+					input: input ?? 0,
 					cached: usage.inputTokens.cacheRead ?? 0,
 					output: usage.outputTokens.total ?? 0,
 				},
-			),
+			);
+		},
 	};
 }
 

@@ -110,6 +110,9 @@ export class Menus {
 		if (!text) {
 			return;
 		}
+		if (/^\/context(?:\s|$)/u.test(text)) {
+			return this.open({ command: text }, origin, message);
+		}
 		const pending = this.take("prompt", 0);
 		if (text === "/cancel") {
 			return "Cancelled.";
