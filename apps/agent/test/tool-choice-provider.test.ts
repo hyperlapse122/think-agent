@@ -133,7 +133,7 @@ it("holds a shared reservation until the upstream stream ends", async () => {
 	}
 });
 
-it.each([
+it.each<[string, () => Response]>([
 	[
 		"missing cache counts",
 		() =>
@@ -143,6 +143,26 @@ it.each([
 				streamStop,
 			),
 	],
+	...[
+		"input_tokens",
+		"cache_creation_input_tokens",
+		"cache_read_input_tokens",
+		"output_tokens",
+	].map(
+		(field) =>
+			[
+				"decreasing " + field,
+				() =>
+					sse(
+						{
+							...streamStart,
+							message: { model: choiceModel, usage: { ...inputUsage, output_tokens: 10 } },
+						},
+						{ ...streamDelta, usage: { output_tokens: 40, [field]: 1 } },
+						streamStop,
+					),
+			] as [string, () => Response],
+	),
 	["missing message stop", () => sse(streamStart, streamDelta)],
 	[
 		"upstream stream error",

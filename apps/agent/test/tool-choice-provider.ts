@@ -106,6 +106,15 @@ async function generationCost(stream: ReadableStream<Uint8Array>) {
 					cache_read_input_tokens,
 					output_tokens,
 				} = parsed.data.usage;
+				for (const field of [
+					"input_tokens",
+					"cache_creation_input_tokens",
+					"cache_read_input_tokens",
+					"output_tokens",
+				] as const) {
+					const count = parsed.data.usage[field];
+					valid &&= (count ?? usage[field] ?? 0) >= (usage[field] ?? 0);
+				}
 				usage = {
 					input_tokens: input_tokens ?? usage.input_tokens,
 					cache_creation_input_tokens:
