@@ -22,7 +22,7 @@ import commands from "./commands.json";
 import { Conversation } from "./conversation.ts";
 import { Conversations } from "./conversations.ts";
 import { filterCredentialText } from "./credential-filter.ts";
-import { Delegate, Delegations } from "./delegate.ts";
+import { Delegate, Delegations, SKILL_REJECTED } from "./delegate.ts";
 import type { Caller } from "./delegate.ts";
 import { Deliveries } from "./deliveries.ts";
 import type { Outgoing } from "./deliveries.ts";
@@ -155,11 +155,18 @@ export class Assistant extends Chat implements Hub {
 		(conversation) => this.open(conversation),
 	);
 	private readonly mcpApprovals = new McpApprovals(this.approvals, this.servers);
+	private readonly skills = new Skills(this.ctx.storage.kv);
 	private readonly delegations = new Delegations(this.ctx.storage.sql, {
 		grants: this.grants,
+		skills: this.skills,
+		prepare: async () => {
+			await this.clearAgentToolRuns({ olderThan: Date.now() - KEEP_DELEGATES_MS });
+		},
+		ownerAllowed: (conversation, run) =>
+			this.conversations.has(conversation) &&
+			this.approvals.turnAccess(conversation, run) === "owner",
 		selectModel: () => this.models.resolveDelegation(),
 		start: async (run, parent, input) => {
-			await this.clearAgentToolRuns({ olderThan: Date.now() - KEEP_DELEGATES_MS });
 			this.runs.start(run, "delegate", parent);
 			const { status, error } = await this.runAgentTool(Delegate, {
 				input,
@@ -413,7 +420,6 @@ export class Assistant extends Chat implements Hub {
 			}),
 		],
 	});
-	private skills = new Skills(this.ctx.storage.kv);
 	private readonly soul = new Soul(this.env.SOUL);
 	// For the context blocks. getTools() sets it on each turn, before Think reads them.
 	private namespaces: Array<Namespace> = [];
@@ -794,6 +800,44 @@ export class Assistant extends Chat implements Hub {
 
 	async delegationModel(run: string) {
 		return this.delegations.modelFor(run, () => this.resolveModels());
+	}
+
+	async admitDelegation(run: string, estimate: number) {
+		const skill = this.delegations.skillFor(run);
+		if (skill === undefined) {
+			throw new Error(SKILL_REJECTED);
+		}
+		const meter = this.runs.meter(this.payer(run));
+		const admitted = meter.admit(estimate);
+		try {
+			if (skill) {
+				this.ctx.storage.transactionSync(() => this.delegations.recordSkillUse(run, skill.name));
+			}
+		} catch (error) {
+			await meter.settle(estimate);
+			throw error;
+		}
+		await admitted;
+	}
+
+	checkDelegationSkill(run: string, path?: string) {
+		const skill = this.delegations.skillFor(run);
+		return Boolean(
+			skill && (path === undefined || skill.references.some((file) => file.path === path)),
+		);
+	}
+
+	delegationSkillContext(run: string, opened: Array<string>) {
+		const skill = this.delegations.skillFor(run);
+		if (!skill) {
+			return null;
+		}
+		return {
+			name: skill.name,
+			procedure: skill.procedure,
+			referencePaths: skill.references.map(({ path }) => path),
+			openedReferences: skill.references.filter(({ path }) => opened.includes(path)),
+		};
 	}
 
 	async resolveTurnModels(background?: BackgroundModelRun) {

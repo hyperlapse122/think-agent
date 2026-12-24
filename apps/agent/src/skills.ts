@@ -33,16 +33,19 @@ const skillName = z
 	.string()
 	.max(MAX_SKILL_NAME_LENGTH)
 	.regex(/^[a-z][a-z0-9-]*$/u);
-export const skillRevisionSchema = z.object({ name: skillName, revision: z.uuid() });
+export const skillRevisionSchema = z.object({
+	name: skillName.refine((name) => !containsCredential(name)),
+	revision: z.uuid(),
+});
 export type SkillRevision = z.infer<typeof skillRevisionSchema>;
-const referencePath = z
+export const skillReferencePath = z
 	.string()
 	.max(120)
 	.regex(/^references\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.(?:md|txt)$/u);
 const referencesSchema = z
 	.array(
 		z.object({
-			path: referencePath,
+			path: skillReferencePath,
 			content: z
 				.string()
 				.max(4000)
@@ -84,14 +87,14 @@ const skillRequest = z
 				operation: z.literal("read_reference"),
 				name: skillName,
 				revision: z.uuid(),
-				path: referencePath,
+				path: skillReferencePath,
 			}),
 			draftSchema.extend({ operation: z.literal("propose"), revision: z.uuid().optional() }),
 			z.object({
 				operation: z.literal("patch"),
 				name: skillName,
 				revision: z.uuid(),
-				path: referencePath.optional(),
+				path: skillReferencePath.optional(),
 				match: z.string().min(1).max(MAX_FILE_CHARS),
 				replacement: z.string().max(MAX_FILE_CHARS),
 				reason: proposalReason,
@@ -332,6 +335,15 @@ export class Skills {
 		return this.kv.get<Usage>(USAGE_KEY_PREFIX + name) ?? { useCount: 0, pinned: false };
 	}
 
+	recordUse(name: string) {
+		const usage = this.usage(name);
+		this.kv.put(USAGE_KEY_PREFIX + name, {
+			...usage,
+			useCount: usage.useCount + 1,
+			lastUsedAt: Date.now(),
+		} satisfies Usage);
+	}
+
 	usageMenu() {
 		const now = Date.now();
 		return this.active(this.state())
@@ -370,7 +382,7 @@ export class Skills {
 			: "";
 	}
 
-	readReportSkill({ name, revision: id }: SkillRevision) {
+	readBoundSkill({ name, revision: id }: SkillRevision) {
 		const state = this.state();
 		const revision = current(state, name);
 		if (revision?.archived) {
@@ -383,10 +395,17 @@ export class Skills {
 		if (revision?.id !== id) {
 			return { error: "The attached skill revision is no longer active." };
 		}
-		if (draftRefusal(draft)) {
+		if (draft.name !== name || !draftSchema.safeParse(draft).success || draftRefusal(draft)) {
 			return { error: "The attached skill failed its safety check." };
 		}
-		return { procedure: draft.body, references: draft.references?.map(({ path }) => path) ?? [] };
+		return { name, procedure: draft.body, references: draft.references ?? [] };
+	}
+
+	readReportSkill(binding: SkillRevision) {
+		const skill = this.readBoundSkill(binding);
+		return skill.error !== undefined
+			? { error: skill.error }
+			: { procedure: skill.procedure, references: skill.references.map(({ path }) => path) };
 	}
 
 	tool() {
@@ -425,12 +444,7 @@ export class Skills {
 							: { error: "No reference by that path in this skill." };
 					}
 					const paths = draft.references?.map(({ path }) => path);
-					const usage = this.usage(request.name);
-					this.kv.put(USAGE_KEY_PREFIX + request.name, {
-						...usage,
-						useCount: usage.useCount + 1,
-						lastUsedAt: Date.now(),
-					} satisfies Usage);
+					this.recordUse(request.name);
 					return {
 						revision: revision.id,
 						procedure: draft.body,

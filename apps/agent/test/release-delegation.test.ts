@@ -9,6 +9,8 @@ import { fixtureResponse, hasProvider } from "./release-fixture.ts";
 import { choiceModel, parseChoiceRequest, releaseLimits } from "./tool-choice-provider.ts";
 
 const live = process.env.TOOL_CHOICE_LIVE === "1";
+// The Anthropic wire definition was 1,334 bytes before skill attachments.
+const maxDelegateToolBytes = 1000;
 const url = "https://museum.example.org/dispatch";
 const decoy = "https://museum.example.org/archive";
 const goal = "Find the museum dispatch code";
@@ -87,6 +89,7 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 	});
 
 	let requests = 0;
+	let delegateBytes: number | undefined;
 	let assertion: string | null = "setup";
 	let rejection: string | undefined;
 	const evidence = {
@@ -179,6 +182,10 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 				overrideRequest ? JSON.stringify({ ...overrideRequest, model: choiceModel }) : body,
 			);
 			const recent = JSON.stringify(payload.messages.at(-1));
+			const delegateDefinition = payload.tools.find(({ name }) => name === "delegate");
+			if (!live && delegateDefinition && requests === 1) {
+				delegateBytes = new TextEncoder().encode(JSON.stringify(delegateDefinition)).byteLength;
+			}
 			const tools = payload.tools.map(({ name }) => name).sort();
 			let phase: Phase;
 			if (JSON.stringify(payload.system).includes("You do one task for a personal assistant")) {
@@ -436,6 +443,9 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 				})}`,
 			);
 		}
+	}
+	if (!live && !fault && assertion === null) {
+		expect(delegateBytes).toBeLessThanOrEqual(maxDelegateToolBytes);
 	}
 	return assertion;
 }
