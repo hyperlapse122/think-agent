@@ -104,6 +104,8 @@ case "$*" in
 			failed) printf '{"release":"test-sha","checks":{"%s":"failed"}}\n503' "$fixture" ;;
 			staged) printf '{"release":"test-sha","checks":{"events":"failed"},"stage":"replay"}\n503' ;;
 			private-stage) printf '{"release":"test-sha","checks":{"events":"failed"},"stage":"private detail"}\n503' ;;
+			checkpoint-*) printf '{"release":"test-sha","checks":{"checkpoints":"failed"},"stage":"%s"}\n503' "${verdict#checkpoint-}" ;;
+			check-pass) printf '{"release":"test-sha","checks":{"checkpoints":"ok"},"stage":"diff"}\n200' ;;
 			approval-staged) printf '{"release":"test-sha","checks":{"approvals":"failed"},"stage":"park"}\n503' ;;
 			approval-private) printf '{"release":"test-sha","checks":{"approvals":"failed"},"stage":"private detail"}\n503' ;;
 			approval-pass) printf '{"release":"test-sha","checks":{"approvals":"ok"},"stage":"park"}\n200' ;;
@@ -276,7 +278,13 @@ TRANSCRIPT_PROBE=transient expect_success 'Transcript release propagation' "$hea
 failure_evidence='{"release":"test-sha","checks":{"checkpoints":"failed"}}'
 CHECKPOINT_PROBE=failed expect_failure 'Checkpoint restore failed' "$healthy" "Checkpoint smoke: $failure_evidence"
 [[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$failure_evidence\`" && ! -s $transcript_attempts ]]
-for probe in stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
+for stage in release reset alarm setup create edit diff undo inverse cleanup rpc; do
+	staged_failure="{\"release\":\"test-sha\",\"checks\":{\"checkpoints\":\"failed\"},\"stage\":\"$stage\"}"
+	CHECKPOINT_PROBE=checkpoint-$stage expect_failure "$stage" "$healthy" "Checkpoint smoke: $staged_failure"
+	[[ $(wc -l <"$checkpoint_attempts") == 1 && ! -s $transcript_attempts ]]
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$staged_failure\`" ]]
+done
+for probe in checkpoint-private check-pass stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
 	CHECKPOINT_PROBE=$probe expect_failure "$probe" "$healthy" 'Checkpoint smoke'
 	[[ $(wc -l <"$attempts") == 1 ]]
 	expect_fixture_attempts "$probe" "$checkpoint_attempts"
