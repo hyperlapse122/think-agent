@@ -1,6 +1,7 @@
 import { getAgentByName } from "agents";
 import { CLIENT_PATH, clientSocket } from "./client.ts";
 import { EVENT_PATH, eventWebhook } from "./events.ts";
+import { FALLBACK_CANARY_PATH, fallbackCanaryCheck } from "./fallback-canary.ts";
 import { MCP_GRANT_SMOKE } from "./mcp-grant-smoke.ts";
 import { CLIENT_METADATA_PATH, clientMetadataDocument, MCP_CALLBACK_PATH } from "./mcp-oauth.ts";
 import { mediaUpdate } from "./owner-media.ts";
@@ -21,6 +22,7 @@ export { EventSmoke } from "./event-smoke.ts";
 export { ConversationSmoke, ConversationSmokeFacet } from "./conversation-smoke.ts";
 export { Conversation } from "./conversation.ts";
 export { Delegate } from "./delegate.ts";
+export { FallbackCanary } from "./fallback-canary.ts";
 export { TranscriptSmoke } from "./transcript-smoke.ts";
 
 export default {
@@ -36,6 +38,11 @@ export default {
 				const assistant = await getAgentByName(ctx.exports.Assistant, "main");
 				return assistant.enqueueOwnerEvent(event);
 			});
+		}
+		if (pathname === FALLBACK_CANARY_PATH) {
+			return fallbackCanaryCheck(request, env, (release) =>
+				ctx.exports.FallbackCanary.getByName("fallback-canary").run(release),
+			);
 		}
 		if (request.method === "POST" && pathname === SMOKE_PATH) {
 			return smokeCheck(request, env, {

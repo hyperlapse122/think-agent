@@ -1,0 +1,29 @@
+name: One-time Workers AI fallback canary
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  canary:
+    if: >-
+      github.repository == 'hyperlapse122/think-agent' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Run the one-time canary against the deployed release
+        env:
+          OWNER_CLIENT_SECRET: ${{ secrets.OWNER_CLIENT_SECRET }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          bash infra/scripts/fallback-canary.sh
