@@ -1,6 +1,6 @@
 import { getAgentByName } from "agents";
 import { stepCountIs, streamText, tool } from "ai";
-import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
@@ -603,6 +603,32 @@ it("runs concurrent and repeated transcript checks in a separate namespace", asy
 	});
 });
 
+it("rebuilds transcript storage after interruption, reuse and restart", async () => {
+	const fixture = exports.TranscriptSmoke.getByName("transcript-smoke");
+	await runInDurableObject(fixture, async (_, { storage }) => {
+		storage.sql.exec("CREATE TABLE cf_agents_session_messages (stale TEXT)");
+		await storage.setAlarm(Date.now() + 60_000);
+	});
+	for (let index = 0; index < 4; index++) {
+		if (index === 2) await abortAllDurableObjects();
+		const response = await transcriptSmoke();
+		expect(await response.json()).toEqual({
+			release: env.RELEASE_SHA,
+			checks: { transcript: "ok" },
+		});
+		expect(response.status).toBe(200);
+		await runInDurableObject(
+			exports.TranscriptSmoke.getByName("transcript-smoke"),
+			async (_, { storage }) => {
+				expect(await storage.getAlarm()).toBeNull();
+				expect(
+					storage.sql.exec("SELECT name FROM sqlite_master WHERE name NOT LIKE '_cf_%'").toArray(),
+				).toEqual([]);
+			},
+		);
+	}
+});
+
 it("rejects unauthenticated or stale transcript checks before touching the fixture", async () => {
 	const fixture = exports.TranscriptSmoke.getByName("transcript-smoke");
 	await runInDurableObject(fixture, async (_, { storage }) => {
@@ -626,6 +652,29 @@ it("rejects unauthenticated or stale transcript checks before touching the fixtu
 	await runInDurableObject(fixture, async (_, { storage }) => {
 		expect(await storage.get("interrupted")).toBeUndefined();
 		expect(await storage.getAlarm()).toBeNull();
+	});
+});
+
+it("reports a transcript RPC rejection without exposing the error", async () => {
+	const request = new Request("https://agent.test/owner/smoke", {
+		headers: {
+			authorization: "Bearer client-secret",
+			"if-match": `"${env.RELEASE_SHA}"`,
+			accept: "application/vnd.think-agent.transcript-smoke+json",
+		},
+	});
+	const response = await smokeCheck(request, env, {
+		checkpoints: unexpectedFixture,
+		transcript: () => Promise.reject(new Error("private RPC failure")),
+		conversations: unexpectedFixture,
+		approvals: unexpectedFixture,
+		"mcp-grants": unexpectedFixture,
+	});
+	expect(response.status).toBe(503);
+	expect(await response.json()).toEqual({
+		release: env.RELEASE_SHA,
+		checks: { transcript: "failed" },
+		stage: "rpc",
 	});
 });
 
@@ -672,6 +721,7 @@ it.each(["missing", "wrong-role", "extra", "false-positive", "error"])(
 		expect(await response.json()).toEqual({
 			release: env.RELEASE_SHA,
 			checks: { transcript: "failed" },
+			stage: failure === "false-positive" ? "absent" : "korean",
 		});
 		await expectCleared();
 		expect((await transcriptSmoke()).status).toBe(200);
