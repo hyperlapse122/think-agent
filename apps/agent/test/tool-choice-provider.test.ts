@@ -447,74 +447,117 @@ it.each([0, -1])(
 	},
 );
 
-it.each([0, 187_500, 201_800, 201_801])(
-	"bounds three cold correction generations after the recorded release spend plus %i nanodollars",
-	async (extra) => {
-		const counts = [13_000, 13_600, 13_000];
-		const caps = [176, 16, 32];
-		let countCalls = 0;
-		const generate = vi.fn((body: string) => {
-			expect(body).not.toContain("cache_control");
-			const payload: { max_tokens: number } = JSON.parse(body);
-			const step = countCalls - 1;
-			expect(payload.max_tokens).toBe(caps[step]);
+it.each([true, false])(
+	"replays the eight gates with stable tool cache hits=%s under the same ledger",
+	async (hits) => {
+		const steps = [
+			["toolChoice", 10_721, 0, 8500, 64],
+			["toolChoice", 11_140, 8500, 0, 20],
+			["toolChoice", 10_715, 8500, 0, 20],
+			["toolChoice", 10_721, 8500, 0, 64],
+			["toolChoice", 11_140, 8500, 0, 20],
+			["toolChoice", 10_715, 8500, 0, 20],
+			["skill", 10_825, 8500, 0, 46],
+			["skill", 11_148, 8500, 0, 20],
+			["memory", 12_823, 0, 9500, 20],
+			["memory", 12_701, 9500, 0, 8],
+			["correction", 13_000, 9500, 0, 176],
+			["correction", 13_600, 9500, 0, 16],
+			["correction", 13_000, 9500, 0, 32],
+		] as const;
+		let index = 0;
+		const generate = vi.fn(() => {
+			const [, input, read, write, output] = steps[index];
+			const usage = {
+				input_tokens: input - read - write,
+				cache_read_input_tokens: hits ? read : 0,
+				cache_creation_input_tokens: write + (hits ? 0 : read),
+			};
 			return sse(
-				{
-					...streamStart,
-					message: {
-						model: choiceModel,
-						usage: {
-							input_tokens: counts[step],
-							cache_creation_input_tokens: 0,
-							cache_read_input_tokens: 0,
-						},
-					},
-				},
-				{ ...streamDelta, usage: { output_tokens: caps[step] } },
+				{ ...streamStart, message: { model: choiceModel, usage } },
+				{ ...streamDelta, usage: { output_tokens: output } },
 				streamStop,
 			);
 		});
-		vi.stubGlobal("fetch", async (url: string, init: { body: string }) =>
-			url.endsWith("/count_tokens")
-				? Response.json({ input_tokens: counts[countCalls++] })
-				: generate(init.body),
+		const count = vi.fn(() => Response.json({ input_tokens: steps[index][1] }));
+		vi.stubGlobal("fetch", async (url: string) =>
+			url.endsWith("/count_tokens") ? count() : generate(),
 		);
 		const ledger = createReleaseLedger();
-		for (const actual of [27_425_500, 2_646_900, 26_910_500, 2_753_400, 2_281_200, 2_252_200]) {
-			const settle = ledger.reserve("toolChoice", maxOutput);
-			if (typeof settle !== "function") {
-				throw new Error(settle);
-			}
-			settle(actual);
-		}
-		for (const actual of [32_200_500 + extra, 31_888_000]) {
-			const settle = ledger.reserve("memory", maxOutput);
-			if (typeof settle !== "function") {
-				throw new Error(settle);
-			}
-			settle(actual);
-		}
-		const correct = releaseProvider("fixture-only", ledger, "correction");
-		const cached = {
-			...modelRequest,
-			system: [{ ...modelRequest.system[0], cache_control: { type: "ephemeral" } }],
+		const handles = {
+			toolChoice: releaseProvider("fixture-only", ledger),
+			skill: releaseProvider("fixture-only", ledger, "skill"),
+			memory: releaseProvider("fixture-only", ledger, "memory"),
+			correction: releaseProvider("fixture-only", ledger, "correction"),
 		};
-		for (const [step, reserved] of [27_760_000, 27_360_000, 26_320_000].entries()) {
-			const response = await correct(request(cached));
-			if (extra > 201_800 && step === 2) {
+		let committed = 0;
+		const reserves = [
+			worstCase,
+			worstCase,
+			worstCase,
+			worstCase,
+			worstCase,
+			worstCase,
+			29_960_000,
+			29_960_000,
+			memoryWorstCase,
+			memoryWorstCase,
+			34_260_000,
+			34_160_000,
+			32_820_000,
+		];
+		for (const [profile, input, read, write, output] of steps) {
+			const response = await handles[profile](request());
+			const reserved = reserves[index];
+			if (!hits && index === 7) {
 				expect(response.status).toBe(413);
 				expect(response.headers.get("x-choice-stage")).toBe("budget");
-			} else {
-				expect(response.status).toBe(200);
-				expect(spend(response)).toMatchObject({ reserved, actual: reserved });
-				await response.body?.cancel();
+				break;
 			}
+			expect(response.status).toBe(200);
+			expect(committed + reserved).toBeLessThanOrEqual(210_000_000);
+			const actual =
+				(input - read - write) * 2000 +
+				(write + (hits ? 0 : read)) * 2500 +
+				(hits ? read * 200 : 0) +
+				output * 10_000;
+			committed += actual;
+			expect(spend(response)).toEqual({ reserved, actual, committed });
+			await response.body?.cancel();
+			index++;
 		}
-		expect((await correct(request(cached))).status).toBe(400);
-		expect(countCalls).toBe(extra > 201_800 ? 2 : 3);
-		expect(generate).toHaveBeenCalledTimes(extra > 201_800 ? 2 : 3);
+		expect(generate).toHaveBeenCalledTimes(hits ? steps.length : 7);
+		expect(count).toHaveBeenCalledTimes(generate.mock.calls.length);
 	},
 );
+
+it("keeps the same tool breakpoint across correction turns with different context", async () => {
+	const tools = [...modelRequest.tools, { ...modelRequest.tools[0], name: "skills" }];
+	const outbound = vi.fn(async (url: string, _init: { body: string }) =>
+		url.endsWith("/count_tokens")
+			? Response.json({ input_tokens: 13_000 })
+			: sse(streamStart, streamDelta, streamStop),
+	);
+	vi.stubGlobal("fetch", outbound);
+	const handle = releaseProvider("fixture-only", createReleaseLedger(), "correction");
+	for (const [index, max_tokens] of [176, 16, 32].entries()) {
+		const system = [
+			{ type: "text", text: `Context ${index}`, cache_control: { type: "ephemeral" } },
+		];
+		const response = await handle(request({ ...modelRequest, system, tools }));
+		expect(response.ok).toBe(true);
+		await response.body?.cancel();
+		expect(JSON.parse(outbound.mock.calls[2 * index][1].body)).not.toHaveProperty("cache_control");
+		expect(JSON.parse(outbound.mock.calls[2 * index + 1][1].body)).toEqual({
+			...modelRequest,
+			cache_control: undefined,
+			system: [{ type: "text", text: `Context ${index}` }],
+			tools: [tools[0], { ...tools[1], cache_control: { type: "ephemeral" } }],
+			max_tokens,
+			service_tier: "standard_only",
+		});
+	}
+});
 
 it.each([13_516, 13_601])(
 	"checks the correction follow-up at %i tokens before generation",
@@ -555,7 +598,7 @@ it.each([13_516, 13_601])(
 		const followUp = await correct(request());
 		expect(followUp.status).toBe(counted === 13_516 ? 200 : 413);
 		expect(spend(followUp)).toEqual(
-			counted === 13_516 ? { reserved: 27_360_000, actual: null, committed: 182_177_700 } : null,
+			counted === 13_516 ? { reserved: 34_160_000, actual: null, committed: 188_977_700 } : null,
 		);
 		expect(outbound).toHaveBeenCalledTimes(counted === 13_516 ? 4 : 3);
 		await followUp.body?.cancel();

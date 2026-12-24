@@ -93,6 +93,45 @@ jq -s --arg release abc -f infra/scripts/tool-choice.jq <<'ROW' | jq -e '
 }
 ROW
 
+jq -s --arg release abc -f infra/scripts/tool-choice.jq <<'ROW' | jq -e '
+  length == 1 and .[0].scenario == "skill-use" and .[0].loaded and .[0].isolated and
+  .[0].date == "2026-12-24T01:02:03.000Z" and
+  (tostring | contains("private") | not)
+' >/dev/null
+{
+  "scenario":"skill-use", "verdict":"pass", "release":"abc", "model":"claude-sonnet-5-6",
+  "date":"2026-12-24T01:02:03.000Z", "requests":2, "assertion":null, "loaded":true, "isolated":true,
+  "prompt":"private", "procedure":"private", "revision":"private", "answer":"private", "provider":[]
+}
+{
+  "scenario":"skill-use", "verdict":"pass", "release":"abc", "model":"claude-sonnet-5-6",
+  "date":"2026-12-24T01:02:03.000Z", "requests":2, "assertion":null, "loaded":true, "provider":[]
+}
+{
+  "scenario":"skill-use", "verdict":"pass", "release":"abc", "model":"claude-sonnet-5-6",
+  "date":"2026-12-24T01:02:03.000Z", "requests":2, "assertion":null, "loaded":"private", "isolated":true,
+  "provider":[]
+}
+ROW
+
+release_rows=$(jq -n '
+  def generation($reserved): {stage:"generation", http:200, spend:{
+    reserved:$reserved, actual:5000000, committed:100000000}};
+  ["control-1", "control-2", "page-1", "page-2"] | map({scenario: ., verdict:"pass"}) +
+  (["memory-recall", "memory-isolation"] | map({scenario: ., verdict:"pass", requests:1,
+    recalled:(. == "memory-recall"), provider:[generation(37620000)]})) +
+  [{scenario:"memory-correction", verdict:"pass", requests:3,
+    provider:[34260000, 34160000, 32820000] | map(generation(.))},
+   {scenario:"skill-use", verdict:"pass", requests:2, loaded:true, isolated:true,
+    provider:[generation(29960000), generation(29960000)]}]
+')
+jq -e -f infra/scripts/tool-choice-release.jq <<<"$release_rows" >/dev/null
+for alteration in   'del(.[7])'   'del(.[0])'   '. + [.[7]]'   '.[7].loaded = false'   'del(.[7].isolated)'   '.[7].provider[0].spend.actual = null'   '.[7].provider[0].spend.committed = 210000001'   '.[7].provider[0].spend.reserved -= 1'; do
+  if jq "$alteration" <<<"$release_rows" | jq -e -f infra/scripts/tool-choice-release.jq >/dev/null; then
+    exit 1
+  fi
+done
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cat >"$tmp/pnpm" <<'STUB'
