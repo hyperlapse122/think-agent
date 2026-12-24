@@ -7,7 +7,7 @@
 	{ "command": "doctor", "description": "Checks bindings, secrets, providers and MCP servers" },
 	{
 		"command": "model",
-		"description": "Choose the conversation model, fallback, effort and compaction model"
+		"description": "Choose models for replies, compaction and delegation, and set fallback and effort"
 	},
 	{ "command": "stop", "description": "Stops running answers, delegated tasks and the browser" },
 	{ "command": "resume", "description": "Choose a conversation or open NAME" },

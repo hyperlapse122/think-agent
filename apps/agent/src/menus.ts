@@ -7,6 +7,7 @@ import type { Skills } from "./skills.ts";
 import type { Approvals } from "./approvals.ts";
 import type { BrowserSessions } from "./browser.ts";
 import type { Soul } from "./soul.ts";
+import { eligibleModels } from "./model-settings.ts";
 import type { ModelSettings } from "./model-settings.ts";
 
 const actionSchema = z.object({
@@ -146,23 +147,28 @@ export class Menus {
 		const { models } = this.host;
 		if (sub === "set" && pressed && field) {
 			const error =
-				field === "compaction"
-					? await models.changeCompaction(value, modelOrProvider, action.version)
+				field === "compaction" || field === "delegation"
+					? await models.changeOverride(field, value, modelOrProvider, action.version)
 					: await models.change(field, value, modelOrProvider);
 			if (error) {
 				return this.render(error, [], action, "/model");
 			}
 			return this.modelMenu({ command: "/model" }, false);
 		}
-		const { foreground: selection, compaction } = await models.resolveTurn();
-		const { saved, warning, revision } = compaction;
-		const compactionLabel = !saved
-			? "Follow the conversation model"
-			: warning
-				? `${saved.id} (unavailable, using the conversation model)`
-				: models.priceLabel(saved.id);
-		const summary = `${models.describe(selection)}\nCompaction: ${compactionLabel}`;
-		if (sub === "compaction") {
+		const { selection, compaction, delegation } = await models.resolveMenu();
+		const overrideLabel = ({ saved, warning }: typeof compaction) =>
+			!saved
+				? "Follow the conversation model"
+				: warning
+					? `${saved.id} (unavailable, using the conversation model)`
+					: models.priceLabel(saved.id);
+		const summary = [
+			models.describe(selection),
+			`Compaction: ${overrideLabel(compaction)}`,
+			`Delegation: ${overrideLabel(delegation)}`,
+		].join("\n");
+		if (sub === "compaction" || sub === "delegation") {
+			const { saved, warning, revision } = sub === "compaction" ? compaction : delegation;
 			const providers = ["primary", "fallback"] as const;
 			const catalogs = await Promise.all(
 				providers.map(async (provider) => ({
@@ -178,27 +184,31 @@ export class Menus {
 						: "Workers AI model list is unavailable.",
 				);
 			const choices = catalogs.flatMap(({ provider, models }) =>
-				models.map(({ id, label }) =>
+				eligibleModels(models, sub).map(({ id, label }) =>
 					choice(
 						((saved?.id === id && saved.provider === provider && !warning ? "✓ " : "") + label)
 							.slice(0, 100)
 							.toWellFormed(),
-						`/model set compaction ${id} ${provider}`,
+						`/model set ${sub} ${id} ${provider}`,
 						{ version: revision },
 					),
 				),
 			);
+			const messages = {
+				compaction: {
+					pick: "Choose a model to summarize older messages.",
+					empty: "No compaction models are available.",
+				},
+				delegation: {
+					pick: "Choose a model with tool calling for new delegated tasks.",
+					empty: "No models with tool calling are available. Try again later.",
+				},
+			};
+			const note = choices.length ? messages[sub].pick : messages[sub].empty;
 			return this.render(
+				[summary, "", note, ...notes].join("\n"),
 				[
-					summary,
-					"",
-					choices.length
-						? "Choose a model to summarize older messages."
-						: "No compaction models are available.",
-					...notes,
-				].join("\n"),
-				[
-					choice("Follow the conversation model", "/model set compaction default", {
+					choice("Follow the conversation model", `/model set ${sub} default`, {
 						version: revision,
 					}),
 					...choices,
@@ -272,6 +282,7 @@ export class Menus {
 				choice("Choose fallback", "/model fallback"),
 				choice("Choose effort", "/model effort"),
 				choice("Choose compaction model", "/model compaction"),
+				choice("Choose delegation model", "/model delegation"),
 				choice("Restore deployment defaults", "/model set reset"),
 			],
 			{ command: "/model" },

@@ -4,6 +4,7 @@ import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import { Assistant } from "../src/assistant.ts";
+import { Delegate } from "../src/delegate.ts";
 import type { ModelSelection } from "../src/model-settings.ts";
 import type { AuxiliaryPurpose, Meter } from "../src/runs.ts";
 import type { Reply } from "../src/telegram.ts";
@@ -217,3 +218,146 @@ it("keeps the active turn's compaction model and applies the new choice in a nam
 		text: expect.stringContaining("Compaction: Follow the conversation model"),
 	});
 });
+
+const modelLabel = (label: string) => ({ text: expect.stringContaining(`Delegation: ${label}`) });
+const start = (task: string) => ({
+	toolName: "delegate",
+	input: { request: { operation: "start", goal: "Research the fixture", tasks: [task] } },
+});
+const combines = (task: string) => `Combined ${task}`;
+
+it("shows, stores and clears the owner’s tool-compatible delegation choice", async () => {
+	await abortAllDurableObjects();
+	const sent = fakeTelegram();
+	const delegate = "@cf/test/delegation-tool-model";
+	const text = "@cf/test/delegation-text-only";
+	const summary = "claude-separate-summary";
+	spyOnGateway().mockImplementation(async () =>
+		Response.json({ data: [claude(summary, summary, { supported: false })], has_more: false }),
+	);
+	const workers = vi.spyOn(env.AI, "models").mockResolvedValue(
+		[delegate, text].map((name) => ({
+			name,
+			task: { id: "1", name: "Text Generation", description: "" },
+			id: name,
+			description: "",
+			source: 1,
+			tags: [],
+			properties: [{ property_id: "function_calling", value: String(name === delegate) }],
+		})),
+	);
+	const menu = () => input("/model delegation");
+	expect(await input("/model")).toMatchObject(modelLabel("Follow the conversation model"));
+	await press(button(await input("/model compaction"), summary));
+	const page = await menu();
+	expect(page).toMatchObject({ text: expect.stringContaining("tool calling") });
+	expect(JSON.stringify(page)).not.toContain(text);
+	const first = button(page, delegate);
+	const second = button(await menu(), summary);
+	await deliver({
+		callback_query: {
+			id: "delegation-select",
+			from: { id: 43 },
+			message: update(10, "x", 43).message,
+			data: first,
+		},
+	});
+	expect(sent).toHaveLength(0);
+	expect(await input(`/model set delegation ${delegate} fallback`)).toMatchObject(
+		modelLabel("Follow the conversation model"),
+	);
+	const results = await Promise.all([press(first), press(second)]);
+	expect(
+		results.filter(
+			(result) =>
+				typeof result === "object" && result.text.includes("The delegation setting has changed"),
+		),
+	).toHaveLength(1);
+	await press(button(await menu(), delegate));
+	await abortAllDurableObjects();
+	expect(await input("/model")).toMatchObject(modelLabel(delegate));
+	expect(await input("/model")).toMatchObject({
+		text: expect.stringContaining(`Compaction: ${summary}`),
+	});
+	expect((await (await main()).resolveModels()).primary).toBe(env.ASSISTANT_MODEL);
+
+	const obsolete = button(await menu(), delegate);
+	workers.mockRejectedValue(new Error("Workers catalog unavailable"));
+	await abortAllDurableObjects();
+	expect(await press(obsolete)).toMatchObject({
+		text: expect.stringContaining("That delegation model is unavailable"),
+	});
+	expect(await input("/model")).toMatchObject(
+		modelLabel(`${delegate} (unavailable, using the conversation model)`),
+	);
+	await press(button(await menu(), "Follow the conversation model"));
+	expect(await input("/model")).toMatchObject(modelLabel("Follow the conversation model"));
+
+	const stale = button(await menu(), summary);
+	await press(button(await input("/model"), "Restore deployment defaults"));
+	expect(await press(stale)).toMatchObject({
+		text: expect.stringContaining("The delegation setting has changed"),
+	});
+	expect(await input("/model")).toMatchObject(modelLabel("Follow the conversation model"));
+});
+
+it("uses the saved task model after settings change and a restart, then follows the conversation for new work", async () => {
+	await abortAllDurableObjects();
+	const sent = fakeTelegram();
+	usedModels.length = 0;
+	const dedicated = "claude-delegation-test";
+	spyOnGateway().mockImplementation(async () =>
+		Response.json({ data: [claude(dedicated, dedicated, { supported: false })], has_more: false }),
+	);
+	vi.spyOn(env.AI, "models").mockResolvedValue([]);
+	const beforeTurn = Delegate.prototype.beforeTurn;
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const paused = vi.spyOn(Delegate.prototype, "beforeTurn").mockImplementation(async function (
+		this: Delegate,
+	) {
+		entered.resolve();
+		await release.promise;
+		return beforeTurn.call(this);
+	});
+	const mainTask = "Task with dedicated model";
+	const namedTask = "Task with conversation model";
+	model.respond = (prompt) => {
+		if (prompt.includes("You do one task")) {
+			return "Child result.";
+		}
+		if (prompt.includes("The delegated work")) {
+			const latest = prompt.split("The delegated work").at(-1);
+			return combines(latest?.includes(namedTask) ? namedTask : mainTask);
+		}
+		return undefined;
+	};
+	try {
+		await input("/resume main");
+		await press(button(await input("/model delegation"), dedicated));
+		model.toolCalls.push(start(mainTask));
+		await ask(470, "Start work from main", sent);
+		await vi.waitFor(() => expect(paused).toHaveBeenCalled());
+		await entered.promise;
+		await press(button(await input("/model delegation"), "Follow the conversation model"));
+		await abortAllDurableObjects();
+		paused.mockRestore();
+		await runInDurableObject(await main(), () => {});
+		await vi.waitFor(() => expect(sent.join()).toContain(combines(mainTask)), { timeout: 20_000 });
+		expect(usedModels.find(({ turn }) => turn?.endsWith(mainTask))).toMatchObject({
+			id: dedicated,
+			effort: undefined,
+		});
+		await input("/new delegation-override-test");
+		model.toolCalls.push(start(namedTask));
+		await ask(471, "Start work from a named conversation", sent);
+		await vi.waitFor(() => expect(sent.join()).toContain(combines(namedTask)), { timeout: 10_000 });
+		expect(usedModels.find(({ turn }) => turn?.endsWith(namedTask))).toMatchObject({
+			id: env.ASSISTANT_MODEL,
+			effort: env.ASSISTANT_EFFORT,
+		});
+	} finally {
+		release.resolve();
+		paused.mockRestore();
+	}
+}, 45_000);

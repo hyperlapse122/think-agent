@@ -6,7 +6,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | --- | --- |
 | `/help` | Lists the commands |
 | `/doctor` | Checks deployment bindings, secret availability, providers, and MCP connections |
-| `/model` | Choose the conversation model, fallback, effort, and compaction model or restore the deployment defaults |
+| `/model` | Choose the conversation model, fallback, effort, compaction model, and delegation model or restore the deployment defaults |
 | `/status` | Release, deliveries, approvals, monitors, recent runs, and today's model costs and cache hits |
 | `/status delegates [ID]` | Shows tool history for delegated tasks in the open conversation |
 | `/stop` | Stops the running answers and the delegated tasks of all conversations |
@@ -62,6 +62,10 @@ Send `/model` to see the current settings. Choose an Anthropic model, a Workers 
 If a saved model disappears or its provider cannot confirm availability, the agent alerts you and uses the deployment default. Your saved choice stays in place so it can work again when the provider recovers.
 
 In `/model`, select **Choose compaction model** to pick an Anthropic or Workers AI model for summarizing older messages. **Follow the conversation model** clears the override and uses the conversation model and its effort. A dedicated model uses its own default effort and the same configured fallback for eligible transient failures. If the dedicated model becomes unavailable in the catalog, compaction uses the conversation model until the saved choice is available again. The menu shows both the saved choice and the temporary behavior.
+
+In `/model`, select **Choose delegation model** to pick a model for new background research tasks across main and named conversations. The picker lists Anthropic models and Workers AI models that support tool calling. **Follow the conversation model** clears the override and uses the conversation model and its effort. A dedicated model uses its own default effort and the configured fallback when the normal retry and tool checks allow it. If the saved model is unavailable in the catalog, new tasks follow the conversation model. The menu keeps showing the saved choice and the temporary behavior.
+
+Each batch saves its resolved model, effort, and fallback when it starts. Changes in `/model` apply to new batches. In-progress tasks keep the saved routing across restarts, and work queued before this setting existed uses the conversation model on first execution. **Restore deployment defaults** clears the delegation and compaction overrides along with the other model settings. The turn that combines results uses the conversation model. The child tasks share the originating run’s budget, and `/status` reports the actual models used for delegation.
 
 Compaction in an active turn uses the settings captured at the start of that turn. Compaction outside a turn uses the current settings. The choice applies to main and named conversations. The menu checks model catalogs without generating text. Compaction usage appears under the model that ran in `/status` and shares the existing budgets.
 

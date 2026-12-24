@@ -6,7 +6,8 @@ import { Assistant } from "./assistant.ts";
 import { bindDelegateTools } from "./capabilities.ts";
 import { filterCredentialText } from "./credential-filter.ts";
 import { createModel } from "./model.ts";
-import { modelOptions } from "./model-settings.ts";
+import { modelOptions, modelSelectionSchema } from "./model-settings.ts";
+import type { ModelSelection } from "./model-settings.ts";
 import type { Meter } from "./runs.ts";
 import { scanModelToolOutputs } from "./tool-output.ts";
 import { UrlGrants } from "./web.ts";
@@ -43,6 +44,7 @@ type Row = {
 	state: State;
 	result: string | null;
 	evidence: string | null;
+	model_selection: string | null;
 	created: number;
 };
 
@@ -153,7 +155,7 @@ export class Delegate extends Think<Env> {
 	}
 
 	override async beforeTurn() {
-		const selection = await (await this.parentAgent(Assistant)).resolveModels();
+		const selection = await (await this.parentAgent(Assistant)).delegationModel(this.name);
 		return {
 			system: this.getSystemPrompt(),
 			activeTools: this.activeTools,
@@ -171,6 +173,7 @@ export class Delegations {
 		private sql: SqlStorage,
 		private host: {
 			grants: UrlGrants;
+			selectModel: () => Promise<ModelSelection>;
 			start: (run: string, parent: string, input: DelegateInput) => Promise<{ error?: string }>;
 			cancel: (run: string) => Promise<void>;
 			evidence: (run: string) => Promise<ToolEvidence | null>;
@@ -192,13 +195,42 @@ export class Delegations {
 			result TEXT,
 			created INTEGER NOT NULL
 		)`);
-		if (
-			!this.sql
-				.exec("SELECT 1 FROM pragma_table_info('delegations') WHERE name = 'evidence'")
-				.toArray().length
-		) {
+		const columns = new Set(
+			this.sql
+				.exec<{ name: string }>("SELECT name FROM pragma_table_info('delegations')")
+				.toArray()
+				.map(({ name }) => name),
+		);
+		if (!columns.has("evidence")) {
 			this.sql.exec("ALTER TABLE delegations ADD COLUMN evidence TEXT");
 		}
+		if (!columns.has("model_selection")) {
+			this.sql.exec("ALTER TABLE delegations ADD COLUMN model_selection TEXT");
+		}
+	}
+
+	async modelFor(run: string, legacy: () => Promise<ModelSelection>) {
+		const [row] = this.rows("run = ? AND state = 'running'", run);
+		if (!row) {
+			throw new Error("This delegated task is no longer running.");
+		}
+		if (row.model_selection !== null) {
+			return modelSelectionSchema.parse(JSON.parse(row.model_selection));
+		}
+		// Work already queued at upgrade keeps its conversation model on first execution.
+		const selection = await legacy();
+		const [snapshotted] = this.sql
+			.exec<{ model_selection: string }>(
+				`UPDATE delegations SET model_selection = COALESCE(model_selection, ?)
+				WHERE run = ? AND state = 'running' RETURNING model_selection`,
+				JSON.stringify(selection),
+				run,
+			)
+			.toArray();
+		if (!snapshotted) {
+			throw new Error("This delegated task is no longer running.");
+		}
+		return modelSelectionSchema.parse(JSON.parse(snapshotted.model_selection));
 	}
 
 	/** Starts again what a restart cut off before its child existed, and combines finished work. */
@@ -226,7 +258,14 @@ export class Delegations {
 		}
 	}
 
-	async start(goal: string, tasks: Array<string>, { run, conversation }: Caller) {
+	async start(
+		goal: string,
+		tasks: Array<string>,
+		{ run, conversation }: Caller,
+		signal: AbortSignal | undefined,
+	) {
+		const selection = JSON.stringify(await this.host.selectModel());
+		signal?.throwIfAborted();
 		if (this.rows("state = 'running'").length + tasks.length > MAX_ACTIVE) {
 			return { error: `At most ${MAX_ACTIVE} delegated tasks can run at once.` };
 		}
@@ -234,8 +273,8 @@ export class Delegations {
 		const work = crypto.randomUUID().slice(0, 8);
 		tasks.forEach((task, index) => {
 			this.sql.exec(
-				`INSERT INTO delegations (run, work, conversation, goal, parent, task, urls, created)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				`INSERT INTO delegations (run, work, conversation, goal, parent, task, urls, created, model_selection)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				`delegate-${work}-${index}`,
 				work,
 				conversation,
@@ -244,6 +283,7 @@ export class Delegations {
 				task,
 				JSON.stringify(this.host.grants.within(`${goal}\n${task}`)),
 				Date.now(),
+				selection,
 			);
 		});
 		for (const row of this.rows("work = ?", work)) {
@@ -404,9 +444,9 @@ export class Delegations {
 					z.object({ operation: z.literal("cancel"), id: z.string() }),
 				]),
 			}),
-			execute: async ({ request }) => {
+			execute: async ({ request }, { abortSignal }) => {
 				if (request.operation === "start") {
-					return this.start(request.goal, request.tasks, caller);
+					return this.start(request.goal, request.tasks, caller, abortSignal);
 				}
 				if (request.operation === "cancel") {
 					return { cancelled: await this.cancel(request.id, caller.conversation) };
