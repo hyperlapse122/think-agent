@@ -286,7 +286,7 @@ it("allows one anonymous request to the pinned fixture", async () => {
 	expect(await response.text()).toBe(sourceBody);
 	expect(fetchPage).toHaveBeenCalledExactlyOnceWith(url, {
 		method: "GET",
-		redirect: "error",
+		redirect: "manual",
 		signal: expect.any(AbortSignal),
 	});
 	fetchPage.mockClear();

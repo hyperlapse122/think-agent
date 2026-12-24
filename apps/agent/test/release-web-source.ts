@@ -22,7 +22,7 @@ export async function readPublicReleaseSource(
 	}
 	const response = await fetchSource(url, {
 		method: "GET",
-		redirect: "error",
+		redirect: "manual",
 		signal: AbortSignal.timeout(5000),
 	});
 	if (
