@@ -55,7 +55,8 @@ for attempt in {1..6}; do
 	if ! result=$(
 		printf 'Authorization: Bearer %s\n' "$OWNER_CLIENT_SECRET" |
 			curl -qs --proto '=https' --max-time "$remaining" --header @- \
-				--header "If-Match: \"$expected\"" -X POST -w '\n%{http_code}' "$origin/owner/smoke"
+				--header "If-Match: \"$expected\"" -X POST -w '\n%{http_code}' "$origin/owner/smoke" |
+			tr '\000' '\001'
 	); then
 		echo "Could not reach the Worker smoke probe" >&2
 		exit 1
