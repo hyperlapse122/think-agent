@@ -548,6 +548,7 @@ function delegatedBinding(storage: DurableObjectStorage, skills: Skills, approva
 			return {};
 		},
 		cancel: unsupported,
+		finish: () => {},
 		evidence: async () => null,
 		combine: async () => {},
 	});
