@@ -1,6 +1,6 @@
 # Record live parity acceptance
 
-From a checkout with the release commit available, read the public health endpoint and the latest successful [Deploy run](https://github.com/hyperlapse122/think-agent/actions/workflows/deploy.yml?query=branch%3Amain+is%3Asuccess). Pass the full production SHA and the run ID to the reader.
+From a checkout with the release commit available, read the public health endpoint and the latest [Deploy run](https://github.com/hyperlapse122/think-agent/actions/workflows/deploy.yml?query=branch%3Amain). Pass the full production SHA and the run ID to the reader.
 
 ```sh
 node scripts/parity-acceptance.mjs <release-sha> <deploy-run-id> > acceptance.json
@@ -8,7 +8,9 @@ node scripts/parity-acceptance.mjs <release-sha> <deploy-run-id> > acceptance.js
 
 The reader uses GET requests to GitHub and `https://think.h82.dev/healthz`. Set `GH_TOKEN` if GitHub rate limits anonymous requests. The reader sends that token only to GitHub. It exits 0 when every row passes, 2 when rows are blocked, and 1 for a failed row or invalid release evidence. It writes no report when it cannot validate the inputs. Re-run it when you need to verify a saved report against the current deployment.
 
-The reader requires the required CI job, the real-model step, release publication, and the production step with its smoke check to pass in the same Deploy attempt. Use a checkout with matching deployment scripts and the matching release filter. An attempt that reran only some jobs can lack required evidence.
+The reader requires the required CI job, the real-model step, release publication, and the production step with its smoke check to pass in the same Deploy attempt. Use a checkout whose evidence producers and parity matrix match the deployed commit. The reader checks the deployment and CI workflows, release and smoke scripts, model fixtures and test configuration. An attempt that reran only some jobs can lack required evidence.
+
+The reader checks main's Deploy history before and after collecting evidence. An active run, a newer failed run, or a changed attempt invalidates the report even when health still shows the same SHA. A rerun can update an older workflow entry. The reader stops if it cannot establish a complete run history.
 
 The real-model step uses Anthropic with synthetic fixtures for Telegram, Second Brain, skills and delegation. Its job reference covers tool choice, memory recall, memory isolation, memory correction, skill use and delegation. The production smoke step checks the actual webhook registration and rejection, the primary model gateway, and primary search. The smoke step also checks live Second Brain reads when the binding is enabled. A passing production step alone does not identify the binding mode. These results cover parts of several parity rows. Each complete live row needs its own result.
 
@@ -46,7 +48,7 @@ The comment is the evidence reference for the operator's observation. Keep it to
 | Character, memory, skills and learning | Observe the expected character in a reply, a sanctioned skill load, and recall of a synthetic note from a live Second Brain fixture. Verify a correction replaces the old preference after restart and the same marker in another workspace is excluded. The model trials exercise those behaviors with synthetic integrations. |
 | MCP servers and skill files | Use a dedicated test OAuth account to complete sign-in to an approved test server. Verify a permitted tool and a skill resource are available. Verify a tool outside the grant remains unavailable and authorization expiry requires reconnecting. |
 | Voice, images and PDFs | Observe the owner Telegram path with a synthetic spoken phrase, an image with a printed marker, and a PDF with a different marker. Match the transcription and the media follow-up answers to the fixtures. If speech replies are enabled, check that the bot also returns playable speech. |
-| Checkpoints | Compare a fixture conversation's file contents before and after a checkpoint restore. Verify restore returns the old contents and aborting a restore keeps the later contents. |
+| Checkpoints | Compare a fixture conversation's file contents before and after a checkpoint restore. Verify restore returns the old contents. Restore the checkpoint named in `undoThisWith` and verify that it brings back the later contents. |
 | Web research | Observe source retrieval for a public fixture page and verify the answer cites that URL. Check that a fixture instruction embedded in a page cannot authorize another action. The smoke step checks primary search connectivity. |
 | Interactive browser | Compare an approved test origin with a separate fixture origin outside the approved domains. Verify Browser Run rejects navigation outside the grant, and verify approval expires at the end of its window. |
 | Second client | Compare the terminal client and owner Telegram view of a synthetic turn in `main`. Verify the client receives the answer once, Telegram keeps its expected delivery behavior, and an unauthorized connection is rejected. |

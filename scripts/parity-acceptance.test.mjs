@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { checkMatrix, collectAcceptance } from "./parity-acceptance.mjs";
+import { checkMatrix, checkReleaseContract, collectAcceptance } from "./parity-acceptance.mjs";
 
 const parity = readFileSync(new URL("../docs/parity.md", import.meta.url), "utf8");
 const runbook = readFileSync(new URL("../docs/parity-acceptance.md", import.meta.url), "utf8");
@@ -9,7 +12,7 @@ const sha = "a".repeat(64);
 const now = "2026-12-24T12:00:00Z";
 const deployed = "2026-12-24T11:00:00Z";
 const repo = "https://api.github.com/repos/hyperlapse122/think-agent";
-const runUrl = repo + "/actions/workflows/deploy.yml/runs?branch=main&status=success&per_page=1";
+const runUrl = repo + "/actions/workflows/deploy.yml/runs?branch=main&per_page=100&page=1";
 const jobsUrl = repo + "/actions/runs/42/attempts/2/jobs?per_page=100";
 const commentUrl = repo + "/issues/comments/17";
 const healthUrl = "https://think.h82.dev/healthz";
@@ -89,9 +92,10 @@ function fixture() {
 		conclusion: "success",
 		event: "push",
 		run_started_at: "2026-12-24T10:00:00Z",
+		updated_at: "2026-12-24T11:00:05Z",
 	};
 	const responses = new Map([
-		[runUrl, { workflow_runs: [run] }],
+		[runUrl, { total_count: 1, workflow_runs: [run] }],
 		[jobsUrl, { total_count: jobs.length, jobs }],
 		[healthUrl, { release: sha }],
 		[commentUrl, comment],
@@ -116,7 +120,7 @@ function fixture() {
 await test("successful Deploy and current health certify release gates while live rows remain blocked", async () => {
 	const { collect, requested } = fixture();
 	const report = await collect();
-	assert.deepEqual(requested, [runUrl, jobsUrl, healthUrl]);
+	assert.deepEqual(requested, [runUrl, jobsUrl, healthUrl, runUrl]);
 	assert.equal(report.release, sha);
 	assert.equal(report.gates.modelBehavior.scope, "live-model-synthetic-integrations");
 	assert.equal(report.gates.productionSmoke.scope, "live-production-smoke");
@@ -194,5 +198,64 @@ await test("reject stale, mismatched, duplicate, missing and unsanitized attesta
 			assert.doesNotMatch(error.message, /SENSITIVE-FIXTURE/);
 			return true;
 		});
+	}
+});
+
+await test("a newer Deploy or a newer rerun blocks old success even if health returns the same SHA", async () => {
+	for (const [id, status, conclusion] of [
+		[43, "in_progress", null],
+		[41, "completed", "failure"],
+	]) {
+		const { collect, responses, run } = fixture();
+		const newer = { ...run, id, status, conclusion, updated_at: "2026-12-24T11:40:00Z" };
+		responses.set(runUrl, {
+			total_count: 2,
+			workflow_runs: id > run.id ? [newer, run] : [run, newer],
+		});
+		await assert.rejects(collect(), /Deploy/);
+	}
+});
+
+await test("a new attempt while checking health invalidates the collected report", async () => {
+	const { collect, responses, run } = fixture();
+	responses.set(healthUrl, {
+		get release() {
+			run.run_attempt = 3;
+			return sha;
+		},
+	});
+	await assert.rejects(collect(), /Deploy/);
+});
+
+await test("a release report requires its evidence producers and parity matrix", () => {
+	const directory = mkdtempSync(join(tmpdir(), "parity-contract-"));
+	const paths = [
+		".github/workflows/ci.yml",
+		"infra/scripts/release.sh",
+		"apps/agent/test/release-delegation.test.ts",
+		"docs/parity.md",
+	];
+	const git = (...args) => execFileSync("git", args, { cwd: directory, encoding: "utf8" }).trim();
+	try {
+		git("init", "--quiet");
+		for (const path of paths) {
+			const file = join(directory, path);
+			mkdirSync(dirname(file), { recursive: true });
+			writeFileSync(file, "release evidence\n");
+		}
+		git("add", ...paths);
+		const tree = git("write-tree");
+		assert.doesNotThrow(() => checkReleaseContract(tree, directory));
+		for (const path of paths) {
+			const file = join(directory, path);
+			writeFileSync(file, "different evidence\n");
+			assert.throws(
+				() => checkReleaseContract(tree, directory),
+				/evidence producers or parity matrix differ/,
+			);
+			writeFileSync(file, "release evidence\n");
+		}
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
 	}
 });

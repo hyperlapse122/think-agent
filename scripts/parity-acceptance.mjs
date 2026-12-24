@@ -178,15 +178,37 @@ async function attestedRows({
 	);
 }
 
-export async function collectAcceptance({ release, runId, capabilities, comments, read, now }) {
-	if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(release) || ![runId, ...comments].every(numericId)) {
-		throw new Error("Use a full release SHA and numeric Deploy run and comment IDs");
+async function latestDeploy(read, release, runId, latest) {
+	const runs = new Map();
+	let total;
+	for (let page = 1; total === undefined || runs.size < total; page++) {
+		const history = await read(
+			`${api}/actions/workflows/deploy.yml/runs?branch=main&per_page=100&page=${page}`,
+		);
+		total ??= history?.total_count;
+		if (
+			!positiveInteger(total) ||
+			total > 1000 ||
+			history?.total_count !== total ||
+			!Array.isArray(history.workflow_runs) ||
+			history.workflow_runs.length !== Math.min(100, total - runs.size)
+		) {
+			throw new Error("Deploy history is incomplete or changed during collection");
+		}
+		for (const run of history.workflow_runs) {
+			if (!positiveInteger(run?.id) || runs.has(run.id) || !Number.isFinite(utc(run.updated_at))) {
+				throw new Error("Deploy history contains invalid or duplicate runs");
+			}
+			if (run.status !== "completed") {
+				throw new Error("A main Deploy run is still active");
+			}
+			runs.set(run.id, run);
+		}
 	}
-	const latest = utc(now);
-	const history = await read(
-		`${api}/actions/workflows/deploy.yml/runs?branch=main&status=success&per_page=1`,
+	// GitHub lists runs by creation. A rerun changes the update time of an older run.
+	const [run, previous] = [...runs.values()].sort(
+		(left, right) => utc(right.updated_at) - utc(left.updated_at),
 	);
-	const run = history?.workflow_runs?.[0];
 	const started = utc(run?.run_started_at);
 	if (
 		String(run?.id) !== runId ||
@@ -197,10 +219,21 @@ export async function collectAcceptance({ release, runId, capabilities, comments
 		run.status !== "completed" ||
 		run.conclusion !== "success" ||
 		!positiveInteger(run.run_attempt) ||
-		!(started <= latest)
+		!(started <= utc(run.updated_at) && utc(run.updated_at) <= latest) ||
+		run.updated_at === previous?.updated_at
 	) {
-		throw new Error("No matching latest successful main Deploy run for the requested release");
+		throw new Error("The latest main Deploy did not succeed for the requested release and run");
 	}
+	return run;
+}
+
+export async function collectAcceptance({ release, runId, capabilities, comments, read, now }) {
+	if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(release) || ![runId, ...comments].every(numericId)) {
+		throw new Error("Use a full release SHA and numeric Deploy run and comment IDs");
+	}
+	const latest = utc(now);
+	const run = await latestDeploy(read, release, runId, latest);
+	const started = utc(run.run_started_at);
 	const attempt = run.run_attempt;
 	const runUrl = `${web}/actions/runs/${runId}`;
 	const attemptUrl = `${runUrl}/attempts/${attempt}`;
@@ -250,6 +283,10 @@ export async function collectAcceptance({ release, runId, capabilities, comments
 	if (!hasKeys(health, ["release"]) || health.release !== release) {
 		throw new Error("Production health does not confirm the requested release");
 	}
+	const confirmed = await latestDeploy(read, release, runId, latest);
+	if (confirmed.run_attempt !== attempt || confirmed.updated_at !== run.updated_at) {
+		throw new Error("Deploy attempt changed during evidence collection");
+	}
 	const verdict = rows.some((row) => row.verdict === "fail")
 		? "fail"
 		: rows.some((row) => row.verdict === "blocked")
@@ -271,7 +308,7 @@ export async function collectAcceptance({ release, runId, capabilities, comments
 	};
 }
 
-function checkReleaseContract(release) {
+export function checkReleaseContract(release, cwd = root) {
 	try {
 		execFileSync(
 			"git",
@@ -282,17 +319,26 @@ function checkReleaseContract(release) {
 				release,
 				"--",
 				".github/workflows/deploy.yml",
+				".github/workflows/ci.yml",
+				"docs/parity.md",
+				"apps/agent/test",
+				"apps/agent/package.json",
+				"apps/agent/cloudflare.config.ts",
+				"apps/agent/vite.config.ts",
+				"vite.config.ts",
+				"pnpm-lock.yaml",
 				"infra/deploy.sh",
 				"infra/scripts/smoke.sh",
+				"infra/scripts/release.sh",
 				"infra/scripts/tool-choice.sh",
 				"infra/scripts/tool-choice-release.jq",
 				"infra/scripts/tool-choice.jq",
 			],
-			{ cwd: root, stdio: "ignore" },
+			{ cwd, stdio: "ignore" },
 		);
 	} catch {
 		throw new Error(
-			"Deploy contract differs from this checkout or the release commit is unavailable",
+			"Deploy evidence producers or parity matrix differ from this checkout, or the release commit is unavailable",
 		);
 	}
 }
