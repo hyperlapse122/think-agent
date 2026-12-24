@@ -106,13 +106,42 @@ export function isReminder(schedule: Schedule<unknown> | undefined): schedule is
 	return schedule?.callback === callback;
 }
 
-function describe(schedule: ReminderSchedule) {
+function describe(schedule: ReminderSchedule, state: ReminderState) {
+	const { id, time, payload } = schedule;
 	return {
-		id: schedule.id,
-		nextRun: new Date(schedule.time * 1000).toISOString(),
+		id,
+		...(state.allowsOccurrence(id, time * 1000) && {
+			nextRun: new Date(time * 1000).toISOString(),
+		}),
 		cron: schedule.type === "cron" ? schedule.cron : undefined,
-		...schedule.payload,
+		...payload,
+		text: state.text(id, payload.text),
+		status: state.status(id),
 	};
+}
+
+function matchesSchedule(schedule: ReminderSchedule, when: Date | string, reminder: Reminder) {
+	const saved = schedule.payload;
+	return (
+		saved.mode === reminder.mode &&
+		saved.conversation === reminder.conversation &&
+		saved.skill?.name === reminder.skill?.name &&
+		saved.skill?.revision === reminder.skill?.revision &&
+		(typeof when === "string"
+			? schedule.type === "cron" && schedule.cron === when
+			: schedule.type === "scheduled" &&
+				(saved.dueAt ?? new Date(schedule.time * 1000).toISOString()) === reminder.dueAt)
+	);
+}
+
+function editedMatch(schedule: ReminderSchedule, state: ReminderState, requestedText: string) {
+	const current = describe(schedule, state);
+	return current.text === requestedText
+		? current
+		: {
+				...current,
+				error: `${schedule.id} already uses edited text. Use /reminders edit ${schedule.id} TEXT to change it.`,
+			};
 }
 
 export type ReminderScheduler = {
@@ -294,16 +323,7 @@ export class ReminderState {
 
 export async function listReminders(scheduler: ReminderScheduler, recurring: ReminderState) {
 	return [
-		...(await scheduler.list()).filter(isReminder).map((schedule) => {
-			const { nextRun, ...entry } = describe(schedule);
-			const status = recurring.status(entry.id);
-			return {
-				...entry,
-				text: recurring.text(entry.id, entry.text),
-				status,
-				...(recurring.allowsOccurrence(entry.id, schedule.time * 1000) && { nextRun }),
-			};
-		}),
+		...(await scheduler.list()).filter(isReminder).map((schedule) => describe(schedule, recurring)),
 		...Object.entries(recurring.entries()).map(([id, entry]) => ({
 			id,
 			timeZone: recurring.timeZone,
@@ -399,20 +419,42 @@ export function reminderTools(
 				if (typeof timing !== "string" && timing.getTime() < Date.now() + 1000) {
 					return { error: "Choose a future time at least one second away." };
 				}
-				try {
-					return describe(
-						await scheduler.add(timing, {
-							...reminder,
-							...(typeof timing === "string" ? null : { dueAt: timing.toISOString() }),
-						}),
-					);
-				} catch (error) {
-					if (typeof timing !== "string") {
-						throw error;
+				const payload = {
+					...reminder,
+					...(typeof timing === "string" ? null : { dueAt: timing.toISOString() }),
+				};
+				return recurring.mutate(async () => {
+					let originalMatch: ReminderSchedule | undefined;
+					for (const schedule of await scheduler.list()) {
+						if (!isReminder(schedule) || !matchesSchedule(schedule, timing, payload)) {
+							continue;
+						}
+						const current = recurring.text(schedule.id, schedule.payload.text);
+						if (current === schedule.payload.text) {
+							continue;
+						}
+						if (current === text) {
+							return describe(schedule, recurring);
+						}
+						if (schedule.payload.text === text) {
+							originalMatch ??= schedule;
+						}
 					}
-					// The Agents scheduler validates the cron expression before writing it.
-					return { error: "Could not schedule this UTC cron expression." };
-				}
+					if (originalMatch) {
+						return editedMatch(originalMatch, recurring, text);
+					}
+					let schedule: ReminderSchedule;
+					try {
+						schedule = await scheduler.add(timing, payload);
+					} catch (error) {
+						if (typeof timing !== "string") {
+							throw error;
+						}
+						// The Agents scheduler validates the cron expression before writing it.
+						return { error: "Could not schedule this UTC cron expression." };
+					}
+					return editedMatch(schedule, recurring, text);
+				});
 			},
 		}),
 		list_reminders: tool({

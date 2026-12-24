@@ -210,3 +210,36 @@ it("recovers a failed edit on redelivery without advancing its replay marker", a
 	expect(await (await deliver(edit)).text()).toContain("already saved");
 	expect(await command("/reminders")).toContain("Water the mint");
 });
+
+it.each(["UTC cron", "one-shot"] as const)(
+	"keeps duplicate %s creation truthful after an edit",
+	async (timing) => {
+		const sent = fakeTelegram();
+		const when =
+			timing === "UTC cron" ? "13 9 17 8 *" : new Date(Date.now() + 120_000).toISOString();
+		const input = { mode: "message", text: `Original ${timing} text`, when };
+		const create = (text: string) => toolResult("schedule_reminder", { ...input, text }, sent);
+		const created = await create(input.text);
+		const id = /"id":"([^"]+)"/u.exec(created)?.[1];
+		expect(id).toBeDefined();
+
+		const current = `Edited ${timing} text`;
+		expect(await command(`/reminders edit ${id} ${current}`)).toContain("Updated");
+		await abortAllDurableObjects();
+
+		const originalRetry = await create(input.text);
+		expect.soft(originalRetry).toContain("already uses edited text");
+		expect.soft(originalRetry).toContain(`"id":"${id}"`);
+		expect.soft(originalRetry).toContain(`"text":"${current}"`);
+		expect.soft(originalRetry).not.toContain(input.text);
+
+		const currentRetry = await create(current);
+		expect.soft(currentRetry).toContain(`"id":"${id}"`);
+		expect.soft(currentRetry).toContain(`"text":"${current}"`);
+		expect.soft(currentRetry).not.toContain('"error"');
+
+		const listed = await toolResult("list_reminders", {}, sent);
+		expect(listed.split(current)).toHaveLength(2);
+		expect(listed).not.toContain(input.text);
+	},
+);

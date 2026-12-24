@@ -106,6 +106,8 @@ You can edit one-shot jobs before they are due and recurring jobs while they are
 
 The edit keeps the ID, timing, pause state, history, and destination. A report keeps the exact approved skill revision and uses the same permissions and approvals. Use 1 to 3500 characters. Text that fails a credential or instruction scan is rejected.
 
+If you ask to schedule an edited one-shot or UTC cron job again with its original text, the agent shows the current text and how to edit it. If you ask to schedule it with the current text, the agent returns the existing job.
+
 ### Check reminder and report history
 
 In your private Telegram chat, send `/status jobs ID` with the ID returned when you scheduled the reminder or report. Use `/reminders` to find the ID of an active or paused job. You can inspect the same job from any conversation.
