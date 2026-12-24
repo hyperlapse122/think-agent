@@ -31,6 +31,10 @@
 	{ "command": "context", "description": "Show context usage for the open conversation" },
 	{ "command": "compact", "description": "Summarize older messages in the open conversation" },
 	{
+		"command": "search",
+		"description": "Find text across conversations. Add --in NAME to search one"
+	},
+	{
 		"command": "reset",
 		"description": "Clears the open conversation and its task list after you confirm. Add NAME for another one"
 	},

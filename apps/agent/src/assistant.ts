@@ -29,7 +29,11 @@ import type { Namespace } from "./codemode.ts";
 import commands from "./commands.json";
 import { Conversation } from "./conversation.ts";
 import { Conversations } from "./conversations.ts";
-import { filterCredentialText } from "./credential-filter.ts";
+import {
+	containsOwnerCredential,
+	CREDENTIAL_BLOCKED,
+	filterCredentialText,
+} from "./credential-filter.ts";
 import { workspaceCheckOutcome } from "./delegate-check.ts";
 import type { WorkspaceCheckOutcome } from "./delegate-check.ts";
 import {
@@ -62,6 +66,7 @@ import {
 	readLearningSource,
 } from "./learn.ts";
 import { Menus } from "./menus.ts";
+import { OwnerSearch } from "./owner-search.ts";
 import { migrate } from "./migrate.ts";
 import { OAuthError } from "@modelcontextprotocol/client";
 import { MCP_CALLBACK_PATH, McpOAuthProvider, refreshKey } from "./mcp-oauth.ts";
@@ -322,12 +327,12 @@ export class Assistant extends Chat implements Hub {
 			this.cancelLearningFrom(name);
 			return this.mcpApprovals.reset(name, clear);
 		},
-		erase: async (name) => {
-			this.skillReview.cancel(name);
-			this.approvals.drop(name);
-			await this.delegations.drop(name);
-			return this.dynamicAgents.delete(Conversation, name);
-		},
+		erase: (name) =>
+			this.mcpApprovals.reset(name, async () => {
+				this.skillReview.cancel(name);
+				await this.delegations.drop(name);
+				await this.dynamicAgents.delete(Conversation, name);
+			}),
 		sendFile: (name, text) => sendDocument(this.env, `${name}.md`, text),
 	});
 
@@ -709,6 +714,24 @@ export class Assistant extends Chat implements Hub {
 		approvals: this.approvals,
 		run: (text, origin, message) => this.ownerCommand(text, origin, message),
 	});
+	private readonly ownerSearch = new OwnerSearch(this.ctx.storage.kv, this.env.TELEGRAM_OWNER_ID, {
+		names: () => [
+			MAIN,
+			...this.conversations
+				.choices()
+				.map(({ name }) => name)
+				.filter((name) => name !== MAIN && this.dynamicAgents.has(Conversation, name)),
+		],
+		has: (name) => this.conversations.has(name),
+		epoch: (name) =>
+			this.conversations.has(name) && (name === MAIN || this.dynamicAgents.has(Conversation, name))
+				? this.approvals.mcpEpoch(name)
+				: undefined,
+		find: async (name, query) => (await this.open(name)).findOwnerMessages(query),
+		view: async (name, ...position) => (await this.open(name)).readOwnerMessages(...position),
+		displayName: (name) => (containsOwnerCredential(name, this.env) ? CREDENTIAL_BLOCKED : name),
+	});
+
 	async ownerInput(text: string | undefined, origin: string, message: string, direct = true) {
 		const messageId = Number(/^-?\d+:(\d+)$/u.exec(message)?.[1]);
 		const { kv } = this.ctx.storage;
@@ -717,6 +740,23 @@ export class Assistant extends Chat implements Hub {
 		const validId = Number.isSafeInteger(messageId) && messageId > 0;
 		if (validId && messageId > last) {
 			kv.put(key, messageId);
+		}
+		const search = text?.match(/^\/(search(?:_view)?)(?:\s|$)/u);
+		if (search && text) {
+			const verb = search[1];
+			const owner = /^([1-9]\d*):([1-9]\d*)$/u.exec(message);
+			const messageId = Number(owner?.[2]);
+			if (
+				!direct ||
+				owner?.[1] !== this.env.TELEGRAM_OWNER_ID ||
+				!Number.isSafeInteger(messageId)
+			) {
+				return `Type /${verb} in your private chat.`;
+			}
+			const input = text.slice(search[0].length).trim();
+			return verb === "search"
+				? this.ownerSearch.find(input, messageId)
+				: this.ownerSearch.view(input);
 		}
 		if (text && /^\/compact(?:\s|$)/u.test(text)) {
 			if (!direct || !validId) {
@@ -901,6 +941,9 @@ export class Assistant extends Chat implements Hub {
 					: this.ownerContext();
 			case "/compact":
 				return "Type /compact in your private chat.";
+			case "/search":
+			case "/search_view":
+				return `Type ${name} in your private chat.`;
 			case "/browser":
 				return this.browsers.ownerCommand(text);
 			case "/learn":

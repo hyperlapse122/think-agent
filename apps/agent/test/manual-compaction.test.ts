@@ -82,6 +82,9 @@ it("compacts the open named conversation and retains its searchable transcript",
 	expect(after.retained).toBeLessThan(before.retained ?? 0);
 	expect(await inShipments((chat) => chat.exportText())).toBe(transcript);
 	await inMain(async ({ session }) => expect(await session.getCompactions()).toEqual([]));
+	const matches = await command("/search --in shipments older shipments");
+	expect(matches).toContain("shipments older shipments");
+	expect(matches).not.toContain("The shipments arrived");
 	const stale = ++lastId;
 	await command("/resume main");
 	expect(await command("/compact", request)).toMatch(/already handled|expired/u);

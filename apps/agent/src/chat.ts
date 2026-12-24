@@ -12,6 +12,7 @@ import { bindActions, bindLocalTools } from "./capabilities.ts";
 import {
 	containsCredential,
 	containsCredentialFields,
+	containsOwnerCredential,
 	CREDENTIAL_BLOCKED,
 } from "./credential-filter.ts";
 import { delegatedEditAction, editApprovalTurn } from "./delegate-edit-action.ts";
@@ -983,5 +984,17 @@ export abstract class Chat extends Think<Env> {
 
 	exportText() {
 		return this.transcript.markdown(this.env.OWNER_TIME_ZONE);
+	}
+
+	findOwnerMessages(query: string) {
+		return this.transcript.ownerSearch(this.session.sessionId, query, (text) =>
+			containsOwnerCredential(text, this.env),
+		);
+	}
+
+	readOwnerMessages(id: string, seq: number, at: number, page: number) {
+		return this.transcript.ownerWindow(this.session.sessionId, id, seq, at, page, (text) =>
+			containsOwnerCredential(text, this.env),
+		);
 	}
 }

@@ -16,7 +16,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/delegate_files REQUEST` | Starts delegated work with specific workspace text files, runs selected checks or proposes edits |
 | `/delegate_files revoke WORK` | Revokes this work’s workspace file selection and inherited selections |
 | `/continue WORK TASK FOLLOW-UP` | Approves a follow-up to a completed delegated task in the open conversation |
-| `/resume`, `/new`, `/reset`, `/export` | See [Conversations](#conversations) |
+| `/resume`, `/new`, `/reset`, `/export`, `/search` | See [Conversations](#conversations) |
 | `/context` | Shows retained context usage for the open conversation |
 | `/compact` | Summarizes older messages in the open conversation |
 | `/tasks` | See [Task lists](#task-lists) |
@@ -162,6 +162,7 @@ The agent starts in the conversation `main`. Each conversation has its own messa
 | `/new [NAME]` | Starts a new conversation. Use `/resume NAME` to reopen one. A name is one word |
 | `/reset [NAME]` | Asks you to confirm deletion of the messages and task list. Also drops unfinished work |
 | `/export [NAME]` | Sends the messages as a Markdown file |
+| `/search TEXT` | Finds saved text across conversations |
 | `/tasks` | Shows progress on the open conversation's task list |
 
 `/reset` and `/export` let you choose a conversation when you leave out the name. The open one is marked. The reset button works once, for 10 minutes, and only on the newest warning. `/reset NAME confirm` resets without a button.
@@ -173,6 +174,16 @@ A scheduled report, a monitor or a delegated task answers in the conversation th
 Set `CONVERSATION_RETENTION_DAYS` to delete named conversations that nobody used for so many days. The agent tells you which ones it deleted. It keeps `main`, the open conversation, and one with unfinished work.
 
 A restart can interrupt an answer in a named conversation after its first words arrived. Telegram then shows an apology, and the full answer is only in the conversation. Ask for it again, or use `/export`.
+
+### Search saved messages
+
+Type `/search TEXT` in the owner's private Telegram chat. It matches part of a word and ignores case, so `/search 배포` can find `배포를`. Use `/search --in NAME TEXT` to search one conversation without opening it.
+
+Results show up to eight matches, newest first, with the conversation, speaker, and UTC time. Send a result's `/search_view` command to see the match and up to two nearby messages on either side. The reply gives you commands for older and newer pages and for returning to the match. The latest search lasts ten minutes and survives a restart. Resetting or deleting a conversation makes its results unavailable.
+
+The default search covers `main` and up to 11 recently used named conversations with stored history. It checks up to 200 recent records per conversation and skips stored messages over 64 KiB. Navigation reaches up to nine pages in either direction and checks up to 40 nearby records per direction. Partial replies show how many conversations were searched.
+
+Search includes original messages retained through compaction. It reads saved text without starting a model turn or changing the open conversation. Tool parts, reasoning, system messages, and background prompts are excluded. The credential scan omits matching messages that contain detected credentials and hides their text in nearby messages.
 
 ### Context usage
 

@@ -3,8 +3,8 @@ import { isPrivateOrLocalHost, MAX_WEB_FETCH_URL_LENGTH } from "agents/webfetch"
 import { generateText } from "ai";
 import type { LanguageModel } from "ai";
 import {
-	containsCredential,
 	containsCredentialFields,
+	containsOwnerCredential,
 	CREDENTIAL_BLOCKED,
 } from "./credential-filter.ts";
 import { blockedInstruction, INSTRUCTION_BLOCKED } from "./instruction-scan.ts";
@@ -32,13 +32,7 @@ type LearningSecrets = Partial<
 >;
 
 export function learningRefusal(text: string, env: LearningSecrets) {
-	const secrets = [
-		env.TELEGRAM_BOT_TOKEN,
-		env.TELEGRAM_WEBHOOK_SECRET,
-		env.OWNER_EVENT_SECRET,
-		env.OWNER_CLIENT_SECRET,
-	];
-	if (containsCredential(text) || secrets.some((secret) => secret && text.includes(secret))) {
+	if (containsOwnerCredential(text, env)) {
 		return CREDENTIAL_BLOCKED;
 	}
 	if (blockedInstruction(text)) {
