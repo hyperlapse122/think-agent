@@ -13,7 +13,9 @@ vi.mock("../src/model.ts", async () => ({
 resetFakes();
 // A monitor of an earlier test would start turns whose answers reach a later one.
 beforeEach(async () => {
-	await runInDurableObject(await getAgentByName(exports.Assistant, "main"), (_, { storage }) => {
+	const assistant = await getAgentByName(exports.Assistant, "main");
+	await vi.waitFor(async () => expect((await assistant.size()).turns).toBe(0), { timeout: 10_000 });
+	await runInDurableObject(assistant, (_, { storage }) => {
 		storage.sql.exec("DELETE FROM monitors");
 	});
 });
@@ -204,4 +206,39 @@ it("follows a calendar, and ignores the time stamp of each download", async () =
 	await vi.waitFor(() => expect(sent.join()).toContain("The dentist moved"), { timeout: 8000 });
 	expect(model.prompts.at(-1)).toContain("SUMMARY:Dentist moved");
 	await monitorTool(932, { operation: "delete", id }, sent);
+});
+
+it("lets a named monitor turn list watches but refuses every change before fetching", async () => {
+	const sent = fakeTelegram();
+	await deliver(update(9901, "/new prices"));
+	let price = "10";
+	const read = vi.fn(() => price);
+	page(read);
+	const create = { operation: "create", url, instruction: "Tell me", everyMinutes: 60 };
+	const created = await monitorTool(9902, create, sent);
+	const id = /"id":"([0-9a-f]{8})"/u.exec(created)?.[1];
+	expect(id).toBeTruthy();
+	await deliver(update(9903, "/resume main"));
+	price = "11";
+	model.answer = "Checked prices";
+	for (const request of [
+		create,
+		{ operation: "pause", id },
+		{ operation: "resume", id },
+		{ operation: "delete", id },
+		{ operation: "list" },
+	]) {
+		model.toolCalls.push({ toolName: "monitor", input: { request } });
+	}
+	await tick();
+	await vi.waitFor(() => expect(sent.join()).toContain("[prices] Checked prices"), {
+		timeout: 10_000,
+	});
+	const prompt = model.prompts.at(-1) ?? "";
+	expect(prompt.match(/Only a turn started by the owner can change monitors/gu)).toHaveLength(4);
+	const messages: Array<unknown> = JSON.parse(prompt);
+	const listed = JSON.stringify(messages.at(-1));
+	expect(listed).toContain(`"id":"${id}"`);
+	expect(listed).toContain('"paused":false');
+	expect(read).toHaveBeenCalledTimes(2);
 });

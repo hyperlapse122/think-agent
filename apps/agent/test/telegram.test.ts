@@ -472,17 +472,15 @@ it("keeps identical reminders on different dates and deduplicates the same insta
 	const now = Date.now();
 	const dates = [1, 2].map((day) => new Date(now + day * 86_400_000).toISOString());
 	const assistant = await getAgentByName(exports.Assistant, "main");
+	const sent = fakeTelegram();
+	for (const when of [...dates, dates[0]]) {
+		model.toolCalls.push({
+			toolName: "schedule_reminder",
+			input: { when, text: "Same text", mode: "message" },
+		});
+	}
+	await ask(4040, "Schedule these reminders", sent);
 	await runInDurableObject(assistant, async (instance) => {
-		const execute = instance.getReminderTools().schedule_reminder.execute;
-		if (!execute) {
-			throw new Error("Missing schedule_reminder");
-		}
-		for (const when of [...dates, dates[0]]) {
-			await execute(
-				{ when, text: "Same text", mode: "message" },
-				{ toolCallId: crypto.randomUUID(), messages: [], context: {} },
-			);
-		}
 		const jobs = (await instance.listSchedules()).filter(
 			(job) => job.callback === "deliverReminder",
 		);
@@ -506,17 +504,21 @@ it("runs a scheduled report as a turn with tools and sends its result once", asy
 	const reminder = { mode: "report", text: "Plan my day" } as const;
 	const job = await runInDurableObject(assistant, async (instance) => {
 		const created = await instance.schedule("0 0 * * *", "deliverReminder", reminder);
+		model.toolCalls.push({ toolName: "cancel_reminder", input: { id: created.id } });
 		await instance.deliverReminder(reminder, created);
 		await instance.deliverReminder(reminder, created);
-		await instance.cancelSchedule(created.id);
 		return created;
 	});
 	expect(job.callback).toBe("deliverReminder");
 	await vi.waitFor(() => expect(sent.join()).toContain("Your day is planned"), { timeout: 5000 });
 	await scheduler.wait(500);
 	expect(sent).toHaveLength(1);
-	expect(model.prompts).toHaveLength(2);
+	expect(model.prompts).toHaveLength(3);
 	expect(model.prompts[0]).toContain("Plan my day");
+	expect(model.prompts.at(-1)).toContain("Only a turn started by the owner can change reminders");
+	await runInDurableObject(assistant, async (instance) => {
+		expect(await instance.cancelSchedule(job.id)).toBe(true);
+	});
 	expect(model.tools[0]).toContain("web_search");
 });
 
@@ -536,4 +538,42 @@ it("reports only the release without invoking the assistant", async () => {
 	expect(env.RELEASE_SHA).toBeTruthy();
 	expect((await deliver(update(601, "ignored"), "wrong")).status).toBe(401);
 	expect(model.prompts).toEqual([]);
+});
+
+it("allows an event to list an owner's recurring report but not cancel or add jobs", async () => {
+	const sent = fakeTelegram();
+	const report = { when: "every day at 12:45", text: "Daily summary", mode: "report" };
+	model.toolCalls.push({ toolName: "schedule_reminder", input: report });
+	await ask(9910, "Schedule my daily summary", sent);
+	const id = /"id":"([^"]+)","schedule":"every day at 12:45"/u.exec(
+		model.prompts.at(-1) ?? "",
+	)?.[1];
+	expect(id).toBeTruthy();
+	model.toolCalls.push(
+		{ toolName: "cancel_reminder", input: { id } },
+		{ toolName: "schedule_reminder", input: { ...report, text: "Extra" } },
+		{ toolName: "schedule_reminder", input: { ...report, when: "0 0 * * *", text: "Extra" } },
+		{ toolName: "list_reminders", input: {} },
+	);
+	model.answer = "Checked jobs";
+	await (await getAgentByName(exports.Assistant, "main")).startTurn("event:jobs", "Check jobs");
+	await vi.waitFor(() => expect(sent.join()).toContain("Checked jobs"), { timeout: 10_000 });
+	const prompt = model.prompts.at(-1) ?? "";
+	const messages: Array<{ role: string; content: unknown }> = JSON.parse(prompt);
+	const turn = messages.slice(messages.findLastIndex(({ role }) => role === "user"));
+	const results = turn.filter(({ role }) => role === "tool");
+	expect(results).toHaveLength(4);
+	for (const result of results.slice(0, 3)) {
+		expect(JSON.stringify(result.content)).toContain(
+			"Only a turn started by the owner can change reminders",
+		);
+	}
+	const listed = JSON.stringify(results.at(-1));
+	expect(listed).toContain(`"id":"${id}"`);
+	expect(listed).toContain(report.text);
+	expect(listed).not.toContain("Extra");
+	model.toolCalls.push({ toolName: "cancel_reminder", input: { id } });
+	model.answer = "Cancelled";
+	await ask(9911, "Cancel my daily summary", sent, "Cancelled");
+	expect(model.prompts.at(-1)).toContain('"cancelled":true');
 });

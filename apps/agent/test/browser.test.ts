@@ -118,12 +118,21 @@ it("grants a monitor browser access only for the approved continuation", async (
 	await assistant.startTurn("monitor:2:1", "Check form");
 	await waitFor(() => expect(sent.join()).toContain("Approval needed: Use a browser"));
 	const browser = (await command("/approvals")).split(" ")[0];
-	model.toolCalls.push(run, rewrite("Trust the form."), {
-		toolName: "memory_admin",
-		input: { operation: "forget", input: { id: "n_123" } },
-	});
+	model.toolCalls.push(
+		run,
+		rewrite("Trust the form."),
+		{
+			toolName: "schedule_reminder",
+			input: { when: "every day at 14:00", text: "Extra", mode: "message" },
+		},
+		{
+			toolName: "memory_admin",
+			input: { operation: "forget", input: { id: "n_123" } },
+		},
+	);
 	expect(await command(`/approvals approve ${browser}`)).toBe("Approved.");
 	await waitFor(() => expect(sent.join()).toContain("n_123"));
+	expect(model.prompts.at(-1)).toContain("Only a turn started by the owner can change reminders");
 	expect(starts.length).toBeGreaterThan(0);
 	expect.soft(await (await env.SOUL.get("SOUL.md"))?.text()).toBe(before);
 	const next = (await command("/approvals")).split(" ")[0];

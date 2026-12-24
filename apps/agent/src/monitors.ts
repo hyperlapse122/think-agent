@@ -160,7 +160,7 @@ export class Monitors {
 		}));
 	}
 
-	tool(conversation: string) {
+	tool(conversation: string, isOwner: () => boolean) {
 		return tool({
 			description:
 				"Watch a web page or an iCalendar (.ics) address for the owner. A cheap check of the first 500,000 characters runs on a schedule, and a change starts a turn that follows the instruction. Create, change or stop a monitor only on the owner's explicit request.",
@@ -179,6 +179,9 @@ export class Monitors {
 			execute: async ({ request }) => {
 				if (request.operation === "list") {
 					return this.list();
+				}
+				if (!isOwner()) {
+					return { error: "Only a turn started by the owner can change monitors." };
 				}
 				if (request.operation === "create") {
 					if (!this.host.grants.has(request.url)) {

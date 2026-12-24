@@ -16,6 +16,8 @@ The existing workspace `exec` runs JavaScript through the Computer SDK. A contai
 
 Browser use requires an active grant in the same conversation. Owner-started turns can use that grant. For an unattended turn, approving `browser_open` allows only the immediate continuation to use the browser. That permission ends when the turn finishes or pauses again. Only owner-started turns can change `SOUL.md`. A browser approval cannot confer that authority, and older approval records with ambiguous origins cannot establish it.
 
+Only turns started by the owner can create, pause, resume or delete monitors and schedule or cancel reminders and reports. Task events, scheduled reports and monitor checks can list jobs but cannot change them. Existing jobs continue to run. After a pause, the tools check the original turn’s authority again. Approving an unattended action, including browser access, does not grant permission to change jobs. The tools check who started the turn. The model must still identify an explicit request from the owner.
+
 Think persists and resumes paused actions. The application accepts a single Telegram decision within a 24-hour deadline. A later approval scan schedules rejection of expired actions. Delegate results are marked as data before a normal-tool continuation combines them, but this instruction does not itself prevent prompt injection.
 
 ## Threats and required controls

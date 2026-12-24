@@ -892,7 +892,7 @@ export class Assistant extends Chat implements Hub {
 		return super.beforeTurn(context);
 	}
 
-	getReminderTools(conversation: string = MAIN) {
+	private getReminderTools(conversation: string, isOwner: () => boolean) {
 		return reminderTools(
 			{
 				add: (when, reminder) =>
@@ -908,6 +908,7 @@ export class Assistant extends Chat implements Hub {
 			this.recurring,
 			this.env.OWNER_TIME_ZONE,
 			conversation,
+			isOwner,
 		);
 	}
 
@@ -942,6 +943,7 @@ export class Assistant extends Chat implements Hub {
 
 	/** The tools that every conversation has, for one caller. */
 	private buildTools(caller: Caller, withMemory: boolean): ToolSet {
+		const isOwner = () => this.turnAccess(caller.run()) === "owner";
 		const web = webTools(this.env, this.grants);
 		const mcp = this.servers.tool();
 		// Replaces the `exec` that Think offers for the workspace.
@@ -951,12 +953,12 @@ export class Assistant extends Chat implements Hub {
 				caller.conversation,
 				() => this.turnAccess(caller.run()) !== "none",
 			),
-			...this.getReminderTools(caller.conversation),
+			...this.getReminderTools(caller.conversation, isOwner),
 			checkpoint: new Checkpoints(this.workspace).tool(),
 			delegate: this.delegations.tool(caller),
 			exec: createExecTool(this.workspace),
 			mcp,
-			monitor: this.monitors.tool(caller.conversation),
+			monitor: this.monitors.tool(caller.conversation, isOwner),
 			skills: this.skills.tool(),
 		};
 		return withMemory
