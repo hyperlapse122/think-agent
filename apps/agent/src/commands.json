@@ -68,7 +68,7 @@
 	},
 	{
 		"command": "learn",
-		"description": "Propose a skill from an HTTPS URL, workspace file, or the open conversation"
+		"description": "Propose a skill from an HTTPS URL, workspace file, or the open conversation. Use /learn refresh NAME to check for repository updates."
 	},
 	{
 		"command": "mcp",

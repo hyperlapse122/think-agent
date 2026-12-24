@@ -10,7 +10,7 @@ import {
 import { blockedInstruction, INSTRUCTION_BLOCKED } from "./instruction-scan.ts";
 import { boundedBody } from "./owner-media.ts";
 import { BudgetError } from "./runs.ts";
-import type { Skills } from "./skills.ts";
+import type { RepositorySkillRevision, SkillRepositorySource, Skills } from "./skills.ts";
 import type { Transcript } from "./transcript.ts";
 
 export const LEARN_MAX_BYTES = 20_000;
@@ -19,11 +19,14 @@ const TOO_LARGE = "Use a text source of up to 20,000 bytes.";
 const USE_LEARN = [
 	"Use /learn HTTPS_URL, /learn /workspace/FILE.md, or /learn conversation.",
 	"A SKILL.md file goes straight to review. Other text uses the current model to draft a skill.",
+	"Use /learn refresh NAME to check an approved repository skill for updates.",
 ].join("\n");
 
 export type LearnSource = { kind: "url"; url: URL } | { kind: "file"; path: string };
 
-type ReadSource = { text: string; skill: boolean } | { error: string };
+type ReadSource =
+	| { text: string; skill: boolean; repository?: SkillRepositorySource }
+	| { error: string };
 type LearningSecrets = Partial<
 	Pick<
 		Env,
@@ -83,6 +86,12 @@ export function learnSource(input: string, env: LearningSecrets): LearnSource | 
 	}
 	url.hash = "";
 	return { kind: "url", url };
+}
+
+export function repositorySkillUrl(url: URL) {
+	return /^https:\/\/raw\.githubusercontent\.com\/[a-z0-9_.-]+\/[a-z0-9_.-]+\/(?:[a-z0-9_.-]+\/)+SKILL\.md$/iu.test(
+		url.href,
+	);
 }
 
 function decodeSource(bytes: Uint8Array, path: string): ReadSource {
@@ -150,7 +159,13 @@ export async function readLearningSource(
 			return { error: "Use a direct HTTPS URL for a raw text file. Redirects are unsupported." };
 		}
 		const bytes = await boundedBody(response, LEARN_MAX_BYTES);
-		return decodeSource(bytes, url.pathname);
+		const data = decodeSource(bytes, url.pathname);
+		if ("error" in data || !repositorySkillUrl(url)) {
+			return data;
+		}
+		const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+		const fingerprint = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+		return { ...data, repository: { url: url.href, fingerprint } };
 	} catch {
 		return { error: `Could not read the URL. ${TOO_LARGE} Check that it is public UTF-8 text.` };
 	}
@@ -175,9 +190,13 @@ export function importLearningProposal(
 	env: LearningSecrets,
 	draft: Parameters<typeof prepareLearningProposal>[2],
 	sourceChanged: () => boolean,
+	refresh?: RepositorySkillRevision,
 ) {
 	return skills.importProposal(async () => prepareLearningProposal(await load(), env, draft), {
-		stale: "The skill changed while /learn was running. Run /learn again.",
+		stale: refresh
+			? `The skill changed while /learn was running. Run /learn refresh ${refresh.name} again.`
+			: "The skill changed while /learn was running. Run /learn again.",
+		refresh,
 		sourceChanged,
 		scan: (text) => learningRefusal(text, env),
 	});
@@ -199,7 +218,11 @@ async function prepareLearningProposal(
 		return { error: refusal };
 	}
 	if (data.skill) {
-		return { text: data.text, reason: "Imported by the owner with /learn." };
+		return {
+			text: data.text,
+			reason: "Imported by the owner with /learn.",
+			repository: data.repository,
+		};
 	}
 	const result = await draft(data.text);
 	return "error" in result

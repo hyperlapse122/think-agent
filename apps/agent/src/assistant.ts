@@ -66,6 +66,7 @@ import {
 	importLearningProposal,
 	learnSource,
 	readLearningSource,
+	repositorySkillUrl,
 } from "./learn.ts";
 import { Menus } from "./menus.ts";
 import { OwnerSearch } from "./owner-search.ts";
@@ -1067,12 +1068,24 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	private async learn(input: string, message?: string) {
+		const [action, name, extra] = input.split(/\s+/u);
+		const refresh =
+			action === "refresh" && name && !extra ? this.skills.repositorySkill(name) : undefined;
+		if (action === "refresh" && !refresh) {
+			return "Use /learn refresh NAME. Find active skill names with /skills usage.";
+		}
+		if (refresh && "error" in refresh) {
+			return refresh.error;
+		}
 		const source =
 			input === "conversation"
 				? { kind: "conversation" as const, ...this.conversations.selection() }
-				: learnSource(input, this.env);
+				: learnSource(refresh?.repository.url ?? input, this.env);
 		if ("error" in source) {
 			return source.error;
+		}
+		if (refresh && (source.kind !== "url" || !repositorySkillUrl(source.url))) {
+			return "Use /learn with a public raw GitHub SKILL.md URL to review the source again.";
 		}
 		if (source.kind === "conversation" && this.approvals.resetInProgress(source.name)) {
 			return "A conversation reset is in progress. Run /learn again when it finishes.";
@@ -1099,6 +1112,7 @@ export class Assistant extends Chat implements Hub {
 				this.env,
 				(text) => this.draftLearning(text, signal, sourceChanged, message),
 				sourceChanged,
+				refresh,
 			);
 		} catch {
 			return "Could not learn from that source. Run /learn again or choose a text file.";
