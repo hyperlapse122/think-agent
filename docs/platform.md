@@ -301,6 +301,8 @@ Deploy runs the MCP grant probe after the action approval probe. A separate name
 
 The probe checks one-time approval, exact-call reuse in one conversation or across conversations, and owner-only listing and revocation. It tests reset, changed arguments, and attempts to use a saved grant from an unattended or delegated turn. It revokes grants while the connection resolves and again just before the local transport would run. Both cases must leave the effect count unchanged. Concurrent requests share one run. The probe clears its grant tables and MCP keys after each run. An alarm cleans up interrupted runs.
 
+The same probe runs `mcp` discovery against a synthetic catalog in the isolated instance. It checks compact English and Korean search, server filtering, paging without schemas, and exact schema lookup. Unapproved tools, changed definitions awaiting renewed permission, revoked tools, and disabled servers must stay out of discovery. Both `list` and `describe` must leave the tool dispatch and transport effect counts unchanged.
+
 To rerun the probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.mcp-grants-smoke+json`. HTTP 200 returns `{"release":"<release-sha>","checks":{"mcp-grants":"ok"}}`. HTTP 503 reports `mcp-grants: "failed"`. Deploy requires the expected release and exact response format. The log and step summary record only the release and verdict.
 
 The probe verifies internal policy on the deployed Worker with synthetic inputs. The live acceptance procedure still requires interactive owner approval in Telegram and a call to an external MCP server. [Live acceptance procedure](parity-acceptance.md)

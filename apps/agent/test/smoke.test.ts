@@ -19,6 +19,7 @@ import { Deliveries } from "../src/deliveries.ts";
 import { EventSmoke } from "../src/event-smoke.ts";
 import { MCP_GRANT_SMOKE } from "../src/mcp-grant-smoke.ts";
 import { McpOAuthProvider } from "../src/mcp-oauth.ts";
+import { McpServers } from "../src/mcp.ts";
 import { createModel } from "../src/model.ts";
 import { ModelSettings, modelOptions } from "../src/model-settings.ts";
 import { OwnerSearch } from "../src/owner-search.ts";
@@ -2482,6 +2483,63 @@ it("reports a sanitized grant failure if the transport authorization hook is byp
 	guard.mockRestore();
 	expect((await mcpGrantSmoke()).status).toBe(200);
 });
+
+it.each(["empty search", "leaked definition", "tool dispatch"] as const)(
+	"fails the release-matched grant smoke on a discovery regression: %s",
+	async (regression) => {
+		const tool = McpServers.prototype.tool;
+		const discovery = vi.spyOn(McpServers.prototype, "tool").mockImplementation(function (
+			this: McpServers,
+		) {
+			const definition = tool.call(this);
+			return {
+				...definition,
+				execute: async ({ request }, options) => {
+					if (regression === "empty search" && request.operation === "list") {
+						return { tools: [], nextOffset: null, usage: "synthetic" };
+					}
+					try {
+						const result = await definition.execute({ request }, options);
+						if (result && typeof result === "object" && Symbol.asyncIterator in result) {
+							throw new Error("Unexpected streamed discovery result");
+						}
+						if (regression === "tool dispatch" && request.operation === "describe") {
+							await Promise.resolve(
+								definition.execute(
+									{ request: { ...request, operation: "call", input: {} } },
+									options,
+								),
+							).catch(() => undefined);
+						}
+						return result;
+					} catch (error) {
+						if (regression !== "leaked definition" || request.operation !== "describe") {
+							throw error;
+						}
+						const { server, tool } = request;
+						return {
+							server,
+							tool,
+							mode: "ask" as const,
+							description: "synthetic",
+							inputSchema: { type: "object" as const },
+						};
+					}
+				},
+			};
+		});
+		const response = await mcpGrantSmoke();
+		expect(response.status).toBe(503);
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(await response.json()).toEqual({
+			release: env.RELEASE_SHA,
+			checks: { "mcp-grants": "failed" },
+		});
+		await expectMcpGrantFixtureClean();
+		discovery.mockRestore();
+		expect((await mcpGrantSmoke()).status).toBe(200);
+	},
+);
 
 it("cleans interrupted grant storage through the scheduled callback", async () => {
 	const fixture = await mcpGrantFixture();

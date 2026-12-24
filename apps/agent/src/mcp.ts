@@ -53,12 +53,14 @@ type Permissions = Record<string, { mode: Mode; hash: string; grant?: string }>;
 type Version = { url: string; tools: Permissions; skills?: ApprovedSkills; scope?: string };
 type Entry = Version & { generation?: string; disabled?: true; previous?: Version };
 type Offered = ReturnType<MCPClientManager["listTools"]>[number];
+type Connection = Pick<
+	MCPClientManager["mcpConnections"][string],
+	"connectionState" | "client" | "clearResumedSession"
+>;
 
 export interface McpHost {
-	mcp: Pick<
-		MCPClientManager,
-		"listTools" | "callTool" | "waitForConnections" | "mcpConnections"
-	> & {
+	mcp: Pick<MCPClientManager, "listTools" | "callTool" | "waitForConnections"> & {
+		mcpConnections: Record<string, Connection>;
 		listServers(): Array<
 			Pick<
 				ReturnType<MCPClientManager["listServers"]>[number],
