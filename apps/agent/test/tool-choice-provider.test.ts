@@ -447,11 +447,11 @@ it.each([0, -1])(
 	},
 );
 
-it.each([0, 161_801])(
+it.each([0, 187_500, 201_800, 201_801])(
 	"bounds three cold correction generations after the recorded release spend plus %i nanodollars",
 	async (extra) => {
-		const counts = [13_000, 13_300, 13_000];
-		const caps = [224, 32, 32];
+		const counts = [13_000, 13_600, 13_000];
+		const caps = [176, 16, 32];
 		let countCalls = 0;
 		const generate = vi.fn((body: string) => {
 			expect(body).not.toContain("cache_control");
@@ -499,9 +499,9 @@ it.each([0, 161_801])(
 			...modelRequest,
 			system: [{ ...modelRequest.system[0], cache_control: { type: "ephemeral" } }],
 		};
-		for (const [step, reserved] of [28_240_000, 26_920_000, 26_320_000].entries()) {
+		for (const [step, reserved] of [27_760_000, 27_360_000, 26_320_000].entries()) {
 			const response = await correct(request(cached));
-			if (extra && step === 2) {
+			if (extra > 201_800 && step === 2) {
 				expect(response.status).toBe(413);
 				expect(response.headers.get("x-choice-stage")).toBe("budget");
 			} else {
@@ -511,7 +511,53 @@ it.each([0, 161_801])(
 			}
 		}
 		expect((await correct(request(cached))).status).toBe(400);
-		expect(countCalls).toBe(extra ? 2 : 3);
-		expect(generate).toHaveBeenCalledTimes(extra ? 2 : 3);
+		expect(countCalls).toBe(extra > 201_800 ? 2 : 3);
+		expect(generate).toHaveBeenCalledTimes(extra > 201_800 ? 2 : 3);
+	},
+);
+
+it.each([13_516, 13_601])(
+	"checks the correction follow-up at %i tokens before generation",
+	async (counted) => {
+		const ledger = createReleaseLedger();
+		const prior = ledger.reserve("memory", maxOutput);
+		if (typeof prior !== "function") {
+			throw new Error(prior);
+		}
+		prior(128_545_700);
+		const outbound = vi
+			.fn()
+			.mockResolvedValueOnce(Response.json({ input_tokens: 12_861 }))
+			.mockResolvedValueOnce(
+				sse(
+					{
+						...streamStart,
+						message: {
+							model: choiceModel,
+							usage: {
+								input_tokens: 12_861,
+								cache_creation_input_tokens: 0,
+								cache_read_input_tokens: 0,
+							},
+						},
+					},
+					{ ...streamDelta, usage: { output_tokens: 55 } },
+					streamStop,
+				),
+			)
+			.mockResolvedValueOnce(Response.json({ input_tokens: counted }))
+			.mockResolvedValueOnce(sse(streamStart, streamDelta));
+		vi.stubGlobal("fetch", outbound);
+		const correct = releaseProvider("fixture-only", ledger, "correction");
+		const first = await correct(request());
+		expect(spend(first)).toMatchObject({ committed: 154_817_700 });
+		await first.body?.cancel();
+		const followUp = await correct(request());
+		expect(followUp.status).toBe(counted === 13_516 ? 200 : 413);
+		expect(spend(followUp)).toEqual(
+			counted === 13_516 ? { reserved: 27_360_000, actual: null, committed: 182_177_700 } : null,
+		);
+		expect(outbound).toHaveBeenCalledTimes(counted === 13_516 ? 4 : 3);
+		await followUp.body?.cancel();
 	},
 );

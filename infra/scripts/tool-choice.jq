@@ -30,4 +30,8 @@ map(select(
 ) | {
   scenario, verdict, model, release, date, requests, input, cached, output,
   assertion, provider: (.provider | map(diagnostic))
-} + (if memory then {recalled} elif correction then {} else {webFetches} end))
+} + (if memory then {recalled} elif correction then {
+  operation: (if (.operation | IN("codemode", "discovery", "error", "other")) then .operation else null end),
+  writes: (if (.writes | type == "object" and (.remembered | count) and (.deprecated | count))
+           then (.writes | {remembered, deprecated}) else null end)
+} else {webFetches} end))

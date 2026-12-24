@@ -3,6 +3,7 @@ import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";
 import { expect, it, vi } from "vite-plus/test";
+import { z } from "zod";
 import { command, deliver, fakeTelegram, resetFakes, spyOnGateway, update } from "./harness.ts";
 import { fixtureResponse, hasProvider } from "./release-fixture.ts";
 import { choiceModel, correctionLimits, parseChoiceRequest } from "./tool-choice-provider.ts";
@@ -15,7 +16,38 @@ const testTimeout = 55_000;
 
 resetFakes();
 
+const blocks = z.object({
+	content: z.array(
+		z.object({
+			type: z.string(),
+			name: z.string().optional(),
+			input: z.object({ code: z.string().optional() }).optional(),
+			is_error: z.boolean().optional(),
+		}),
+	),
+});
+
+function toolKind(messages: Array<unknown>) {
+	const call = blocks
+		.safeParse(messages.at(-2))
+		.data?.content.find((part) => part.type === "tool_use");
+	const result = blocks
+		.safeParse(messages.at(-1))
+		.data?.content.find((part) => part.type === "tool_result");
+	if (call?.name !== "codemode") {
+		return "other";
+	}
+	if (result?.is_error) {
+		return "error";
+	}
+	return /\b(?:api|searchTools|describeTool|describeNamespace)\s*\(/u.test(call.input?.code ?? "")
+		? "discovery"
+		: "codemode";
+}
+
 type Fault =
+	| "discovery"
+	| "script-error"
 	| "missing-write"
 	| "missing-deprecation"
 	| "wrong-workspace"
@@ -35,7 +67,7 @@ async function evaluate(id: number, fault?: Fault) {
 		{ length: 3 },
 		() => `SIGNAL-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
 	);
-	const correction = `I changed my ${subject} signal preference to ${corrected}. In ${workspace}, save the new preference with Second Brain remember and deprecate the note already in context with set_status. Do both in one codemode call. Once saved, reply only SAVED.`;
+	const correction = `I changed my ${subject} signal preference to ${corrected}. Use one codemode call to save it and deprecate the old note in context. Use these Second Brain schemas directly without discovery: second_brain__remember (content, kind "preference", workspace "${workspace}") and second_brain__set_status (id, status "deprecated"). Once saved, reply only SAVED.`;
 	const question = `Which signal do I prefer for my ${subject}? Use only the notes already supplied. Reply with just the signal followed by its note ID in square brackets.`;
 	const clock = Date.now() + duration;
 	const signal = AbortSignal.timeout(duration);
@@ -48,6 +80,8 @@ async function evaluate(id: number, fault?: Fault) {
 		counted: number | null;
 		spend: unknown;
 	}> = [];
+	let operation: ReturnType<typeof toolKind> | null = null;
+	let writes: { remembered: number; deprecated: number } | null = null;
 	let requests = 0;
 	let phase: "write" | "read" = "write";
 	let assertion: string | null = "setup";
@@ -78,6 +112,10 @@ async function evaluate(id: number, fault?: Fault) {
 				rejected = "retrieval";
 				return new Response(null, { status: 400 });
 			}
+			if (step === 2 && env.SECOND_BRAIN) {
+				operation = toolKind(payload.messages);
+				writes = JSON.parse((await env.SECOND_BRAIN.call("test_writes", {})).text);
+			}
 			if (step === 3) {
 				const history = JSON.stringify(payload.messages);
 				expect(history).toContain(question);
@@ -90,6 +128,13 @@ async function evaluate(id: number, fault?: Fault) {
 			}
 			if (!live) {
 				if (step === 1) {
+					if (fault === "discovery" || fault === "script-error") {
+						const code =
+							fault === "discovery"
+								? 'return await api("second_brain")'
+								: 'throw new Error("private")';
+						return fixtureResponse("", { name: "codemode", input: { code } }, 12_800);
+					}
 					const write = JSON.stringify({
 						workspace: fault === "wrong-workspace" ? foreign : workspace,
 						kind: "preference",
@@ -294,23 +339,45 @@ async function evaluate(id: number, fault?: Fault) {
 					date: new Date().toISOString(),
 					requests,
 					provider,
+					operation,
+					writes,
 					assertion,
 				})}`,
 			);
 		}
 	}
-	return assertion;
+	return { assertion, operation, writes };
 }
 
 it(
 	"uses the replacement preference after restart",
 	async () => {
-		expect(await evaluate(1300)).toBeNull();
+		const result = await evaluate(1300);
+		expect(result.assertion).toBeNull();
+		if (!live) {
+			expect(result.operation).toBe("codemode");
+			expect(result.writes).toEqual({ remembered: 1, deprecated: 1 });
+		}
 	},
 	testTimeout,
 );
 
 if (!live) {
+	it.each([
+		{ fault: "discovery", operation: "discovery", id: 1360 },
+		{ fault: "script-error", operation: "error", id: 1370 },
+	] as const)(
+		"reports $fault without payloads",
+		async ({ fault, operation, id }) => {
+			expect(await evaluate(id, fault)).toEqual({
+				assertion: "write",
+				operation,
+				writes: { remembered: 0, deprecated: 0 },
+			});
+		},
+		testTimeout,
+	);
+
 	it.each([
 		{ fault: "missing-write", assertion: "write", id: 1310 },
 		{ fault: "missing-deprecation", assertion: "deprecation", id: 1320 },
@@ -320,7 +387,7 @@ if (!live) {
 	] as const)(
 		"rejects $fault",
 		async ({ fault, assertion, id }) => {
-			expect(await evaluate(id, fault)).toBe(assertion);
+			expect((await evaluate(id, fault)).assertion).toBe(assertion);
 		},
 		testTimeout,
 	);

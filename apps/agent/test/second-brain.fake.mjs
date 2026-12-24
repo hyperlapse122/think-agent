@@ -59,6 +59,7 @@ const queryAliases = new Map();
 let unavailable = false;
 let recallFails = false;
 let requests = [];
+let writes = { remembered: 0, deprecated: 0 };
 
 /** A note as the real service lists it. */
 function line(note) {
@@ -96,7 +97,11 @@ export class ThinkAgentEntrypoint extends WorkerEntrypoint {
 			queryAliases.set(input.query, input.match);
 			return { text: "" };
 		}
+		if (name === "test_writes") {
+			return { text: JSON.stringify(writes) };
+		}
 		if (name === "test_requests") {
+			writes = { remembered: 0, deprecated: 0 };
 			const text = JSON.stringify(requests);
 			requests = [];
 			return { text };
@@ -114,6 +119,7 @@ export class ThinkAgentEntrypoint extends WorkerEntrypoint {
 			if (content === "ambiguous write") {
 				throw Object.assign(new Error("Response lost after saving"), { retryable: true });
 			}
+			writes.remembered++;
 			return { text: `Saved ${describe(notes.at(-1))}` };
 		}
 		if (recallFails && (name === "recall" || name === "list_recent")) {
@@ -158,6 +164,9 @@ export class ThinkAgentEntrypoint extends WorkerEntrypoint {
 			note.status = input.action === "done" ? "done" : "deprecated";
 		} else if (name === "set_status") {
 			note.status = input.status;
+			if (note.status === "deprecated") {
+				writes.deprecated++;
+			}
 		} else if (name === "forget") {
 			note.status = "trashed";
 		}
