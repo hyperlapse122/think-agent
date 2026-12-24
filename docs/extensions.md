@@ -93,7 +93,7 @@ The MCP files extension isn't supported. It is an experimental draft that no SDK
 ## Review skill changes in Telegram
 
 The prompt names the active skills. The assistant can use `skills` to read one on demand,
-or propose a complete replacement with a reason. Ask it to propose an
+or propose a complete replacement or partial edit with a reason. Ask it to propose an
 improvement after testing a workflow. Store durable user facts, preferences,
 and project knowledge in Second Brain.
 
@@ -109,6 +109,14 @@ The prompt and skill list show only approved names and descriptions. Reading
 an approved procedure returns its revision ID and reference paths. The
 assistant can then use `read_reference` with that ID and one path to read the
 approved text. An update or undo invalidates the previous ID for new reads.
+
+To change part of a local skill, ask the assistant to read the active revision
+and propose a `patch` with the skill name, revision, exact text to match,
+replacement text, and reason. Omit the reference path to edit the instructions.
+To edit a reference, use its approved path from the same revision. The match
+must occur exactly once in the chosen text. An empty replacement deletes the
+matched text when the resulting file still meets the skill limits. The review
+identifies the edited target and includes the complete resulting skill.
 
 - `/skills add URL` proposes the skill in a `SKILL.md` file in the [Agent Skills](https://agentskills.io) format.
   Use the raw file's https address. Only this file is imported, up to 20,000 characters, and none of

@@ -45,17 +45,18 @@ const referencesSchema = z
 		message: "Reference paths must be unique.",
 	});
 const procedure = z.string().max(MAX_FILE_CHARS).trim().min(1);
+const proposalReason = z.string().trim().min(1).max(240);
 const draftSchema = z.object({
 	name: skillName,
 	description: z.string().trim().min(1).max(120),
 	body: procedure,
-	reason: z.string().trim().min(1).max(240),
+	reason: proposalReason,
 	references: referencesSchema.optional(),
 });
 // The SDK advertises the pipe input on every turn. Validate each operation with the full union.
 const skillRequest = z
 	.object({
-		operation: z.enum(["list", "read", "read_reference", "propose"]),
+		operation: z.enum(["list", "read", "read_reference", "propose", "patch"]),
 		name: z.string().optional(),
 		description: z.string().optional(),
 		body: z.string().optional(),
@@ -63,6 +64,8 @@ const skillRequest = z
 		references: z.array(z.object({ path: z.string(), content: z.string() })).optional(),
 		revision: z.string().optional(),
 		path: z.string().optional(),
+		match: z.string().optional(),
+		replacement: z.string().optional(),
 	})
 	.pipe(
 		z.union([
@@ -75,12 +78,22 @@ const skillRequest = z
 				path: referencePath,
 			}),
 			draftSchema.extend({ operation: z.literal("propose") }),
+			z.object({
+				operation: z.literal("patch"),
+				name: skillName,
+				revision: z.uuid(),
+				path: referencePath.optional(),
+				match: z.string().min(1).max(MAX_FILE_CHARS),
+				replacement: z.string().max(MAX_FILE_CHARS),
+				reason: proposalReason,
+			}),
 		]),
 	);
 
 type Draft = z.infer<typeof draftSchema>;
+type Patch = Extract<z.infer<typeof skillRequest>, { operation: "patch" }>;
 type Revision = { id: string; name: string; parent?: string; draft?: Draft; restoredFrom?: string };
-type Pending = { id: string; base?: string; draft: Draft };
+type Pending = { id: string; base?: string; draft: Draft; editTarget?: string };
 type State = { revisions: Array<Revision>; pending: Array<Pending> };
 
 // Reserve one serialized record and its array separator per remaining undo.
@@ -123,6 +136,39 @@ function contentRevision(state: State, revision?: Revision) {
 	return state.revisions.find(
 		(entry) => entry.id === revision.restoredFrom && entry.name === revision.name,
 	);
+}
+
+function patchedDraft(state: State, { name, revision, path, match, replacement, reason }: Patch) {
+	const active = current(state, name);
+	const draft = contentRevision(state, active)?.draft;
+	if (!draft) {
+		return { error: "No active skill by that name." };
+	}
+	if (active?.id !== revision) {
+		return { error: "The skill revision is no longer active. Read the skill again." };
+	}
+	const reference = path && draft.references?.find((file) => file.path === path);
+	if (path && !reference) {
+		return { error: "No reference by that path in this skill." };
+	}
+	const text = reference ? reference.content : draft.body;
+	const start = text.indexOf(match);
+	if (start < 0 || text.indexOf(match, start + 1) >= 0) {
+		return { error: "The match must occur exactly once in the target." };
+	}
+	if (match === replacement) {
+		return { error: "The edit does not change the target." };
+	}
+	const updated = text.slice(0, start) + replacement + text.slice(start + match.length);
+	return reference
+		? {
+				...draft,
+				reason,
+				references: draft.references?.map((file) =>
+					file === reference ? { ...file, content: updated } : file,
+				),
+			}
+		: { ...draft, reason, body: updated };
 }
 
 export class Skills {
@@ -172,7 +218,7 @@ export class Skills {
 	tool() {
 		return tool({
 			description:
-				"List approved skills or read by name. Use read_reference with name and the revision and path from read. Propose a full replacement with name, description, body, reason for owner review. Optional references use references/*.md or .txt. Keep personal facts and preferences in Second Brain.",
+				"Read by name. read_reference uses revision and path from read. propose replaces the skill. patch uses name, revision, exact match, replacement, reason and optional reference path. Owner approval required. Store personal facts and preferences in Second Brain.",
 			inputSchema: z.object({
 				request: skillRequest,
 			}),
@@ -213,13 +259,26 @@ export class Skills {
 						...(paths?.length ? { references: paths } : null),
 					};
 				}
-				const { name, description, body, reason, references } = request;
-				const draft = { name, description, body, reason, references };
+				const draft =
+					request.operation === "patch"
+						? patchedDraft(state, request)
+						: {
+								name: request.name,
+								description: request.description,
+								body: request.body,
+								reason: request.reason,
+								references: request.references,
+							};
+				if ("error" in draft) {
+					return { error: draft.error };
+				}
 				const refusal = draftRefusal(draft);
 				if (refusal) {
 					return { error: refusal };
 				}
-				const id = this.propose(state, draft);
+				const editTarget =
+					request.operation === "patch" ? (request.path ?? "instructions") : undefined;
+				const id = this.propose(state, draft, editTarget);
 				return id
 					? { pending: id, review: `/skills review ${id}` }
 					: { error: "Skill proposal or revision capacity reached." };
@@ -292,12 +351,12 @@ export class Skills {
 		return true;
 	}
 
-	private propose(state: State, draft: Draft) {
+	private propose(state: State, draft: Draft, editTarget?: string) {
 		if (state.pending.length >= 10 || state.revisions.length >= MAX_APPROVAL_RECORDS) {
 			return;
 		}
 		const id = crypto.randomUUID();
-		state.pending.push({ id, base: current(state, draft.name)?.id, draft });
+		state.pending.push({ id, base: current(state, draft.name)?.id, draft, editTarget });
 		return this.save(state) ? id : undefined;
 	}
 
@@ -355,7 +414,7 @@ export class Skills {
 		if (!proposal) {
 			return "That proposal is no longer pending.";
 		}
-		const { draft, base } = proposal;
+		const { draft, base, editTarget } = proposal;
 		if (action === "review" || action === "approve") {
 			const refusal = draftRefusal(draft);
 			if (refusal) {
@@ -368,6 +427,7 @@ export class Skills {
 				draft.name,
 				draft.description,
 				draft.reason,
+				...(editTarget ? [`Edit target: ${editTarget}`] : []),
 				draft.body,
 				...(draft.references ?? []).flatMap(({ path, content }) => [path, content]),
 				`/skills approve ${id}`,
