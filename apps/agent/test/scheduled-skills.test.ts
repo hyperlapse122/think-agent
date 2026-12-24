@@ -145,19 +145,21 @@ it("pins and lists a one-off skill, then uses its procedure and exact reference 
 	expect(await toolResult("cancel_reminder", { id }, sent)).toContain('"cancelled":true');
 });
 
-it("uses an attachment in a named recurring report and ignores a cancelled callback", async () => {
+it("runs edited wall-clock instructions with the original conversation and approved attachment", async () => {
 	const sent = fakeTelegram();
 	expect(await command("/new depot-reports")).toContain("depot-reports");
 	const skill = await approve(sent, "recurring-inspection");
-	const text = "Inspect the depot";
+	const original = "Inspect the depot";
+	const text = "Inspect the evening transfer";
 	const id = jobId(
 		await schedule(sent, {
 			when: "every weekday at 08:00",
-			text,
+			text: original,
 			skill,
 		}),
 	);
 	await command("/resume main");
+	expect(await command(`/reminders edit ${id} ${text}`)).toContain("Updated");
 	await abortAllDurableObjects();
 	const listed = await toolResult("list_reminders", {}, sent);
 	expect(listed).toContain(`"conversation":"depot-reports","skill":${JSON.stringify(skill)}`);
@@ -176,7 +178,7 @@ it("uses an attachment in a named recurring report and ignores a cancelled callb
 				schedule: task.schedule,
 				scheduleKind: "wall-clock",
 			});
-		const at = Date.now();
+		const at = Date.now() + 1000;
 		await tick(at);
 		await tick(at);
 		await vi.waitFor(() => expect(sent.join()).toContain("[depot-reports] Depot inspection ready"));
@@ -197,6 +199,7 @@ it("uses an attachment in a named recurring report and ignores a cancelled callb
 	expect(retained).toContain("Delivery: accepted by Telegram");
 	expect(await toolResult("list_reminders", {}, sent)).not.toContain(id);
 	expect(reportPrompts(text)).toHaveLength(1);
+	expect(reportPrompts(original)).toHaveLength(0);
 });
 
 it("runs an attached one-off report through the SDK alarm", async () => {

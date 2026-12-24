@@ -2,6 +2,8 @@ import type { ThinkWallClockSchedule, ThinkScheduledTasks } from "@cloudflare/th
 import { tool } from "ai";
 import type { Schedule } from "agents";
 import { z } from "zod";
+import { containsCredential, CREDENTIAL_BLOCKED } from "./credential-filter.ts";
+import { blockedInstruction, INSTRUCTION_BLOCKED } from "./instruction-scan.ts";
 import type { Outgoing } from "./deliveries.ts";
 import { ownerRefusal } from "./dispatch-policy.ts";
 import type { TurnAccess } from "./dispatch-policy.ts";
@@ -21,13 +23,15 @@ function isLocalSchedule(value: string): value is ThinkWallClockSchedule {
 	return LOCAL.test(value);
 }
 
+const textSchema = z.string().trim().min(1).max(3500);
+
 const inputSchema = z.object({
 	when: z
 		.string()
 		.describe(
 			"One of: an ISO 8601 timestamp with an explicit offset; `every day at HH:mm`, `every weekday at HH:mm` or `every week on monday,friday at HH:mm` in the owner's local time; or a five-field UTC cron for anything else",
 		),
-	text: z.string().trim().min(1).max(3500),
+	text: textSchema,
 	mode: z
 		.enum(["message", "report"])
 		.describe("Send literal text, or start a turn with all tools that does what the text asks"),
@@ -120,11 +124,87 @@ export type ReminderScheduler = {
 	reschedule: () => Promise<void>;
 };
 
-export class RecurringReminders {
+export class ReminderState {
+	private mutations = Promise.resolve();
+	private readonly kv: SyncKvStorage;
+	private readonly sql: SqlStorage;
+
 	constructor(
-		private kv: SyncKvStorage,
+		private readonly storage: DurableObjectStorage,
 		readonly timeZone: string,
-	) {}
+	) {
+		this.kv = storage.kv;
+		this.sql = storage.sql;
+	}
+
+	setUp() {
+		this.sql.exec(`CREATE TABLE IF NOT EXISTS reminder_text_edits (
+			id TEXT NOT NULL,
+			effective_at INTEGER NOT NULL,
+			message_id INTEGER NOT NULL,
+			text TEXT NOT NULL,
+			expires_at INTEGER,
+			PRIMARY KEY (id, effective_at)
+		)`);
+	}
+
+	mutate<T>(write: () => Promise<T>) {
+		const result = this.mutations.then(write);
+		this.mutations = result.then(
+			() => {},
+			() => {},
+		);
+		return result;
+	}
+
+	private textEdit(id: string, before: number) {
+		return this.sql
+			.exec<{ text: string; message_id: number; effective_at: number }>(
+				`SELECT text, message_id, effective_at FROM reminder_text_edits
+				 WHERE id = ? AND effective_at < ? ORDER BY effective_at DESC LIMIT 1`,
+				id,
+				before,
+			)
+			.toArray()[0];
+	}
+
+	text(id: string, original: string, at = Number.MAX_SAFE_INTEGER) {
+		return this.textEdit(id, at)?.text ?? original;
+	}
+
+	edit(id: string, text: string, messageId: number, due?: number) {
+		const latest = this.textEdit(id, Number.MAX_SAFE_INTEGER);
+		if (latest && messageId <= latest.message_id) {
+			return messageId === latest.message_id ? "replayed" : "superseded";
+		}
+		const now = Date.now();
+		if (due !== undefined && due <= now) {
+			return "due";
+		}
+		this.storage.transactionSync(() => {
+			this.sql.exec(
+				`INSERT OR REPLACE INTO reminder_text_edits
+				 (id, effective_at, message_id, text, expires_at) VALUES (?, ?, ?, ?, ?)`,
+				id,
+				Math.max(now, latest?.effective_at ?? 0),
+				messageId,
+				text,
+				due === undefined ? null : due + MISSED_AFTER_MS,
+			);
+			// Keep the baseline revision for callbacks that are still eligible to run.
+			const cutoff = now - MISSED_AFTER_MS;
+			const baseline = this.textEdit(id, cutoff);
+			if (baseline) {
+				this.sql.exec(
+					"DELETE FROM reminder_text_edits WHERE id = ? AND effective_at < ?",
+					id,
+					baseline.effective_at,
+				);
+			}
+			this.sql.exec("DELETE FROM reminder_text_edits WHERE expires_at < ?", now);
+		});
+		return "updated";
+	}
 
 	entries() {
 		return this.kv.get<Record<string, Recurring>>(RECURRING_KEY) ?? {};
@@ -182,12 +262,13 @@ export class RecurringReminders {
 		}
 		delete entries[id];
 		this.kv.put(RECURRING_KEY, entries);
-		this.clearControl(id);
+		this.clear(id);
 		return true;
 	}
 
-	clearControl(id: string) {
+	clear(id: string) {
 		this.kv.delete(`reminder-control:${id}`);
+		this.sql.exec("DELETE FROM reminder_text_edits WHERE id = ?", id);
 	}
 
 	schedules(
@@ -211,13 +292,14 @@ export class RecurringReminders {
 	}
 }
 
-export async function listReminders(scheduler: ReminderScheduler, recurring: RecurringReminders) {
+export async function listReminders(scheduler: ReminderScheduler, recurring: ReminderState) {
 	return [
 		...(await scheduler.list()).filter(isReminder).map((schedule) => {
 			const { nextRun, ...entry } = describe(schedule);
 			const status = recurring.status(entry.id);
 			return {
 				...entry,
+				text: recurring.text(entry.id, entry.text),
 				status,
 				...(recurring.allowsOccurrence(entry.id, schedule.time * 1000) && { nextRun }),
 			};
@@ -226,6 +308,7 @@ export async function listReminders(scheduler: ReminderScheduler, recurring: Rec
 			id,
 			timeZone: recurring.timeZone,
 			...entry,
+			text: recurring.text(id, entry.text),
 			status: recurring.status(id),
 		})),
 	];
@@ -233,26 +316,43 @@ export async function listReminders(scheduler: ReminderScheduler, recurring: Rec
 
 export async function cancelReminder(
 	scheduler: ReminderScheduler,
-	recurring: RecurringReminders,
+	recurring: ReminderState,
 	id: string,
 ) {
 	if (!REMINDER_ID.test(id)) {
 		return false;
 	}
-	if (recurring.remove(id)) {
-		await scheduler.reschedule();
-		return true;
+	return recurring.mutate(async () => {
+		if (recurring.remove(id)) {
+			await scheduler.reschedule();
+			return true;
+		}
+		if (isReminder(await scheduler.get(id)) && (await scheduler.cancel(id))) {
+			recurring.clear(id);
+			return true;
+		}
+		return false;
+	});
+}
+
+export function editReminderText(input: string): { text: string } | { error: string } {
+	const parsed = textSchema.safeParse(input);
+	if (!parsed.success) {
+		return { error: "Enter between 1 and 3500 characters of text." };
 	}
-	if (isReminder(await scheduler.get(id)) && (await scheduler.cancel(id))) {
-		recurring.clearControl(id);
-		return true;
+	const text = parsed.data;
+	if (containsCredential(text)) {
+		return { error: CREDENTIAL_BLOCKED };
 	}
-	return false;
+	if (blockedInstruction(text)) {
+		return { error: INSTRUCTION_BLOCKED };
+	}
+	return { text };
 }
 
 export function reminderTools(
 	scheduler: ReminderScheduler,
-	recurring: RecurringReminders,
+	recurring: ReminderState,
 	timeZone: string,
 	conversation: string,
 	access: () => TurnAccess,

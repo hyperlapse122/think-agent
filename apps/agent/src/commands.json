@@ -7,7 +7,7 @@
 	{ "command": "doctor", "description": "Checks bindings, secrets, providers and MCP servers" },
 	{
 		"command": "reminders",
-		"description": "List reminders and scheduled reports. Add pause ID, resume ID, or cancel ID"
+		"description": "List reminders and scheduled reports. Add edit ID TEXT, pause ID, resume ID, or cancel ID"
 	},
 	{
 		"command": "model",

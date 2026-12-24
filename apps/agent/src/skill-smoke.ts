@@ -9,7 +9,7 @@ import type { ToolEvidence } from "./delegate-evidence.ts";
 import type { DelegateInput } from "./delegate.ts";
 import type { TurnAccess } from "./dispatch-policy.ts";
 import type { ModelSelection } from "./model-settings.ts";
-import { dispatchReminder, RecurringReminders, reminderTools } from "./reminders.ts";
+import { dispatchReminder, ReminderState, reminderTools } from "./reminders.ts";
 import type { ScheduledReport } from "./reminders.ts";
 import { ReportSkill } from "./report-skill.ts";
 import { exerciseLearningSources, manifest } from "./skill-learning-smoke.ts";
@@ -401,7 +401,8 @@ function scheduledBinding(storage: DurableObjectStorage, skills: Skills, approva
 		continuation: unsupported,
 		read: async (binding) => skills.readReportSkill(binding),
 	});
-	const recurring = new RecurringReminders(storage.kv, "UTC");
+	const recurring = new ReminderState(storage, "UTC");
+	recurring.setUp();
 	let caller: TurnAccess = approvals.turnAccess(CONVERSATION, OWNER);
 	const tools = reminderTools(
 		{
