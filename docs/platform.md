@@ -241,6 +241,12 @@ The probe uses one fixed `EventSmoke` Durable Object with its own SQLite storage
 
 To rerun the probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.events-smoke+json`. HTTP 200 returns `{"release":"<release-sha>","checks":{"events":"ok"}}`. HTTP 503 returns `events: "failed"`. Deploy requires the expected release and exact response format. The log and step summary record only the release and verdict. Use the live procedure to verify Telegram delivery, calendars, and monitors. [Live acceptance procedure](parity-acceptance.md)
 
+### Production fallback acceptance
+
+The offline Worker test substitutes responses at the two AI binding calls. It exercises the production model factory, the Workers AI adapter and the status formatter on isolated SQL storage. A transient primary failure triggers one fallback. The test checks the stored model, input, cached input, output and price, then verifies the token and cost totals shown in status. It also checks that budget denial reaches neither provider.
+
+Live acceptance remains pending under [#197](https://github.com/hyperlapse122/think-agent/issues/197). The owner authorized one Workers AI invocation with synthetic input and zero retries, outside recurring Deploy checks and the release evaluation ledger. The live operation must persist the claim before calling the provider, reject concurrent claims and replays across releases, and fail closed if the outcome is ambiguous.
+
 ### Releases
 
 Before publishing, the live tool-choice check runs two page lookups and two controls with Claude Sonnet 5.6. Each lookup gets two model calls and each control gets one. The check counts the full prompt before each call and rejects estimates over 11,600 input tokens. It caps each response at 512 tokens and permits only five-minute cache writes.
@@ -264,12 +270,6 @@ The release provider places a five-minute cache breakpoint on the last tool defi
 On 2026-12-24, the previous seven scenarios spent $0.2079427 with a cold cache. The offline ledger replay for the eight scenarios committed $0.143258 across 13 generations with simulated hits on 8,500 or 9,500 tool tokens. A replay with every lookup missing stopped before the second skill generation. Deployment supplies the live cache usage and verdict. [Deploy 51489591260](https://github.com/hyperlapse122/think-agent/actions/runs/51489591260) · [Issue #165](https://github.com/hyperlapse122/think-agent/issues/165)
 
 The ledger replaces a reservation with the reported cost after a complete Anthropic stream with usable input, cache-write, cache-read, and output counts. Failed generations and streams with missing usage keep the full reservation. The workflow summary shows `reserved`, `actual`, and `committed` in nanodollars for each generation. An `actual` of `null` means the ledger retained the estimate. The ledger applies to one evaluation run. Anthropic's preflight token count can differ from billed input, so the budget is a release estimate.
-
-### Production fallback acceptance
-
-The offline Worker test substitutes responses at the two AI binding calls. It exercises the production model factory, the Workers AI adapter and the status formatter on isolated SQL storage. A transient primary failure triggers one fallback. The test checks the stored model, input, cached input, output and price, then verifies the token and cost totals shown in status. It also checks that budget denial reaches neither provider.
-
-Live acceptance remains pending under [#197](https://github.com/hyperlapse122/think-agent/issues/197). The Anthropic ledger estimates cost from a preflight token count that can differ from billable input, while the fixture's run budget estimates tokens from prompt size. The release job's in-memory ledger also disappears before production smoke and starts fresh on a workflow rerun. A hard shared $0.21 ceiling requires a billable upper bound for every attempt, including reasoning tokens on the configured Workers AI model, and a release-bound reservation claimed once across jobs, retries and replays. The fallback allowance must come out of the existing ledger before the first trial. Reported usage after generation is evidence for accounting. It arrives too late to authorize the call. [Anthropic token counting](https://platform.claude.com/docs/en/build-with-claude/token-counting) · [GLM-5.3 request limits and pricing](https://developers.cloudflare.com/workers-ai/models/glm-5.3/)
 
 [Changesets](https://changesets.dev) decides the version of `@h82/agent`, which is the version of the product. It follows [Semantic Versioning](https://semver.org).
 

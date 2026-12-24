@@ -122,6 +122,7 @@ it.each([
 			);
 		const scratch = exports.CheckpointSmoke.getByName("model-routing-offline-fixture");
 		await runInDurableObject(scratch, async (_, { storage }) => {
+			vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-24T12:00:00Z") });
 			try {
 				const runs = new Runs(storage.sql, { run: test.budget, day: 1000 }, smokePrices, "UTC");
 				runs.setUp();
@@ -170,7 +171,7 @@ it.each([
 					expect(runs.get("fixture")?.cost).toBeCloseTo(0.000286, 10);
 					expect(runs.report()).toEqual([
 						"Today: 134 of 1000 budget tokens, $0.0003",
-						expect.stringMatching(/^other completed \d+s, 152 tokens, \$0\.0003$/u),
+						"other completed 0s, 152 tokens, $0.0003",
 					]);
 				} else {
 					expect(text).toBe("");
@@ -189,6 +190,7 @@ it.each([
 					});
 				}
 			} finally {
+				vi.useRealTimers();
 				await storage.deleteAll();
 			}
 		});
