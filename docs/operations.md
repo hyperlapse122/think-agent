@@ -65,6 +65,8 @@ A stale SHA returns HTTP 412 before claiming. An existing claim returns HTTP 409
 
 Send `/model` to see the current settings. Choose an Anthropic model, a Workers AI fallback or an effort level. The buttons show the effort levels the primary model supports. Changes apply to all conversations from the next turn and survive deployments.
 
+If a setting changes while a menu is open, reopen `/model` to choose again. Changing the primary model clears the saved effort, so changing either one expires older buttons for both. Fallback choices remain independent. Any model setting change expires older **Restore deployment defaults** buttons. Restoring defaults expires all earlier choices.
+
 If a saved model disappears or its provider cannot confirm availability, the agent alerts you and uses the deployment default. Your saved choice stays in place so it can work again when the provider recovers.
 
 In `/model`, select **Choose compaction model** to pick an Anthropic or Workers AI model for summarizing older messages. **Follow the conversation model** clears the override and uses the conversation model and its effort. A dedicated model uses its own default effort and the same configured fallback for eligible transient failures. If the dedicated model becomes unavailable in the catalog, compaction uses the conversation model until the saved choice is available again. The menu shows both the saved choice and the temporary behavior.

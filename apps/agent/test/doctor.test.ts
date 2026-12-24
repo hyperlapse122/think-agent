@@ -140,11 +140,11 @@ it.each(["ordered", "saved fallback", "saved primary", "off", "empty", "primary 
 				};
 				const models = new ModelSettings(storage.kv, config);
 				if (mode === "off") {
-					await models.change("fallback", "off");
+					await models.change("fallback", "off", "");
 				} else if (mode === "saved fallback") {
-					expect(await models.change("fallback", pickedId)).toBeUndefined();
+					expect(await models.change("fallback", pickedId, "")).toBeUndefined();
 				} else if (mode === "saved primary") {
-					expect(await models.change("primary", orderedId)).toBeUndefined();
+					expect(await models.change("primary", orderedId, "")).toBeUndefined();
 				}
 				provider.mockClear();
 				workers.mockClear();

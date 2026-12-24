@@ -154,13 +154,13 @@ export class Menus {
 		if (sub === "set" && pressed && field) {
 			const error = isModelPurpose(field)
 				? await models.changeOverride(field, value, modelOrProvider, action.version)
-				: await models.change(field, value, modelOrProvider);
+				: await models.change(field, value, action.version, modelOrProvider);
 			if (error) {
 				return this.render(error, [], action, "/model");
 			}
 			return this.modelMenu({ command: "/model" }, false);
 		}
-		const { selection, ...overrides } = await models.resolveMenu();
+		const { selection, revisions, ...overrides } = await models.resolveMenu();
 		const overrideLabel = ({ saved, warning }: typeof overrides.compaction) =>
 			!saved
 				? "Follow the conversation model"
@@ -242,9 +242,10 @@ export class Menus {
 		}
 		if (sub === "primary" || sub === "fallback") {
 			const catalog = await models.catalog(sub);
-			const controls = [choice("Use deployment default", `/model set ${sub} default`)];
+			const options = { version: revisions[sub] };
+			const controls = [choice("Use deployment default", `/model set ${sub} default`, options)];
 			if (sub === "fallback") {
-				controls.push(choice("Turn fallback off", "/model set fallback off"));
+				controls.push(choice("Turn fallback off", "/model set fallback off", options));
 			}
 			const note = catalog.unavailable
 				? "Can't reach the model list. Try again shortly."
@@ -262,6 +263,7 @@ export class Menus {
 						return choice(
 							((current ? "✓ " : "") + label).slice(0, 100).toWellFormed(),
 							`/model set ${sub} ${id}`,
+							options,
 						);
 					}),
 				],
@@ -271,13 +273,15 @@ export class Menus {
 		}
 		if (sub === "effort") {
 			const model = await models.effortOptions(selection);
+			const options = { version: revisions.primary };
 			const choices = model
 				? [
-						choice("Model default", `/model set effort auto ${selection.primary}`),
+						choice("Model default", `/model set effort auto ${selection.primary}`, options),
 						...(model.efforts ?? []).map((level) =>
 							choice(
 								(selection.effort === level ? "✓ " : "") + level,
 								`/model set effort ${level} ${selection.primary}`,
+								options,
 							),
 						),
 					]
@@ -309,7 +313,7 @@ export class Menus {
 				choice("Choose monitor model", "/model monitor"),
 				choice("Choose scheduled report model", "/model schedule"),
 				choice("Choose skill review model", "/model review"),
-				choice("Restore deployment defaults", "/model set reset"),
+				choice("Restore deployment defaults", "/model set reset", { version: revisions.reset }),
 			],
 			{ command: "/model" },
 			"/help",

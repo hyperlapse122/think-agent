@@ -9,6 +9,9 @@ const modelId = z.string().regex(/^[\w./@:-]+$/u);
 const catalogProvider = z.enum(["primary", "fallback"]);
 const overrideModel = z.object({ id: modelId, provider: catalogProvider });
 const preferencesSchema = z.object({
+	primaryRevision: z.string().optional(),
+	fallbackRevision: z.string().optional(),
+	resetRevision: z.string().optional(),
 	primary: modelId.optional(),
 	fallback: modelId.nullable().optional(),
 	effort: effortSchema.nullable().optional(),
@@ -338,7 +341,19 @@ export class ModelSettings {
 			this.resolveOverride("schedule", prefs, foreground),
 			this.resolveReview(prefs, foreground),
 		]);
-		return { selection, compaction, delegation, monitor, schedule, review };
+		return {
+			selection,
+			compaction,
+			delegation,
+			monitor,
+			schedule,
+			review,
+			revisions: {
+				primary: prefs.primaryRevision ?? "",
+				fallback: prefs.fallbackRevision ?? "",
+				reset: prefs.resetRevision ?? "",
+			},
+		};
 	}
 
 	async resolveDelegation() {
@@ -489,6 +504,7 @@ export class ModelSettings {
 			...prefs,
 			[purpose]: off ? null : saved?.data,
 			[revisionKey]: crypto.randomUUID(),
+			resetRevision: crypto.randomUUID(),
 		});
 	}
 
@@ -513,49 +529,48 @@ export class ModelSettings {
 		return this.effortModel(selection.primary, await this.catalog("primary"));
 	}
 
-	async change(action: string, value: string, primaryId?: string): Promise<string | undefined> {
+	async change(
+		action: string,
+		value: string,
+		revision: string | undefined,
+		primaryId?: string,
+	): Promise<string | undefined> {
+		const stale = "Model settings have changed. Open /model to choose again.";
 		if (action === "reset") {
+			if (revision !== (this.preferences().resetRevision ?? "")) {
+				return stale;
+			}
+			const next = crypto.randomUUID();
 			this.kv.put(storageKey, {
-				compactionRevision: crypto.randomUUID(),
-				delegationRevision: crypto.randomUUID(),
-				monitorRevision: crypto.randomUUID(),
-				scheduleRevision: crypto.randomUUID(),
-				reviewRevision: crypto.randomUUID(),
+				resetRevision: next,
+				primaryRevision: next,
+				fallbackRevision: next,
+				compactionRevision: next,
+				delegationRevision: next,
+				monitorRevision: next,
+				scheduleRevision: next,
+				reviewRevision: next,
 			});
 			return;
 		}
-		if ((action === "primary" || action === "fallback") && value === "default") {
-			const { [action]: _, ...prefs } = this.preferences();
-			if (action === "primary") {
-				delete prefs.effort;
-			}
-			this.kv.put(storageKey, prefs);
-			return;
-		}
-		if (action === "fallback" && value === "off") {
-			this.kv.put(storageKey, { ...this.preferences(), fallback: null });
-			return;
-		}
+		let patch: Preferences;
 		if (action === "primary" || action === "fallback") {
-			const { models, unavailable } = await this.catalog(action);
-			if (unavailable || !models.some(({ id }) => id === value)) {
-				return "That model is unavailable. Open /model to choose again.";
+			const off = action === "fallback" && value === "off";
+			if (value !== "default" && !off) {
+				const { models, unavailable } = await this.catalog(action);
+				if (unavailable || !models.some(({ id }) => id === value)) {
+					return "That model is unavailable. Open /model to choose again.";
+				}
 			}
-			const prefs = { ...this.preferences(), [action]: value };
-			if (action === "primary") {
-				delete prefs.effort;
-			}
-			this.kv.put(storageKey, prefs);
-			return;
-		}
-		if (action === "effort") {
+			const id = value === "default" ? undefined : value;
+			patch =
+				action === "primary" ? { primary: id, effort: undefined } : { fallback: off ? null : id };
+		} else if (action === "effort") {
 			const before = this.preferences();
 			const selection = await this.resolve(before);
 			const model = await this.effortOptions(selection);
 			const level = effortSchema.safeParse(value);
-			const current = this.preferences();
 			if (
-				before.primary !== current.primary ||
 				selection.primary !== primaryId ||
 				(before.primary !== undefined && before.primary !== selection.primary) ||
 				!model ||
@@ -563,10 +578,17 @@ export class ModelSettings {
 			) {
 				return "That effort is unavailable. Open /model to choose again.";
 			}
-			this.kv.put(storageKey, { ...current, effort: level.success ? level.data : null });
-			return;
+			patch = { effort: level.success ? level.data : null };
+		} else {
+			return "Open /model to change model settings.";
 		}
-		return "Open /model to change model settings.";
+		const key = action === "fallback" ? "fallbackRevision" : "primaryRevision";
+		const current = this.preferences();
+		if (revision !== (current[key] ?? "")) {
+			return stale;
+		}
+		const next = crypto.randomUUID();
+		this.kv.put(storageKey, { ...current, ...patch, [key]: next, resetRevision: next });
 	}
 
 	priceLabel(id: string) {
