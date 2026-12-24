@@ -34,6 +34,14 @@ Think persists and resumes paused actions. The application accepts a single Tele
 
 Unattended turns can read the job lists and use the shared tools within their existing limits. MCP tools in ask mode and Second Brain operations outside the automatic list require their own approval in unattended turns. Browser access is scoped to the approved continuation as described above.
 
+## Delegated workspace files
+
+Only a direct, authenticated private Telegram `/delegate_files` command can select files. The model's `delegate` tool cannot select files or request `workspace_read` on its own. Each selection is bound to one task and the open conversation. Siblings receive their own selections. File tasks have no network, memory, skill, workspace mutation, execution or nested delegation tools. The result-combining turn for this work has no tools.
+
+The parent validates canonical paths, rejects hidden and credential paths, checks every directory component and accepts only regular, singly linked UTF-8 Markdown or text files within the size cap. It scans paths and contents for credentials and prompt injection, and labels accepted content as untrusted data. The delegation record stores exact paths and revision fingerprints. A successful read sends file text to the delegate's model and can put it in the delegate's tool history and result. Scanning cannot identify every secret or instruction.
+
+The parent rechecks revisions before launch, model calls, reads, result acceptance and continuation. Editing, replacing or deleting a selected file makes its grant unusable. A conversation reset or `/delegate_files revoke WORK` invalidates the original selection and its follow-ups. Revocation cannot recall content already sent to a model or delivered. Telegram retries reuse the recorded work or refusal, including after a conversation change.
+
 ## Reusable MCP approvals
 
 The Telegram owner can save an exact ask-mode approval when deciding an action from an owner-started turn. **Allow in this conversation** lasts until reset or revocation. **Allow always** applies across owner-started conversations and survives reset. Both survive a restart. The owner can list and revoke them through the authenticated Telegram webhook.

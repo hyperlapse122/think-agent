@@ -11,6 +11,8 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/status delegates [ID]` | Shows tool history for delegated tasks in the open conversation |
 | `/stop` | Stops the running answers and the delegated tasks of all conversations |
 | `/stop delegate WORK TASK` | Stops one delegated task in the open conversation |
+| `/delegate_files REQUEST` | Starts delegated work with specific workspace text files |
+| `/delegate_files revoke WORK` | Revokes this work’s workspace file selection and inherited selections |
 | `/continue WORK TASK FOLLOW-UP` | Approves a follow-up to a completed delegated task in the open conversation |
 | `/resume`, `/new`, `/reset`, `/export` | See [Conversations](#conversations) |
 | `/tasks` | See [Task lists](#task-lists) |
@@ -151,6 +153,16 @@ Only owner-started turns can read or update a list through the assistant. The li
 Use `/status delegates` to see recent delegated tasks in the open conversation. Add the work ID to inspect a specific group of tasks. The assistant can read the same history through `delegate` status.
 
 To stop one running task, copy its work ID and task number from that report into `/stop delegate WORK TASK` in your private Telegram chat. For example, a report line that reads `Work 93e2a7c1, task 2 (running)` takes `/stop delegate 93e2a7c1 2`. Task numbers stay the same when tasks finish or the agent restarts. The remaining tasks still produce one combined answer. If every task is cancelled, no combined answer is sent.
+
+### Delegate workspace files
+
+In your private Telegram chat, use `/delegate_files` to give a delegate specific workspace files. Send the command and its request together:
+
+```text
+/delegate_files {"goal":"Summarize meeting notes","tasks":[{"task":"List decisions","workspaceFiles":["/workspace/meeting.md"]}]}
+```
+
+Each task can select up to four regular UTF-8 `.md` or `.txt` files, up to 8 KiB each. A file task gets only `workspace_read` by default. Set `"tools":[]` for a task with no tools. Use `/status delegates` for results and evidence, `/continue WORK TASK FOLLOW-UP` to continue a completed task, and `/delegate_files revoke WORK` to revoke the selection for that work and its follow-ups. Changed or removed files require a new selection.
 
 ### Continue a completed delegated task
 
