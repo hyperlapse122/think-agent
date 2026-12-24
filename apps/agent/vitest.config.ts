@@ -144,6 +144,7 @@ export default defineConfig({
 						"test/mcp-oauth.test.ts",
 						"test/mcp-github-oauth.test.ts",
 						"test/menus.test.ts",
+						"test/model-menu.test.ts",
 						"test/compaction-menu.test.ts",
 						"test/mcp-skills.test.ts",
 						"test/events.test.ts",
