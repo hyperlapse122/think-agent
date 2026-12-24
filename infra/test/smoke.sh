@@ -27,6 +27,23 @@ case "$*" in
 	IFS= read -r authorization
 	[[ $authorization == 'Authorization: Bearer test-secret' && $* == *'If-Match: "test-sha"'* ]]
 	[[ $* == *'--header @-'* && $* == *"--proto =https"* && $* != *'test-secret'* ]]
+	if [[ $* == *'-X GET'* ]]; then
+		[[ ! -s $attempts ]]
+		echo get >>"$MOCK_DIR/reads"
+		case ${READINESS:-ready} in
+			transient) if [[ $(wc -l <"$MOCK_DIR/reads") == 1 ]]; then printf '{"release":"test-sha","readiness":"skew"}\n200'; exit 0; fi ;;
+			skew) printf '{"release":"test-sha","readiness":"skew"}\n200'; exit 0 ;;
+			worker) if [[ $(wc -l <"$MOCK_DIR/reads") == 1 ]]; then printf '\n412'; exit 0; fi ;;
+			wrong) printf '{"release":"old","readiness":"ready"}\n200'; exit 0 ;;
+			extra) printf '{"release":"test-sha","readiness":"skew","error":"private detail"}\n200'; exit 0 ;;
+			multiple) printf '{"release":"test-sha","readiness":"ready"}\nnull\n200'; exit 0 ;;
+			timeout) exit 28 ;;
+			401|404|412|503|200) printf 'private detail\n%s' "$READINESS"; exit 0 ;;
+		esac
+		printf '{"release":"test-sha","readiness":"ready"}\n200'
+		exit 0
+	fi
+	[[ -s $MOCK_DIR/reads ]]
 	fixture=
 	case $* in
 		*'Accept: application/vnd.think-agent.diagnostics-smoke+json'*)
@@ -173,6 +190,7 @@ webhook_info() {
 }
 
 run_smoke() {
+	: >"$MOCK_DIR/reads"
 	: >"$attempts"
 	: >"$checkpoint_attempts"
 	: >"$transcript_attempts"
@@ -264,6 +282,17 @@ expect_failure 'Wrong webhook URL' "$(webhook_info 0 | jq '.result.url = "https:
 MOCK_MEMORY=disabled expect_failure 'Missing required memory binding' "$(webhook_info 0)" 'Worker dependency verification failed'
 MEMORY_ENABLED=false MOCK_MEMORY=disabled expect_success 'Explicitly disabled memory' "$(webhook_info 0)"
 healthy=$(webhook_info 0)
+for state in transient worker; do
+	READINESS=$state expect_success "$state" "$healthy"
+	[[ $(wc -l <"$MOCK_DIR/reads") == 2 && $(wc -l <"$attempts") == 1 ]]
+done
+for state in wrong extra multiple timeout 401 404 412 503 200 skew; do
+	READINESS=$state expect_failure "$state" "$healthy" 'Smoke object readiness'
+	count=1
+	if [[ $state == skew ]]; then count=6; fi
+	[[ $(wc -l <"$MOCK_DIR/reads") == "$count" ]]
+	[[ ! -s $attempts && ! -s $checkpoint_attempts && ! -s $GITHUB_STEP_SUMMARY ]]
+done
 PROBE=transient expect_success 'Release propagation' "$healthy"
 [[ $(wc -l <"$attempts") == 2 ]]
 PROBE=stale expect_failure 'Persistent release mismatch' "$healthy" 'HTTP 412'

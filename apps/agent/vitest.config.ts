@@ -102,7 +102,11 @@ export default defineConfig({
 				},
 			},
 			{
-				plugins: [worker(true, [secondBrain])],
+				plugins: [
+					worker(true, [secondBrain], "false", {
+						RELEASE_SHA: "0123456789abcdef0123456789abcdef01234567",
+					}),
+				],
 				test: {
 					name: "memory",
 					include: [

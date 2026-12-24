@@ -156,7 +156,25 @@ up to 90 seconds while the new release propagates.
 
 The job then checks the registered webhook URL with Telegram. It fails if
 updates are pending and Telegram reported a delivery error in the last five
-minutes. An authenticated POST to `/owner/smoke` checks the expected release,
+minutes.
+
+Before any dependency or fixture probe, Deploy sends an authenticated
+`GET /owner/smoke` with the same bearer token and quoted `If-Match` SHA as
+the POST requests. The Worker checks its own release first. It then reads
+the release from the named checkpoint, transcript, conversation, approval,
+MCP grant, event and skill objects without running their fixtures. The two
+approval and grant objects share a class but have separate names.
+
+HTTP 200 returns only `{"release":"<expected-sha>","readiness":"ready"}`
+when all seven match. Deploy waits two seconds between reads only for an
+empty HTTP 412 from a stale Worker or an exact HTTP 200 response with the
+expected Worker SHA and `"readiness":"skew"` from valid, differing object
+SHAs. It stops after six attempts or 35 seconds. A Worker without GET
+support, an object without the release RPC, malformed evidence, authentication
+failure, HTTP 503 or a timeout fails the check immediately. The response
+omits object identifiers, individual releases and RPC errors.
+
+An authenticated POST to `/owner/smoke` checks the expected release,
 reads Second Brain when enabled, generates a short response through AI Gateway
 and runs a search. These checks send no Telegram message and do not verify
 end-to-end chat delivery.
@@ -257,7 +275,7 @@ Deploy runs the event probe after the saved MCP grant probe. It submits syntheti
 
 The probe uses one fixed `EventSmoke` Durable Object with its own SQLite storage and a local delivery launcher. It uses synthetic event credentials and makes no model or Telegram calls. The object serializes runs, clears storage after each run, and arms a 60-second cleanup alarm before writing.
 
-To rerun the probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.events-smoke+json`. HTTP 200 returns `{"release":"<release-sha>","checks":{"events":"ok"}}`. HTTP 503 returns `events: "failed"`. Deploy requires the expected release and exact response format. On failure, the log and step summary also include a fixed stage name when available. The Worker retries only a release mismatch reported by the object before any writes, at most twice one second apart. Older objects return only a boolean, so their failures have no stage and fail immediately. Use the live procedure to verify Telegram delivery, calendars, and monitors. [Live acceptance procedure](parity-acceptance.md)
+To rerun the probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.events-smoke+json`. HTTP 200 returns `{"release":"<release-sha>","checks":{"events":"ok"}}`. HTTP 503 returns `events: "failed"`. Deploy requires the expected release and exact response format. On failure, the log and step summary also include a fixed stage name when available. The Worker calls the event fixture once. Release skew after readiness fails the probe immediately. Older objects return only a boolean, so their failures have no stage and fail immediately. Use the live procedure to verify Telegram delivery, calendars, and monitors. [Live acceptance procedure](parity-acceptance.md)
 
 ### Approved skills smoke check
 

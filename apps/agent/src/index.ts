@@ -45,22 +45,36 @@ export default {
 				ctx.exports.FallbackCanary.getByName("fallback-canary").run(release),
 			);
 		}
-		if (request.method === "POST" && pathname === SMOKE_PATH) {
+		if ((request.method === "POST" || request.method === "GET") && pathname === SMOKE_PATH) {
+			const events = () => ctx.exports.EventSmoke.getByName("events-smoke");
+			const checkpoints = () => ctx.exports.CheckpointSmoke.getByName("checkpoints-smoke");
+			const skills = () => ctx.exports.SkillSmoke.getByName("skills-smoke");
+			const transcript = () => ctx.exports.TranscriptSmoke.getByName("transcript-smoke");
+			const approvalName = "approval-smoke";
+			const conversationName = "conversations-smoke";
 			return smokeCheck(request, env, {
-				events: (release) => ctx.exports.EventSmoke.getByName("events-smoke").run(release, true),
+				releases: () =>
+					Promise.all([
+						events().smokeRelease(),
+						checkpoints().smokeRelease(),
+						skills().smokeRelease(),
+						transcript().smokeRelease(),
+						ctx.exports.ApprovalSmoke.getByName(approvalName).smokeRelease(),
+						ctx.exports.ApprovalSmoke.getByName(MCP_GRANT_SMOKE).smokeRelease(),
+						ctx.exports.ConversationSmoke.getByName(conversationName).smokeRelease(),
+					]),
+				events: (release) => events().run(release, true),
 				approvals: async (release) =>
-					(await getAgentByName(ctx.exports.ApprovalSmoke, "approval-smoke")).run(release, true),
+					(await getAgentByName(ctx.exports.ApprovalSmoke, approvalName)).run(release, true),
 				"mcp-grants": async (release) => {
 					const fixture = await getAgentByName(ctx.exports.ApprovalSmoke, MCP_GRANT_SMOKE);
 					return (await fixture.run(release)) === true;
 				},
-				checkpoints: (release) =>
-					ctx.exports.CheckpointSmoke.getByName("checkpoints-smoke").run(release, true),
-				skills: (release) => ctx.exports.SkillSmoke.getByName("skills-smoke").run(release),
-				transcript: (release) =>
-					ctx.exports.TranscriptSmoke.getByName("transcript-smoke").check(release),
+				checkpoints: (release) => checkpoints().run(release, true),
+				skills: (release) => skills().run(release),
+				transcript: (release) => transcript().check(release),
 				conversations: async (release) =>
-					(await getAgentByName(ctx.exports.ConversationSmoke, "conversations-smoke")).run(release),
+					(await getAgentByName(ctx.exports.ConversationSmoke, conversationName)).run(release),
 			});
 		}
 		if (request.method === "GET" && pathname === "/healthz") {

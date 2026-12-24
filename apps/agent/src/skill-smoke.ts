@@ -243,6 +243,10 @@ async function exerciseSkills(skills: Skills) {
 }
 
 export class SkillSmoke extends DurableObject<Pick<Env, "RELEASE_SHA">> {
+	smokeRelease() {
+		return this.env.RELEASE_SHA;
+	}
+
 	async run(release: string): Promise<boolean> {
 		if (!release || release !== this.env.RELEASE_SHA) {
 			return false;

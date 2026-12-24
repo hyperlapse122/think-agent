@@ -87,6 +87,10 @@ function unsupported(): never {
 }
 
 export class ConversationSmoke extends Agent<Env> {
+	smokeRelease() {
+		return this.env.RELEASE_SHA;
+	}
+
 	private pending: Promise<unknown> = Promise.resolve();
 	private readonly conversations = new Conversations(this.ctx.storage.sql, {
 		open: async (name) => {

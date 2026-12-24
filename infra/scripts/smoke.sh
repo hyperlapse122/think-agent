@@ -40,6 +40,42 @@ if [[ $telegram == delivery-error ]]; then
 fi
 echo "Telegram confirmed the deployed webhook URL."
 
+check_readiness() {
+	local deadline=$((SECONDS + 35)) attempt remaining result
+	for attempt in {1..6}; do
+		remaining=$((deadline - SECONDS))
+		((remaining > 0)) || return 1
+		if ! result=$(
+			printf 'Authorization: Bearer %s\n' "$OWNER_CLIENT_SECRET" |
+				curl -qs --proto '=https' --max-time "$remaining" --header @- \
+					--header "If-Match: \"$expected\"" -X GET -w '\n%{http_code}' "$origin/owner/smoke" |
+				tr '\000' '\001'
+		); then
+			return 1
+		fi
+		((SECONDS < deadline)) || return 1
+		if [[ $result != $'\n412' ]]; then
+			[[ $result == *$'\n200' ]] || return 1
+			local readiness
+			readiness=$(jq -ers --arg sha "$expected" '
+				select(length == 1) | .[0]
+				| select(. == {release: $sha, readiness: "ready"} or . == {release: $sha, readiness: "skew"})
+				| .readiness
+			' <<<"${result%$'\n'*}" 2>/dev/null) || return 1
+			if [[ $readiness == ready ]]; then
+				return 0
+			fi
+		fi
+		((attempt < 6 && SECONDS + 2 < deadline)) || return 1
+		sleep 2
+	done
+}
+
+if ! check_readiness; then
+	echo "Smoke object readiness verification failed" >&2
+	exit 1
+fi
+
 # Only the empty If-Match rejection precedes all dependency calls.
 deadline=$((SECONDS + 35))
 for attempt in {1..6}; do
