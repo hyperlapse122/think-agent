@@ -23,12 +23,16 @@ import { Conversation } from "./conversation.ts";
 import { Conversations } from "./conversations.ts";
 import { filterCredentialText } from "./credential-filter.ts";
 import {
+	applyApprovedEdit,
+	applyEditDecision,
+	delegatedEditOffer,
+} from "./delegate-edit-approval.ts";
+import {
 	FILE_EDIT_ACTION,
 	FILE_EDIT_REFUSED,
 	FILE_EDIT_TURN,
-	fileEditActionInput,
 	readWorkspaceFile,
-	validFileEditText,
+	workspaceEditWrites,
 } from "./delegate-files.ts";
 import { Delegate, Delegations, SKILL_REJECTED } from "./delegate.ts";
 import type { Caller } from "./delegate.ts";
@@ -173,9 +177,7 @@ export class Assistant extends Chat implements Hub {
 		readFile: (path, forEdit) => readWorkspaceFile(this.workspace, this.env, path, forEdit),
 		fileTransaction: (write) => this.ctx.storage.transactionSync(write),
 		fileEdits: {
-			validText: (text) => validFileEditText(text, this.env),
-			transaction: (apply) => this.ctx.storage.transactionSync(apply),
-			write: (path, text, mode) => this.workspace.provider().writeFileSync(path, text, { mode }),
+			...workspaceEditWrites(this.ctx.storage, () => this.workspace, this.env),
 			review: async (conversation, run) => {
 				const epoch = this.approvals.mcpEpoch(conversation);
 				if (epoch === undefined || !this.conversations.has(conversation)) {
@@ -976,11 +978,7 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	async applyDecision(decision: ApprovalDecision) {
-		const rejected = this.approvals.rejectedFileEdit(decision);
-		if (rejected) {
-			this.delegations.discardEdit(decision.conversation, rejected);
-		}
-		await this.approvals.apply(decision);
+		await applyEditDecision(this.approvals, this.delegations, decision);
 	}
 
 	async isFileEditContinuation(conversation: string, requestId: string) {
@@ -993,14 +991,17 @@ export class Assistant extends Chat implements Hub {
 		requestId: string,
 		toolCallId: string,
 	) {
-		const digest =
-			requestId === `${FILE_EDIT_TURN}${run}`
-				? this.approvals.fileEditDecision(conversation, run, toolCallId)
-				: undefined;
-		if (!digest) {
+		const text = applyApprovedEdit(
+			this.approvals,
+			this.delegations,
+			conversation,
+			run,
+			requestId,
+			toolCallId,
+		);
+		if (text === undefined) {
 			return FILE_EDIT_REFUSED;
 		}
-		const text = this.delegations.applyEdit(conversation, run, digest);
 		await this.reportFileEdit(conversation, run, text);
 		return text;
 	}
@@ -1027,24 +1028,11 @@ export class Assistant extends Chat implements Hub {
 				offers.push(entry);
 				continue;
 			}
-			const input = fileEditActionInput.safeParse(JSON.parse(entry.input));
-			const call = entry.toolCallId;
-			if (!input.success || !call || entry.run !== `${FILE_EDIT_TURN}${input.data.run}`) {
-				continue;
-			}
-			const { run } = input.data;
-			const preview = this.delegations.editPreview(conversation, run);
-			if (preview) {
-				offers.push({
-					...entry,
-					input: preview.text,
-					fileEdit: { run, call, digest: preview.digest },
-				});
-			} else {
-				const refusal = this.delegations.refuseStaleDraft(conversation, run);
-				if (refusal) {
-					await this.reportFileEdit(conversation, run, refusal);
-				}
+			const { offer, run, refusal } = delegatedEditOffer(this.delegations, conversation, entry);
+			if (offer) {
+				offers.push(offer);
+			} else if (run && refusal) {
+				await this.reportFileEdit(conversation, run, refusal);
 			}
 		}
 		await this.approvals.askFor(

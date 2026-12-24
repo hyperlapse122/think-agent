@@ -132,6 +132,7 @@ case "$*" in
 			checkpoint-*) printf '{"release":"test-sha","checks":{"checkpoints":"failed"},"stage":"%s"}\n503' "${verdict#checkpoint-}" ;;
 			check-pass) printf '{"release":"test-sha","checks":{"checkpoints":"ok"},"stage":"diff"}\n200' ;;
 			approval-staged) printf '{"release":"test-sha","checks":{"approvals":"failed"},"stage":"park"}\n503' ;;
+			approval-edit-staged) printf '{"release":"test-sha","checks":{"approvals":"failed"},"stage":"edit-receipt"}\n503' ;;
 			approval-private) printf '{"release":"test-sha","checks":{"approvals":"failed"},"stage":"private detail"}\n503' ;;
 			approval-pass) printf '{"release":"test-sha","checks":{"approvals":"ok"},"stage":"park"}\n200' ;;
 			transcript-staged) printf '{"release":"test-sha","checks":{"transcript":"failed"},"stage":"korean"}\n503' ;;
@@ -422,6 +423,10 @@ staged_failure='{"release":"test-sha","checks":{"approvals":"failed"},"stage":"p
 APPROVALS_PROBE=approval-staged expect_failure 'Approval parking failed' "$healthy" "Approval smoke: $staged_failure"
 expect_fixture_attempts approval-staged "$approval_attempts"
 [[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "Approval smoke: \`$staged_failure\`" ]]
+edit_failure='{"release":"test-sha","checks":{"approvals":"failed"},"stage":"edit-receipt"}'
+APPROVALS_PROBE=approval-edit-staged expect_failure 'Delegated edit receipt failed' "$healthy" "Approval smoke: $edit_failure"
+expect_fixture_attempts approval-edit-staged "$approval_attempts"
+[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "Approval smoke: \`$edit_failure\`" ]]
 for probe in approval-private approval-pass stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
 	APPROVALS_PROBE=$probe expect_failure "$probe" "$healthy" 'Approval smoke'
 	[[ $(cat "$GITHUB_STEP_SUMMARY") != *'Approval smoke'* ]]

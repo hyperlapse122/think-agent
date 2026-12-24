@@ -276,9 +276,11 @@ Deploy runs the approval probe after the named-conversation probe. The probe par
 
 The probe requires rejection and expiry to leave the counter at zero. Approval must increment it once. Callbacks from a different sender or a group chat, duplicate callbacks, and decision retries must leave the effect count unchanged. Concurrent requests share a run. The probe deletes the facet and its approval records after each run. A scheduled cleanup clears interrupted runs.
 
+The same probe then opens a separate SQLite facet with its own Workspace. It presents synthetic drafts through the delegated edit action and checks that each review shows the exact source and replacement. Rejection, changed draft text, revoked file access, and a second approval for the original revision must leave the file untouched. The first of two competing approvals to apply must write the exact replacement, preserve file permissions, and record the changed file in a receipt. Replaying that approval must preserve later changes and reuse the receipt. Both facets share the approval probe's deadline and cleanup alarm.
+
 To rerun the probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.approvals-smoke+json`. HTTP 200 returns `{"release":"<release-sha>","checks":{"approvals":"ok"}}`. HTTP 503 reports `approvals: "failed"`. Deploy requires the expected release and response format. The log and step summary record only the release and verdict.
 
-The probe supplies its own callback events and runs queued decisions locally. Use the live acceptance procedure to verify owner Telegram delivery and interaction. [Live acceptance procedure](parity-acceptance.md)
+The probe supplies its own callback events, records preview delivery locally, and runs queued decisions without contacting Telegram or a model provider. Use the live acceptance procedure to verify owner Telegram delivery and interaction. [Live acceptance procedure](parity-acceptance.md)
 
 ### Saved MCP grant smoke check
 

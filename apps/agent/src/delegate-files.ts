@@ -24,6 +24,19 @@ export function validFileEditText(text: string, env: Parameters<typeof learningR
 	);
 }
 
+export function workspaceEditWrites(
+	storage: DurableObjectStorage,
+	workspace: () => Workspace,
+	env: Parameters<typeof learningRefusal>[1],
+) {
+	return {
+		validText: (text: string) => validFileEditText(text, env),
+		transaction: <T>(apply: () => T) => storage.transactionSync(apply),
+		write: (path: string, text: string, mode: number) =>
+			workspace().provider().writeFileSync(path, text, { mode }),
+	};
+}
+
 export function editablePath(path: string) {
 	return !/\/(?:agents|skill|soul)\.md$/iu.test(path);
 }
