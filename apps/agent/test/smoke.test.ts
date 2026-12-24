@@ -363,6 +363,7 @@ it.each([
 		approvals: unexpectedFixture,
 		"mcp-grants": unexpectedFixture,
 		skills: unexpectedFixture,
+		releases: unexpectedFixture,
 		events: unexpectedFixture,
 	});
 	expect(response.status).toBe(test.code);
@@ -940,6 +941,7 @@ it("fails a successful transcript search when cleanup throws and leaves the alar
 
 it("reports a transcript RPC rejection without exposing the error", async () => {
 	const request = new Request("https://agent.test/owner/smoke", {
+		method: "POST",
 		headers: {
 			authorization: "Bearer client-secret",
 			"if-match": `"${env.RELEASE_SHA}"`,
@@ -947,6 +949,7 @@ it("reports a transcript RPC rejection without exposing the error", async () => 
 		},
 	});
 	const response = await smokeCheck(request, env, {
+		releases: unexpectedFixture,
 		events: unexpectedFixture,
 		checkpoints: unexpectedFixture,
 		transcript: () => Promise.reject(new Error("private RPC failure")),
@@ -1283,6 +1286,7 @@ it.each(["approvals", "checkpoints"] as const)("sanitizes %s RPC failures", asyn
 			return result;
 		});
 		const request = new Request("https://agent.test/owner/smoke", {
+			method: "POST",
 			headers: {
 				authorization: "Bearer client-secret",
 				"if-match": `"${env.RELEASE_SHA}"`,
@@ -1290,6 +1294,7 @@ it.each(["approvals", "checkpoints"] as const)("sanitizes %s RPC failures", asyn
 			},
 		});
 		const response = await smokeCheck(request, env, {
+			releases: unexpectedFixture,
 			events: unexpectedFixture,
 			checkpoints: fixture === "checkpoints" ? calls : unexpectedFixture,
 			transcript: unexpectedFixture,

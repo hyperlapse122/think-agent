@@ -31,6 +31,7 @@ const fixtureMediaTypes = new Map<string, Fixture>([
 	["application/vnd.think-agent.conversations-smoke+json", "conversations"],
 ]);
 
+const releaseSha = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
 const TIMEOUT_MS = 15_000;
 type Status = "ok" | "failed";
 type OptionalStatus = Status | "disabled";
@@ -67,6 +68,7 @@ export async function smokeCheck(
 		Exclude<Fixture, "checkpoints" | "approvals" | "events" | "transcript">,
 		(release: string) => Promise<boolean>
 	> & {
+		releases: () => Promise<Array<string>>;
 		checkpoints: (release: string) => Promise<boolean | string>;
 		approvals: (release: string) => Promise<boolean | string>;
 		events: (release: string) => Promise<boolean | EventStage>;
@@ -82,8 +84,24 @@ export async function smokeCheck(
 		return new Response(null, { status: 401, headers });
 	}
 	const release = env.RELEASE_SHA;
+	if (request.method === "GET" && !releaseSha.test(release)) {
+		return new Response(null, { status: 503, headers });
+	}
 	if (!release || request.headers.get("if-match") !== `"${release}"`) {
 		return new Response(null, { status: 412, headers });
+	}
+	if (request.method === "GET") {
+		const releases = await Promise.resolve()
+			.then(runFixture.releases)
+			.catch(() => []);
+		if (
+			releases.length !== fixtureMediaTypes.size ||
+			!releases.every((value) => typeof value === "string" && releaseSha.test(value))
+		) {
+			return new Response(null, { status: 503, headers });
+		}
+		const readiness = releases.every((value) => value === release) ? "ready" : "skew";
+		return Response.json({ release, readiness }, { headers });
 	}
 	const accept = request.headers.get("accept") ?? "";
 	if (accept === "application/vnd.think-agent.diagnostics-smoke+json") {
@@ -115,11 +133,6 @@ export async function smokeCheck(
 		let result: boolean | EventStage | "rpc";
 		try {
 			result = await runFixture.events(release);
-			// Only release skew is known to precede every fixture write.
-			for (let retry = 0; result === "release" && retry < 2; retry++) {
-				await scheduler.wait(1000);
-				result = await runFixture.events(release);
-			}
 		} catch {
 			result = "rpc";
 		}

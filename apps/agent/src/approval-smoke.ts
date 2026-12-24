@@ -148,6 +148,10 @@ async function waitFor<T>(read: () => Promise<T>, ready: (value: T) => boolean, 
 }
 
 export class ApprovalSmoke extends Agent<Env> {
+	smokeRelease() {
+		return this.env.RELEASE_SHA;
+	}
+
 	private current?: Promise<boolean | ApprovalStage>;
 
 	async run(release: string, diagnose = false) {

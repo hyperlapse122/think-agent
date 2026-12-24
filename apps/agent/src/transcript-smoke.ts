@@ -81,6 +81,10 @@ async function exerciseTranscript(
 }
 
 export class TranscriptSmoke extends DurableObject<Pick<Env, "RELEASE_SHA">> {
+	smokeRelease() {
+		return this.env.RELEASE_SHA;
+	}
+
 	async check(release: string): Promise<TranscriptResult> {
 		if (!release || release !== this.env.RELEASE_SHA) {
 			return "release";

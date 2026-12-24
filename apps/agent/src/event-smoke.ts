@@ -188,6 +188,10 @@ async function exerciseEvents(
 }
 
 export class EventSmoke extends DurableObject<Env> {
+	smokeRelease() {
+		return this.env.RELEASE_SHA;
+	}
+
 	async run(release: string, reportStage = false): Promise<boolean | EventStage> {
 		// Older Workers treat any truthy RPC result as a pass.
 		const failure = (stage: EventStage) => (reportStage ? stage : false);

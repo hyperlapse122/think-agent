@@ -121,6 +121,10 @@ async function exerciseCheckpoints(storage: DurableObjectStorage): Promise<true 
 }
 
 export class CheckpointSmoke extends DurableObject<Pick<Env, "RELEASE_SHA">> {
+	smokeRelease() {
+		return this.env.RELEASE_SHA;
+	}
+
 	async run(release: string, diagnose = false) {
 		if (!release || release !== this.env.RELEASE_SHA) {
 			return diagnose ? "release" : false;
