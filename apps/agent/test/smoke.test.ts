@@ -9,6 +9,7 @@ import { Checkpoints } from "../src/checkpoints.ts";
 import { ConversationSmokeFacet } from "../src/conversation-smoke.ts";
 import { Conversations } from "../src/conversations.ts";
 import { Deliveries } from "../src/deliveries.ts";
+import { EventSmoke } from "../src/event-smoke.ts";
 import { MCP_GRANT_SMOKE } from "../src/mcp-grant-smoke.ts";
 import { McpOAuthProvider } from "../src/mcp-oauth.ts";
 import { createModel } from "../src/model.ts";
@@ -975,7 +976,11 @@ it("fails the event smoke if a queue insertion loses the admitted payload, then 
 	const response = await eventSmoke();
 	expect(response.status).toBe(503);
 	expect(response.headers.get("cache-control")).toBe("no-store");
-	expect(await response.json()).toEqual({ release: env.RELEASE_SHA, checks: { events: "failed" } });
+	expect(await response.json()).toEqual({
+		release: env.RELEASE_SHA,
+		checks: { events: "failed" },
+		stage: "replay",
+	});
 	expect(corrupt).toHaveBeenCalled();
 	await expectEventFixtureClean();
 	corrupt.mockRestore();
@@ -998,7 +1003,11 @@ it("fails the event smoke if a pending row is returned without retrying its laun
 	const response = await eventSmoke();
 	expect(attempts).toBe(2);
 	expect(response.status).toBe(503);
-	expect(await response.json()).toEqual({ release: env.RELEASE_SHA, checks: { events: "failed" } });
+	expect(await response.json()).toEqual({
+		release: env.RELEASE_SHA,
+		checks: { events: "failed" },
+		stage: "rejection",
+	});
 	await expectEventFixtureClean();
 	omitRelaunch.mockRestore();
 	expect((await eventSmoke()).status).toBe(200);
@@ -1018,4 +1027,33 @@ it("clears interrupted event smoke storage through its alarm", async () => {
 	});
 	expect(await runDurableObjectAlarm(fixture)).toBe(true);
 	await expectEventFixtureClean();
+});
+
+it("retries only a stale event object before the fixture starts", async () => {
+	const run = EventSmoke.prototype.run;
+	const calls = vi.spyOn(EventSmoke.prototype, "run").mockImplementationOnce(function (
+		this: EventSmoke,
+		...args
+	) {
+		args[0] = "other-release";
+		return run.apply(this, args);
+	});
+	const response = await eventSmoke();
+	expect(response.status).toBe(200);
+	expect(calls).toHaveBeenCalledTimes(2);
+	await expectEventFixtureClean();
+});
+
+it("reports an event RPC failure without retrying or exposing the error", async () => {
+	const calls = vi
+		.spyOn(EventSmoke.prototype, "run")
+		.mockRejectedValueOnce(new Error("private detail"));
+	const response = await eventSmoke();
+	expect(response.status).toBe(503);
+	expect(await response.json()).toEqual({
+		release: env.RELEASE_SHA,
+		checks: { events: "failed" },
+		stage: "rpc",
+	});
+	expect(calls).toHaveBeenCalledTimes(1);
 });
