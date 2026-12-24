@@ -129,7 +129,12 @@ check_fixture() {
 			)
 			| {release, checks: {diagnostics: .checks.diagnostics}}
 		else . end
-		| select(. == {release: $release, checks: {($fixture): $verdict}})
+		| if $fixture == "events" and $verdict == "failed" and has("stage") then
+			.stage as $stage
+			| select(["release","rpc","storage","setup","authorization","replay","rejection",
+				"capacity","acknowledgement","overflow","cleanup"] | any(. == $stage))
+			| select(. == {release: $release, checks: {events: "failed"}, stage: $stage})
+		  else select(. == {release: $release, checks: {($fixture): $verdict}}) end
 	' <<<"${result%$'\n'*}" 2>/dev/null); then
 		echo "$label received an invalid release or response" >&2
 		return 1

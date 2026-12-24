@@ -1,6 +1,7 @@
 import { createAI } from "agents/models/ai-sdk";
 import { generateText } from "ai";
 import { inspectDoctor } from "./doctor.ts";
+import type { EventStage } from "./event-smoke.ts";
 import { diagnosticModelProbes } from "./model-settings.ts";
 import { primaryModel } from "./model.ts";
 import { statusRelease } from "./release.ts";
@@ -56,7 +57,9 @@ async function checkMemory(brain: NonNullable<Env["SECOND_BRAIN"]>, workspace: s
 export async function smokeCheck(
 	request: Request,
 	env: Env,
-	runFixture: Record<Fixture, (release: string) => Promise<boolean>>,
+	runFixture: Record<Exclude<Fixture, "events">, (release: string) => Promise<boolean>> & {
+		events: (release: string) => Promise<boolean | EventStage>;
+	},
 ) {
 	const headers = { "cache-control": "no-store" };
 	const secret = env.OWNER_CLIENT_SECRET;
@@ -96,6 +99,28 @@ export async function smokeCheck(
 		);
 	}
 	const fixture = fixtureMediaTypes.get(accept);
+	if (fixture === "events") {
+		let result: boolean | EventStage | "rpc";
+		try {
+			result = await runFixture.events(release);
+			// Only release skew is known to precede every fixture write.
+			for (let retry = 0; result === "release" && retry < 2; retry++) {
+				await scheduler.wait(1000);
+				result = await runFixture.events(release);
+			}
+		} catch {
+			result = "rpc";
+		}
+		const ok = result === true;
+		return Response.json(
+			{
+				release,
+				checks: { events: ok ? "ok" : "failed" },
+				stage: typeof result === "string" ? result : undefined,
+			},
+			{ status: ok ? 200 : 503, headers },
+		);
+	}
 	if (fixture) {
 		const verdict = await probe(() => runFixture[fixture](release));
 		return Response.json(

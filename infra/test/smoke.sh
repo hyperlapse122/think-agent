@@ -86,6 +86,8 @@ case "$*" in
 		case $verdict in
 			ok) printf '{"release":"test-sha","checks":{"%s":"ok"}}\n200' "$fixture" ;;
 			failed) printf '{"release":"test-sha","checks":{"%s":"failed"}}\n503' "$fixture" ;;
+			staged) printf '{"release":"test-sha","checks":{"events":"failed"},"stage":"replay"}\n503' ;;
+			private-stage) printf '{"release":"test-sha","checks":{"events":"failed"},"stage":"private detail"}\n503' ;;
 			stale) printf '\n412' ;;
 			wrong-release) printf '{"release":"old","checks":{"%s":"ok"}}\n200' "$fixture" ;;
 			unexpected-status) printf '{"release":"test-sha","checks":{"%s":"ok"}}\n503' "$fixture" ;;
@@ -282,7 +284,10 @@ done
 event_failure='{"release":"test-sha","checks":{"events":"failed"}}'
 EVENTS_PROBE=failed expect_failure 'Event admission failed' "$healthy" "Event smoke: $event_failure"
 [[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "Event smoke: \`$event_failure\`" ]]
-for probe in stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
+staged_failure='{"release":"test-sha","checks":{"events":"failed"},"stage":"replay"}'
+EVENTS_PROBE=staged expect_failure 'Event replay failed' "$healthy" "Event smoke: $staged_failure"
+[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "Event smoke: \`$staged_failure\`" ]]
+for probe in private-stage stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
 	EVENTS_PROBE=$probe expect_failure "$probe" "$healthy" 'Event smoke'
 	[[ $(cat "$GITHUB_STEP_SUMMARY") != *'Event smoke'* ]]
 done

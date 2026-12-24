@@ -26,7 +26,21 @@ function requireCheck(condition: boolean) {
 	}
 }
 
-async function exerciseEvents(storage: DurableObjectStorage, env: Env) {
+type ExerciseStage =
+	| "setup"
+	| "authorization"
+	| "replay"
+	| "rejection"
+	| "capacity"
+	| "acknowledgement"
+	| "overflow";
+export type EventStage = ExerciseStage | "release" | "storage" | "cleanup";
+
+async function exerciseEvents(
+	storage: DurableObjectStorage,
+	env: Env,
+	enter: (stage: ExerciseStage) => void,
+) {
 	const secret = crypto.randomUUID();
 	const log = new EventLog(storage.sql);
 	const launched = Promise.withResolvers<void>();
@@ -127,9 +141,11 @@ async function exerciseEvents(storage: DurableObjectStorage, env: Env) {
 		checkNotification(event, 2);
 	}
 
+	enter("authorization");
 	requireCheck((await submit(FIRST, { credential: "wrong-secret" })) === 401);
 	requireCheck(admissions === 0 && launches.size === 0 && countDeliveries() === 0);
 
+	enter("replay");
 	const first = submit(FIRST);
 	const duplicateAdmitted = Promise.withResolvers<void>();
 	let duplicate: Promise<number> | undefined;
@@ -147,14 +163,18 @@ async function exerciseEvents(storage: DurableObjectStorage, env: Env) {
 	requireCheck((await submit({ ...FIRST, text: "Later replacement" })) === 200);
 	requireCheck(countDeliveries() === 1 && taskAttempts === 0);
 	checkNotification(FIRST, 1);
+	enter("rejection");
 	await checkRecovery(REJECTED, false);
 
+	enter("capacity");
 	for (let index = 2; index < EXPECTED_EVENT_LIMIT - 1; index++) {
 		const event = { ...FIRST, id: `fill-${index}` };
 		requireCheck((await submit(event)) === 202);
 		checkNotification(event, 1);
 	}
+	enter("acknowledgement");
 	await checkRecovery(RECOVERY, true);
+	enter("overflow");
 	requireCheck((await submit({ ...FIRST, id: "overflow" })) === 429);
 	requireCheck((await submit(FIRST)) === 200 && (await submit(RECOVERY)) === 200);
 	requireCheck(
@@ -168,23 +188,32 @@ async function exerciseEvents(storage: DurableObjectStorage, env: Env) {
 }
 
 export class EventSmoke extends DurableObject<Env> {
-	async run(release: string): Promise<boolean> {
+	async run(release: string, reportStage = false): Promise<boolean | EventStage> {
+		// Older Workers treat any truthy RPC result as a pass.
+		const failure = (stage: EventStage) => (reportStage ? stage : false);
 		if (!release || release !== this.env.RELEASE_SHA) {
-			return false;
+			return failure("release");
 		}
 		return this.ctx.blockConcurrencyWhile(async () => {
 			const { storage } = this.ctx;
+			let stage: EventStage = "storage";
 			try {
 				await storage.deleteAll();
 				await storage.setAlarm(Date.now() + CLEANUP_DELAY_MS);
 				try {
-					return await exerciseEvents(storage, this.env);
+					stage = "setup";
+					return await exerciseEvents(storage, this.env, (next) => {
+						stage = next;
+					});
+				} catch {
+					return failure(stage);
 				} finally {
+					stage = "cleanup";
 					await storage.deleteAll();
 					await storage.deleteAlarm();
 				}
 			} catch {
-				return false;
+				return failure(stage);
 			}
 		});
 	}

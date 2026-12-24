@@ -39,7 +39,7 @@ export default {
 		}
 		if (request.method === "POST" && pathname === SMOKE_PATH) {
 			return smokeCheck(request, env, {
-				events: (release) => ctx.exports.EventSmoke.getByName("events-smoke").run(release),
+				events: (release) => ctx.exports.EventSmoke.getByName("events-smoke").run(release, true),
 				approvals: async (release) =>
 					(await getAgentByName(ctx.exports.ApprovalSmoke, "approval-smoke")).run(release),
 				"mcp-grants": async (release) =>
