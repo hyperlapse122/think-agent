@@ -15,7 +15,7 @@ Parity means one working path for each capability on Cloudflare. It does not mea
 | Monitoring, calendars and event-driven work | Tested | `monitors`, `events` | |
 | Transcript search | Tested | `transcript` | |
 | Separate conversations | Tested | `conversations`, `transcript` | |
-| Character, memory, skills and learning | Tested | `second-brain`, `scoped-memory`, `soul`, `skills` | Dated release evidence for `memory-recall` and `memory-isolation` in the Deploy summary. Live learning still open |
+| Character, memory, skills and learning | Tested | `second-brain`, `scoped-memory`, `soul`, `skills` | Dated release evidence for `memory-recall` and `memory-isolation` in the Deploy summary. The correction trial is checked offline and awaits its first live result |
 | MCP servers and skill files | Tested | `mcp`, `mcp-oauth`, `mcp-skills`, `skills` | A live OAuth sign-in |
 | Voice, images and PDFs | Tested | `owner-media` | |
 | Checkpoints | Tested | `checkpoints` | |

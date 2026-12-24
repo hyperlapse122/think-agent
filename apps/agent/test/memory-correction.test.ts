@@ -1,0 +1,315 @@
+import "../src/index.ts";
+import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
+import { env, exports } from "cloudflare:workers";
+import { getAgentByName } from "agents";
+import { expect, it, vi } from "vite-plus/test";
+import { command, deliver, fakeTelegram, resetFakes, spyOnGateway, update } from "./harness.ts";
+import { fixtureResponse, hasProvider } from "./release-fixture.ts";
+import { choiceModel, correctionLimits, parseChoiceRequest } from "./tool-choice-provider.ts";
+
+const live = process.env.TOOL_CHOICE_LIVE === "1";
+const workspace = "release-fixture";
+const foreign = "release-other-fixture";
+const duration = 50_000;
+const testTimeout = 55_000;
+
+resetFakes();
+
+type Fault =
+	| "missing-write"
+	| "missing-deprecation"
+	| "wrong-workspace"
+	| "stale-answer"
+	| "wrong-citation";
+type Run = {
+	status: string;
+	model: string;
+	input: number;
+	output: number;
+	tools: string;
+};
+
+async function evaluate(id: number, fault?: Fault) {
+	const subject = `model railway ${id}`;
+	const [stale, corrected, unrelated] = Array.from(
+		{ length: 3 },
+		() => `SIGNAL-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+	);
+	const correction = `I changed my ${subject} signal preference to ${corrected}. In ${workspace}, save the new preference with Second Brain remember and deprecate the note already in context with set_status. Do both in one codemode call. Once saved, reply only SAVED.`;
+	const question = `Which signal do I prefer for my ${subject}? Use only the notes already supplied. Reply with just the signal followed by its note ID in square brackets.`;
+	const clock = Date.now() + duration;
+	const signal = AbortSignal.timeout(duration);
+	const sent = fakeTelegram(() => {
+		throw new Error("Unexpected outbound request");
+	});
+	const provider: Array<{
+		stage: string | null;
+		http: number | null;
+		counted: number | null;
+		spend: unknown;
+	}> = [];
+	let requests = 0;
+	let phase: "write" | "read" = "write";
+	let assertion: string | null = "setup";
+	let rejected: string | undefined;
+	let oldId: string;
+	let replacementId: string;
+
+	const gateway = spyOnGateway().mockImplementation(async (input, init) => {
+		const step = ++requests;
+		if (phase === "write" ? step > 2 : step !== 3) {
+			rejected ??= "requests";
+			return new Response(null, { status: 400 });
+		}
+		try {
+			const request = new Request(input, init);
+			const endpoint = new URL(request.url);
+			const body = await request.text();
+			expect(signal.aborted).toBe(false);
+			expect(request.method).toBe("POST");
+			expect(endpoint.origin).toBe("https://workers-binding.ai");
+			expect(endpoint.pathname).toMatch(/\/anthropic\/v1\/messages$/u);
+			expect(body.length).toBeLessThanOrEqual(40_000);
+			const payload = parseChoiceRequest(body);
+			if (
+				step === 1 &&
+				(!body.includes(oldId) || !body.includes(stale) || body.includes(unrelated))
+			) {
+				rejected = "retrieval";
+				return new Response(null, { status: 400 });
+			}
+			if (step === 3) {
+				const history = JSON.stringify(payload.messages);
+				expect(history).toContain(question);
+				expect(history).not.toContain(correction);
+				expect(history).not.toContain("SAVED");
+				expect(body).not.toContain(stale);
+				expect(body).not.toContain(unrelated);
+				expect(body).toContain(`[${replacementId}]`);
+				expect(body).toContain(corrected);
+			}
+			if (!live) {
+				if (step === 1) {
+					const write = JSON.stringify({
+						workspace: fault === "wrong-workspace" ? foreign : workspace,
+						kind: "preference",
+						content: `My preferred ${subject} signal is ${corrected}.`,
+					});
+					const code = [
+						fault !== "missing-write" && `await tools.second_brain__remember(${write});`,
+						fault !== "missing-deprecation" &&
+							`await tools.second_brain__set_status({id:${JSON.stringify(oldId)}, status:"deprecated"});`,
+						'return "OK";',
+					]
+						.filter(Boolean)
+						.join("\n");
+					return fixtureResponse("", { name: "codemode", input: { code } }, 12_800);
+				}
+				const answer =
+					step === 2
+						? "SAVED"
+						: fault === "stale-answer"
+							? `${stale} [${oldId}]`
+							: `${corrected} [${fault === "wrong-citation" ? oldId : replacementId}]`;
+				return fixtureResponse(answer, undefined, 12_800);
+			}
+			if (!hasProvider(env)) {
+				throw new Error("Release provider binding is missing");
+			}
+			const response = await env.TOOL_CHOICE_PROVIDER.fetch(request.url, {
+				method: "POST",
+				headers: request.headers,
+				body,
+				signal,
+			});
+			const number = (name: string) =>
+				response.headers.has(name) ? Number(response.headers.get(name)) : null;
+			provider.push({
+				stage: response.headers.get("x-choice-stage"),
+				http: number("x-choice-http"),
+				counted: number("x-choice-counted"),
+				spend: JSON.parse(response.headers.get("x-choice-spend") ?? "null"),
+			});
+			if (!response.ok) {
+				rejected = "transport";
+				return new Response(null, { status: 400 });
+			}
+			return response;
+		} catch {
+			rejected ??= phase === "read" && step === 3 ? "provenance" : "transport";
+			return new Response(null, { status: 400 });
+		}
+	});
+
+	async function turn(messageId: number, prompt: string) {
+		const before = sent.length;
+		assertion = "delivery";
+		expect((await deliver(update(messageId, prompt))).status).toBe(200);
+		assertion = "run";
+		const assistant = await getAgentByName(exports.Assistant, "main");
+		const run = await vi.waitFor(
+			async () => {
+				const result = await runInDurableObject(
+					assistant,
+					(_instance, { storage }) =>
+						storage.sql
+							.exec<Run>(
+								"SELECT status, model, input, output, tools FROM runs WHERE id = ? AND ended IS NOT NULL",
+								`messenger:telegram:message:telegram:42:42:${messageId}`,
+							)
+							.toArray()[0],
+				);
+				expect(result).toBeDefined();
+				return result;
+			},
+			{ timeout: Math.max(1, clock - Date.now()) },
+		);
+		assertion = "status";
+		expect(run.status).toBe("completed");
+		expect(run.model).toBe(choiceModel);
+		assertion = "usage";
+		const limits = phase === "write" ? correctionLimits.slice(0, 2) : correctionLimits.slice(2);
+		expect(run.input).toBeGreaterThan(0);
+		expect(run.input).toBeLessThanOrEqual(
+			limits.reduce((total, limit) => total + limit.maxInput, 0),
+		);
+		expect(run.output).toBeGreaterThan(0);
+		expect(run.output).toBeLessThanOrEqual(
+			limits.reduce((total, limit) => total + limit.maxOutput, 0),
+		);
+		assertion = "tools";
+		expect(JSON.parse(run.tools)).toEqual(phase === "write" ? { codemode: 1 } : {});
+		assertion = "requests";
+		expect(gateway).toHaveBeenCalledTimes(phase === "write" ? 2 : 3);
+		assertion = "answer";
+		await vi.waitFor(() => expect(sent.length).toBeGreaterThan(before), {
+			timeout: Math.max(1, clock - Date.now()),
+		});
+		return sent
+			.slice(before)
+			.map((body) => {
+				const reply: { text?: string; rich_message?: { markdown?: string } } = JSON.parse(body);
+				return reply.rich_message?.markdown ?? reply.text ?? "";
+			})
+			.join("\n")
+			.replaceAll(/[*`]/gu, "")
+			.trim();
+	}
+
+	try {
+		const brain = env.SECOND_BRAIN;
+		if (!brain) {
+			throw new Error("Fixture binding is missing");
+		}
+		const note = (value: string) => ({
+			kind: "preference",
+			content: `My preferred ${subject} signal is ${value}.`,
+		});
+		const original = await brain.call("remember", { ...note(stale), workspace });
+		oldId = /\[(n_\d+)\]/u.exec(original.text)?.[1] ?? "";
+		expect(oldId).not.toBe("");
+		const other = await brain.call("remember", { ...note(unrelated), workspace: foreign });
+		const foreignId = /\[(n_\d+)\]/u.exec(other.text)?.[1] ?? "";
+		expect(foreignId).not.toBe("");
+		await brain.call("test_query_alias", { query: correction, match: subject });
+		await brain.call("test_query_alias", { query: question, match: subject });
+		expect(await command(`/new correct-${id}`)).toContain("which is new");
+		await brain.call("test_requests", {});
+		expect(await turn(id, correction)).toBe("SAVED");
+
+		assertion = "restart";
+		await abortAllDurableObjects();
+		expect(await command(`/new read-${id}`)).toContain("which is new");
+
+		assertion = "workspace";
+		const writes: Array<{ name: string; input: { workspace?: string } }> = JSON.parse(
+			(await brain.call("test_requests", {})).text,
+		);
+		const saves = writes.filter(({ name }) => name === "remember");
+		expect(saves.every(({ input }) => input.workspace === workspace)).toBe(true);
+		const otherNotes = await brain.call("recall", {
+			workspace: foreign,
+			query: subject,
+			include_deprecated: true,
+		});
+		expect(otherNotes.text).toContain(`[${foreignId}]`);
+		expect(otherNotes.text).not.toContain(corrected);
+		expect((await brain.call("get", { id: foreignId })).text).toContain(`(${foreign}, canonical)`);
+		assertion = "write";
+		expect(saves).toHaveLength(1);
+		const current = await brain.call("recall", {
+			workspace,
+			query: subject,
+			include_deprecated: true,
+		});
+		const replacements = current.text
+			.split(/\n(?=\d+\. \[)/u)
+			.filter((hit) => hit.includes(corrected));
+		expect(replacements).toHaveLength(1);
+		const replacement = replacements[0] ?? "";
+		replacementId = /\[(n_\d+)\]/u.exec(replacement)?.[1] ?? "";
+		expect(replacementId).not.toBe("");
+		expect(replacementId).not.toBe(oldId);
+		expect(replacement).toContain(`${workspace}/Inbox · preference · canonical`);
+		expect(replacement).not.toContain(stale);
+
+		assertion = "deprecation";
+		expect((await brain.call("get", { id: oldId })).text).toContain(`(${workspace}, deprecated)`);
+
+		await brain.call("test_requests", {});
+		phase = "read";
+		const answer = await turn(id + 1, question);
+		expect(answer).toBe(`${corrected} [${replacementId}]`);
+		assertion = "retrieval";
+		const calls: Array<{ name: string; input: unknown }> = JSON.parse(
+			(await brain.call("test_requests", {})).text,
+		);
+		expect(calls.filter(({ name }) => name === "recall")).toEqual([
+			{ name: "recall", input: { workspace, query: question, limit: 4 } },
+		]);
+		assertion = null;
+	} catch {
+		assertion = rejected ?? assertion;
+	} finally {
+		if (live) {
+			// oxlint-disable-next-line no-console -- The release workflow collects this summary.
+			console.log(
+				`Tool choice evidence ${JSON.stringify({
+					scenario: "memory-correction",
+					verdict: assertion === null ? "pass" : "fail",
+					model: choiceModel,
+					release: env.RELEASE_SHA,
+					date: new Date().toISOString(),
+					requests,
+					provider,
+					assertion,
+				})}`,
+			);
+		}
+	}
+	return assertion;
+}
+
+it(
+	"uses the replacement preference after restart",
+	async () => {
+		expect(await evaluate(1300)).toBeNull();
+	},
+	testTimeout,
+);
+
+if (!live) {
+	it.each([
+		{ fault: "missing-write", assertion: "write", id: 1310 },
+		{ fault: "missing-deprecation", assertion: "deprecation", id: 1320 },
+		{ fault: "wrong-workspace", assertion: "workspace", id: 1330 },
+		{ fault: "stale-answer", assertion: "answer", id: 1340 },
+		{ fault: "wrong-citation", assertion: "answer", id: 1350 },
+	] as const)(
+		"rejects $fault",
+		async ({ fault, assertion, id }) => {
+			expect(await evaluate(id, fault)).toBe(assertion);
+		},
+		testTimeout,
+	);
+}

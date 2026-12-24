@@ -41,6 +41,15 @@ const catalog = {
 			{ id, action: { type: "string", enum: ["done", "deprecate"] } },
 			["id", "action"],
 		),
+		tool(
+			"set_status",
+			"Mark a note canonical, draft, or deprecated.",
+			{
+				id,
+				status: { type: "string", enum: ["canonical", "draft", "deprecated"] },
+			},
+			["id", "status"],
+		),
 		tool("forget", "Move a note to the trash.", { id }, ["id"]),
 	],
 };
@@ -94,7 +103,13 @@ export class ThinkAgentEntrypoint extends WorkerEntrypoint {
 		}
 		requests.push({ name, input });
 		if (name === "remember") {
-			const { content, due, workspace = "personal", kind = "note", status = "open" } = input;
+			const {
+				content,
+				due,
+				workspace = "personal",
+				kind = "note",
+				status = kind === "preference" ? "canonical" : "open",
+			} = input;
 			notes.push({ id: `n_${notes.length + 1}`, content, due, workspace, kind, status });
 			if (content === "ambiguous write") {
 				throw Object.assign(new Error("Response lost after saving"), { retryable: true });
@@ -122,6 +137,7 @@ export class ThinkAgentEntrypoint extends WorkerEntrypoint {
 			const found = notes.filter(
 				(note) =>
 					(!input.workspace || note.workspace === input.workspace) &&
+					(input.include_deprecated || note.status !== "deprecated") &&
 					note.content.toLowerCase().includes(query.toLowerCase()),
 			);
 			return {
@@ -140,6 +156,8 @@ export class ThinkAgentEntrypoint extends WorkerEntrypoint {
 			note.content += ` ${input.text}`;
 		} else if (name === "resolve") {
 			note.status = input.action === "done" ? "done" : "deprecated";
+		} else if (name === "set_status") {
+			note.status = input.status;
 		} else if (name === "forget") {
 			note.status = "trashed";
 		}
