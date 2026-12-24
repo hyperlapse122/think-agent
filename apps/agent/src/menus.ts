@@ -383,7 +383,7 @@ export class Menus {
 			const { pending, active } = skills.menu();
 			choices.push(
 				choice("Add skill", "/skills add", { ask: "Send the skill URL." }),
-				...pending.map((p) => choice("Review " + p.draft.name, "/skills review " + p.id)),
+				...pending.map((p) => choice("Review " + p.name, "/skills review " + p.id)),
 				...active.map((p) => choice("Undo " + p.name, "/skills undo " + p.id, { confirm: true })),
 			);
 		} else if (verb === "/skills" && sub === "review") {

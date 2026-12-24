@@ -1,6 +1,11 @@
 import { parseSkill } from "agents/skills";
 import { tool } from "ai";
 import { z } from "zod";
+import {
+	containsCredential,
+	containsCredentialFields,
+	CREDENTIAL_BLOCKED,
+} from "./credential-filter.ts";
 import { blockedInstruction, INSTRUCTION_BLOCKED } from "./instruction-scan.ts";
 import { boundedBody } from "./owner-media.ts";
 
@@ -20,8 +25,21 @@ type Revision = { id: string; name: string; parent?: string; draft?: Draft };
 type Pending = { id: string; base?: string; draft: Draft };
 type State = { revisions: Array<Revision>; pending: Array<Pending> };
 
-function blockedDraft({ name, description, body }: Draft) {
-	return blockedInstruction([name, description, body].join("\n"));
+function draftRefusal(draft: Draft, review = false) {
+	if (containsCredentialFields(draft)) {
+		return CREDENTIAL_BLOCKED;
+	}
+	const { name, description, body, reason } = draft;
+	if (
+		blockedInstruction([name, description, body].join("\n")) ||
+		(review && blockedInstruction(reason))
+	) {
+		return INSTRUCTION_BLOCKED;
+	}
+}
+
+function credentialFreeName(name: string) {
+	return containsCredential(name) ? "[blocked skill]" : name;
 }
 
 function current(state: State, name: string) {
@@ -36,7 +54,13 @@ export class Skills {
 	}
 
 	menu() {
-		return { pending: this.state().pending, active: this.active() };
+		return {
+			pending: this.state().pending.map(({ id, draft }) => ({
+				id,
+				name: credentialFreeName(draft.name),
+			})),
+			active: this.active().map(({ id, name }) => ({ id, name: credentialFreeName(name) })),
+		};
 	}
 	private active() {
 		const latest = new Map(this.state().revisions.map((revision) => [revision.name, revision]));
@@ -48,7 +72,7 @@ export class Skills {
 	/** Names the active skills in the prompt, so that the model reads one when a task fits. */
 	catalog() {
 		const lines = this.active()
-			.filter((draft) => !blockedDraft(draft))
+			.filter((draft) => !draftRefusal(draft))
 			.map(({ name, description }) => `- ${name}: ${description}`);
 		return lines.length > 0
 			? [
@@ -73,7 +97,7 @@ export class Skills {
 				const state = this.state();
 				if (request.operation === "list") {
 					return this.active()
-						.filter((draft) => !blockedDraft(draft))
+						.filter((draft) => !draftRefusal(draft))
 						.map(({ name, description, id }) => ({
 							name,
 							description,
@@ -82,8 +106,9 @@ export class Skills {
 				}
 				if (request.operation === "read") {
 					const revision = current(state, request.name);
-					if (revision?.draft && blockedDraft(revision.draft)) {
-						return { error: INSTRUCTION_BLOCKED };
+					const refusal = revision?.draft && draftRefusal(revision.draft);
+					if (refusal) {
+						return { error: refusal };
 					}
 					return revision?.draft
 						? { revision: revision.id, procedure: revision.draft.body }
@@ -94,8 +119,9 @@ export class Skills {
 				}
 				const { name, description, body, reason } = request;
 				const draft = { name, description, body, reason };
-				if (blockedDraft(draft) || blockedInstruction(reason)) {
-					return { error: INSTRUCTION_BLOCKED };
+				const refusal = draftRefusal(draft, true);
+				if (refusal) {
+					return { error: refusal };
 				}
 				const id = this.propose(state, draft);
 				return { pending: id, review: `/skills review ${id}` };
@@ -109,12 +135,23 @@ export class Skills {
 		if (url?.protocol !== "https:" || url.username || url.password) {
 			return "Use /skills add URL, with the https address of a raw SKILL.md file.";
 		}
+		if (
+			containsCredential(address) ||
+			Array.from(url.searchParams).some(([key, value]) =>
+				containsCredentialFields({ [key]: value }),
+			)
+		) {
+			return CREDENTIAL_BLOCKED;
+		}
 		let text: string;
 		try {
 			const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
 			text = new TextDecoder().decode(await boundedBody(response, MAX_FILE_CHARS * 4));
 		} catch {
 			return "I couldn't read that file. It may be missing or too large.";
+		}
+		if (containsCredential(text)) {
+			return CREDENTIAL_BLOCKED;
 		}
 		if (blockedInstruction(text)) {
 			return INSTRUCTION_BLOCKED;
@@ -133,8 +170,9 @@ export class Skills {
 			body: body.trim(),
 			reason: `The owner added ${url.href}. Only this file is imported, not files it refers to.`,
 		};
-		if (blockedDraft(draft)) {
-			return INSTRUCTION_BLOCKED;
+		const refusal = draftRefusal(draft);
+		if (refusal) {
+			return refusal;
 		}
 		// Read after the download, during which another proposal can arrive.
 		const state = this.state();
@@ -165,8 +203,9 @@ export class Skills {
 		const state = this.state();
 		if (action === "pending" && !id) {
 			return (
-				state.pending.map(({ id, draft }) => `${draft.name} ${id}`).join("\n") ||
-				"No pending proposals."
+				state.pending
+					.map(({ id, draft }) => `${credentialFreeName(draft.name)} ${id}`)
+					.join("\n") || "No pending proposals."
 			);
 		}
 		if (!id || extra) {
@@ -182,8 +221,9 @@ export class Skills {
 				return "Skill revision capacity reached.";
 			}
 			const previous = state.revisions.find((entry) => entry.id === revision.parent);
-			if (previous?.draft && blockedDraft(previous.draft)) {
-				return INSTRUCTION_BLOCKED;
+			const refusal = previous?.draft && draftRefusal(previous.draft);
+			if (refusal) {
+				return refusal;
 			}
 			const restored = {
 				id: crypto.randomUUID(),
@@ -194,8 +234,8 @@ export class Skills {
 			state.revisions.push(restored);
 			this.kv.put(KEY, state);
 			return restored.draft
-				? `Restored ${revision.name} as revision ${restored.id}.`
-				: `Deactivated ${revision.name}.`;
+				? `Restored ${credentialFreeName(revision.name)} as revision ${restored.id}.`
+				: `Deactivated ${credentialFreeName(revision.name)}.`;
 		}
 
 		const proposal = state.pending.find((proposal) => proposal.id === id);
@@ -203,11 +243,11 @@ export class Skills {
 			return "That proposal is no longer pending.";
 		}
 		const { draft, base } = proposal;
-		if (
-			(action === "review" || action === "approve") &&
-			(blockedDraft(draft) || blockedInstruction(draft.reason))
-		) {
-			return `${INSTRUCTION_BLOCKED} Use /skills reject ${id}.`;
+		if (action === "review" || action === "approve") {
+			const refusal = draftRefusal(draft, true);
+			if (refusal) {
+				return `${refusal} Use /skills reject ${id}.`;
+			}
 		}
 		if (action === "review") {
 			return [

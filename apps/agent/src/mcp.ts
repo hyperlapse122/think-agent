@@ -6,6 +6,11 @@ import type { MCPClientManager } from "agents/mcp/client";
 import { tool } from "ai";
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import {
+	containsCredential,
+	containsCredentialFields,
+	CREDENTIAL_BLOCKED,
+} from "./credential-filter.ts";
 import type { Outgoing } from "./deliveries.ts";
 import { signInKey } from "./mcp-result.ts";
 import { MCP_CALLBACK_PATH, connectionFailure, refreshKey } from "./mcp-oauth.ts";
@@ -190,13 +195,15 @@ export class McpServers {
 	async skillMenu(name: string) {
 		const approved = this.entries()[name]?.skills ?? {};
 		const { found } = await offeredSkills(await this.client(name), approved, CALL_MS);
-		return found.map((skill) => ({
-			name: skill.frontmatter.name,
-			uri: skill.uri,
-			code: codeOf(skill),
-			enabled: !!approved[skill.uri],
-			fixed: skill.resources !== "dynamic",
-		}));
+		return found
+			.filter((skill) => !containsCredentialFields(skill))
+			.map((skill) => ({
+				name: skill.frontmatter.name,
+				uri: skill.uri,
+				code: codeOf(skill),
+				enabled: !!approved[skill.uri],
+				fixed: skill.resources !== "dynamic",
+			}));
 	}
 
 	private save(name: string, entry: Entry | undefined) {
@@ -357,6 +364,9 @@ export class McpServers {
 			});
 			return { server, ...file };
 		} catch (error) {
+			if (error instanceof Error && containsCredential(error.message)) {
+				return { error: CREDENTIAL_BLOCKED };
+			}
 			if (error instanceof SkillVerificationError) {
 				const what =
 					error.reason === "unlisted"
