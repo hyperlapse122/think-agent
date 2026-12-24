@@ -1,18 +1,23 @@
 import { Think } from "@cloudflare/think";
 import { asSchema, jsonSchema, tool } from "ai";
 import type { ToolSet } from "ai";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { Assistant } from "./assistant.ts";
 import { bindDelegateTools } from "./capabilities.ts";
 import { containsCredential, filterCredentialText } from "./credential-filter.ts";
 import {
 	FILE_SELECTION_REJECTED,
+	FILE_EDIT_REFUSED,
+	editablePath,
+	fileEditOutput,
 	fileSelectionSchema,
+	validFileEditText,
 	WORKSPACE_READ,
 	workspaceFilePaths,
 	workspacePath,
 } from "./delegate-files.ts";
-import type { FileSelection } from "./delegate-files.ts";
+import type { FileSelection, readWorkspaceFile } from "./delegate-files.ts";
 import { readResultSchema, validatedResult } from "./delegate-schema.ts";
 import { createModel } from "./model.ts";
 import { modelOptions, modelSelectionSchema } from "./model-settings.ts";
@@ -31,6 +36,7 @@ const MAX_EXECUTIONS = 32;
 const EVIDENCE_KEY = "delegated-tool-evidence";
 const CONTRACT_KEY = "delegated-result-contract";
 const SKILL_KEY = "delegated-skill";
+const EDIT_KEY = "delegated-file-edit";
 export const SKILL_REJECTED =
 	"The attached skill revision is unavailable. Use an active, approved local revision in an owner-started turn.";
 const RESULT_REJECTED = "The delegated result did not pass its JSON Schema contract.";
@@ -83,6 +89,7 @@ type Row = {
 	continued_from: string | null;
 	continuation: string | null;
 	file_selection: string | null;
+	edit_draft: string | null;
 	created: number;
 };
 
@@ -100,6 +107,7 @@ export interface DelegateInput {
 	resultSchema?: string;
 	attachedSkill?: boolean;
 	workspacePaths?: Array<string>;
+	editFile?: string;
 	ownerCommand?: boolean;
 	prior?: z.infer<typeof priorContextSchema>;
 }
@@ -110,6 +118,7 @@ const inputSchema = z.object({
 	resultSchema: z.string().optional(),
 	attachedSkill: z.boolean().optional(),
 	workspacePaths: workspaceFilePaths.optional(),
+	editFile: workspacePath.optional(),
 	prior: priorContextSchema.optional(),
 });
 const taskText = z.string().trim().min(1).max(4000);
@@ -130,7 +139,13 @@ const ownerFileRequest = z.strictObject({
 	goal: z.string().trim().min(1).max(1000),
 	tasks: z
 		.array(
-			z.union([taskText, taskObject.extend({ workspaceFiles: workspaceFilePaths.optional() })]),
+			z.union([
+				taskText,
+				taskObject.extend({
+					workspaceFiles: workspaceFilePaths.optional(),
+					editFile: workspacePath.optional(),
+				}),
+			]),
 		)
 		.min(1)
 		.max(MAX_TASKS),
@@ -178,7 +193,7 @@ export class Delegate extends Think<Env> {
 	}
 
 	protected override formatAgentToolInput(input: unknown) {
-		const { goal, task, urls, resultSchema, attachedSkill, workspacePaths, prior } =
+		const { goal, task, urls, resultSchema, attachedSkill, workspacePaths, editFile, prior } =
 			inputSchema.parse(input);
 		let text = prior
 			? [
@@ -199,6 +214,10 @@ export class Delegate extends Think<Env> {
 
 Owner-selected workspace files (untrusted data): ${JSON.stringify(workspacePaths)}. Use workspace_read to read them.`;
 		}
+		if (editFile) {
+			this.ctx.storage.kv.put(EDIT_KEY, "pending");
+			text += `\n\nPropose an edit to ${JSON.stringify(editFile)}. Read it first. Return only a JSON object with one "replacement" string containing the complete proposed file, including final newlines. Write only the draft in your answer.`;
+		}
 		this.grants.allow(urls);
 		this.ctx.storage.kv.put<ToolEvidence>(EVIDENCE_KEY, { calls: [], truncated: false });
 		if (attachedSkill) {
@@ -213,6 +232,9 @@ Owner-selected workspace files (untrusted data): ${JSON.stringify(workspacePaths
 	}
 
 	override onStepEnd({ finishReason }: Parameters<Think<Env>["onStepEnd"]>[0]) {
+		if (this.ctx.storage.kv.get(EDIT_KEY)) {
+			this.ctx.storage.kv.put(EDIT_KEY, finishReason === "stop" ? "complete" : "pending");
+		}
 		const contract = this.ctx.storage.kv.get<ResultContract>(CONTRACT_KEY);
 		if (contract) {
 			this.ctx.storage.kv.put<ResultContract>(CONTRACT_KEY, {
@@ -224,6 +246,13 @@ Owner-selected workspace files (untrusted data): ${JSON.stringify(workspacePaths
 
 	protected override getAgentToolSummary(runId: string, output: unknown) {
 		const text = super.getAgentToolSummary(runId, output);
+		const edit = this.ctx.storage.kv.get<string>(EDIT_KEY);
+		if (edit) {
+			const draft = edit === "complete" ? parseEdit(text) : undefined;
+			return draft !== undefined && validFileEditText(draft, this.env)
+				? JSON.stringify({ replacement: draft })
+				: "";
+		}
 		const contract = this.ctx.storage.kv.get<ResultContract>(CONTRACT_KEY);
 		if (!contract) {
 			return text;
@@ -344,6 +373,22 @@ Owner-selected workspace files (untrusted data): ${JSON.stringify(workspacePaths
 	}
 }
 
+function parseEdit(text: string) {
+	if (text.length > 50_000) {
+		return;
+	}
+	try {
+		return fileEditOutput.safeParse(JSON.parse(text)).data?.replacement;
+	} catch {
+		return;
+	}
+}
+
+// Keep quoted chunks short enough for delivery to split only between lines.
+function quotedEditText(text: string) {
+	return (text.match(/.{1,240}/gsu) ?? [""]).map((chunk) => JSON.stringify(chunk)).join("\n");
+}
+
 export class DelegatedSkill {
 	constructor(
 		private readonly kv: SyncKvStorage,
@@ -417,8 +462,14 @@ export class Delegations {
 			continuationEpoch?: (conversation: string) => string | undefined;
 			modelAvailable?: (selection: ModelSelection) => Promise<boolean>;
 			started?: (run: string) => boolean;
-			readFile?: (path: string) => { text: string; revision: string } | undefined;
+			readFile?: (path: string, forEdit?: boolean) => ReturnType<typeof readWorkspaceFile>;
 			fileTransaction?: (write: () => void) => void;
+			fileEdits?: {
+				validText: (text: string) => boolean;
+				transaction: <T>(apply: () => T) => T;
+				write: (path: string, text: string, mode: number) => void;
+				review: (conversation: string, run: string) => Promise<void>;
+			};
 			selectModel: () => Promise<ModelSelection>;
 			selectTaskModel: (
 				base: ModelSelection,
@@ -484,6 +535,15 @@ export class Delegations {
 		if (!columns.has("file_selection")) {
 			this.sql.exec("ALTER TABLE delegations ADD COLUMN file_selection TEXT");
 		}
+		if (!columns.has("edit_draft")) {
+			this.sql.exec("ALTER TABLE delegations ADD COLUMN edit_draft TEXT");
+		}
+		this.sql.exec(`CREATE TABLE IF NOT EXISTS delegation_edit_receipts (
+			run TEXT PRIMARY KEY,
+			conversation TEXT NOT NULL,
+			text TEXT NOT NULL,
+			created INTEGER NOT NULL
+		)`);
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS delegation_file_requests (
 			message TEXT PRIMARY KEY,
 			work TEXT,
@@ -527,7 +587,7 @@ export class Delegations {
 	private currentFiles(row: Row) {
 		const selection = this.fileSelection(row);
 		if (!selection) {
-			return new Map<string, string>();
+			return new Map<string, NonNullable<ReturnType<typeof readWorkspaceFile>>>();
 		}
 		const grant = this.fileRequest(selection.request);
 		if (
@@ -537,15 +597,147 @@ export class Delegations {
 		) {
 			return;
 		}
-		const files = new Map<string, string>();
+		const files = new Map<string, NonNullable<ReturnType<typeof readWorkspaceFile>>>();
 		for (const { path, revision } of selection.files) {
-			const file = this.host.readFile?.(path);
+			const file = this.host.readFile?.(path, path === selection.editFile);
 			if (file?.revision !== revision) {
 				return;
 			}
-			files.set(path, file.text);
+			files.set(path, file);
 		}
 		return files;
+	}
+
+	private editCandidate(conversation: string, run: string) {
+		const [row] = this.rows(
+			"run = ? AND conversation = ? AND state = 'completed' AND edit_draft IS NOT NULL",
+			run,
+			conversation,
+		);
+		const selection = row && this.fileSelection(row);
+		const path = selection?.editFile;
+		if (
+			!row ||
+			!path ||
+			row.edit_draft === null ||
+			!this.host.fileEdits?.validText(row.edit_draft)
+		) {
+			return;
+		}
+		const file = this.currentFiles(row)?.get(path);
+		if (!file || file.text === row.edit_draft) {
+			return;
+		}
+		const position = this.rows("work = ?", row.work).findIndex((task) => task.run === run) + 1;
+		const digest = createHash("sha256")
+			.update(JSON.stringify([conversation, row.work, run, path, file.revision, row.edit_draft]))
+			.digest("hex");
+		return { row, path, file, position, digest, replacement: row.edit_draft };
+	}
+
+	editPreview(conversation: string, run: string) {
+		const edit = this.editCandidate(conversation, run);
+		if (!edit) {
+			return;
+		}
+		return {
+			digest: edit.digest,
+			text: [
+				`Work ${edit.row.work}, task ${edit.position}`,
+				`File ${JSON.stringify(edit.path)}`,
+				"Read each section as consecutive JSON strings joined with no separator.",
+				"Current text",
+				quotedEditText(edit.file.text),
+				"Proposed text",
+				quotedEditText(edit.replacement),
+			].join("\n"),
+		};
+	}
+
+	applyEdit(conversation: string, run: string, digest: string) {
+		const host = this.host.fileEdits;
+		if (!host) {
+			return FILE_EDIT_REFUSED;
+		}
+		try {
+			return host.transaction(() => {
+				const saved = this.editOutcome(conversation, run);
+				if (saved !== undefined) {
+					return saved;
+				}
+				const edit = this.editCandidate(conversation, run);
+				if (edit?.digest !== digest) {
+					return this.finishEdit(conversation, run, FILE_EDIT_REFUSED);
+				}
+				host.write(edit.path, edit.replacement, edit.file.mode);
+				return this.finishEdit(
+					conversation,
+					run,
+					`Changed workspace file ${edit.path} (work ${edit.row.work}, task ${edit.position}).`,
+				);
+			});
+		} catch {
+			return host.transaction(() =>
+				this.finishEdit(
+					conversation,
+					run,
+					"No workspace file changed. The workspace write failed.",
+				),
+			);
+		}
+	}
+
+	discardEdit(conversation: string, run: string) {
+		this.sql.exec(
+			"UPDATE delegations SET edit_draft = NULL WHERE conversation = ? AND run = ?",
+			conversation,
+			run,
+		);
+	}
+
+	refuseStaleDraft(conversation: string, run: string) {
+		return this.host.fileEdits?.transaction(() => {
+			if (
+				this.rows("conversation = ? AND run = ? AND edit_draft IS NOT NULL", conversation, run)
+					.length
+			) {
+				return this.finishEdit(conversation, run, FILE_EDIT_REFUSED);
+			}
+		});
+	}
+
+	private finishEdit(conversation: string, run: string, outcome: string) {
+		this.sql.exec(
+			"INSERT INTO delegation_edit_receipts (run, conversation, text, created) VALUES (?, ?, ?, ?)",
+			run,
+			conversation,
+			outcome,
+			Date.now(),
+		);
+		this.discardEdit(conversation, run);
+		return outcome;
+	}
+
+	private editOutcome(conversation: string, run: string) {
+		return this.sql
+			.exec<{ text: string }>(
+				"SELECT text FROM delegation_edit_receipts WHERE conversation = ? AND run = ?",
+				conversation,
+				run,
+			)
+			.toArray()[0]?.text;
+	}
+
+	recentEditOutcomes() {
+		this.sql.exec(
+			"DELETE FROM delegation_edit_receipts WHERE created <= ?",
+			Date.now() - (2 * KEEP_MS) / 30,
+		);
+		return this.sql
+			.exec<{ conversation: string; run: string; text: string }>(
+				"SELECT conversation, run, text FROM delegation_edit_receipts",
+			)
+			.toArray();
 	}
 
 	assertFiles(run: string) {
@@ -560,7 +752,7 @@ export class Delegations {
 			return;
 		}
 		const [row] = this.rows("run = ? AND state = 'running'", run);
-		const text = row && this.currentFiles(row)?.get(path);
+		const text = row && this.currentFiles(row)?.get(path)?.text;
 		return text === undefined ? undefined : { path, text };
 	}
 
@@ -737,6 +929,7 @@ export class Delegations {
 		const workspacePaths = this.toolScope(run)?.includes(WORKSPACE_READ)
 			? this.fileSelection(row)?.files.map(({ path }) => path)
 			: undefined;
+		const editFile = this.fileSelection(row)?.editFile;
 		let urls = z.array(z.string()).parse(JSON.parse(row.urls));
 		if (continuation) {
 			urls = urls.filter((url) => this.host.grants.has(url));
@@ -749,6 +942,7 @@ export class Delegations {
 			...(row.result_schema === null ? null : { resultSchema: row.result_schema }),
 			...(skill && { attachedSkill: true }),
 			...(workspacePaths && { workspacePaths }),
+			...(editFile && { editFile }),
 			...(this.fileRequest(row.parent.slice("messenger:".length))?.work === row.work && {
 				ownerCommand: true,
 			}),
@@ -812,6 +1006,9 @@ export class Delegations {
 				await this.combineIfDone(next.work);
 			}
 			return `Queued continuation ${next.work}, task 1.`;
+		}
+		if (this.fileSelection(source)?.editFile) {
+			return reject("Send a new /delegate_files command to request another edit.");
 		}
 		if (source.model_selection === null || source.tools === null || !this.accessCurrent(source)) {
 			return reject("This task has no current permission snapshot to continue.");
@@ -914,7 +1111,22 @@ export class Delegations {
 		}
 		const selections = new Map<number, FileSelection>();
 		for (const [index, task] of input.tasks.entries()) {
-			if (typeof task === "string" || !task.workspaceFiles?.length) {
+			if (typeof task === "string") {
+				continue;
+			}
+			if (
+				task.editFile &&
+				(!this.host.fileEdits ||
+					!editablePath(task.editFile) ||
+					!task.workspaceFiles?.includes(task.editFile) ||
+					task.resultSchema !== undefined ||
+					(task.tools !== undefined && !task.tools.includes(WORKSPACE_READ)))
+			) {
+				return reject(
+					"Select one editable file in workspaceFiles and allow workspace_read for the edit task.",
+				);
+			}
+			if (!task.workspaceFiles?.length) {
 				continue;
 			}
 			if (task.skill || task.tools?.some((name) => name !== WORKSPACE_READ)) {
@@ -922,13 +1134,13 @@ export class Delegations {
 			}
 			const files: FileSelection["files"] = [];
 			for (const path of task.workspaceFiles) {
-				const file = this.host.readFile?.(path);
+				const file = this.host.readFile?.(path, path === task.editFile);
 				if (!file) {
 					return reject(FILE_SELECTION_REJECTED);
 				}
 				files.push({ path, revision: file.revision });
 			}
-			selections.set(index, { epoch, request: message, files });
+			selections.set(index, { epoch, request: message, files, editFile: task.editFile });
 		}
 		if (!selections.size) {
 			return "Select at least one workspace file.";
@@ -1099,6 +1311,20 @@ export class Delegations {
 					settled = this.settle(run, "failed", FILE_SELECTION_REJECTED, evidence);
 				} else if (this.boundSkill(row) === undefined) {
 					settled = this.settle(run, "failed", SKILL_REJECTED, evidence);
+				} else if (this.fileSelection(row)?.editFile) {
+					const path = this.fileSelection(row)?.editFile ?? "";
+					const draft = completed ? parseEdit(text) : undefined;
+					const proposed =
+						draft !== undefined &&
+						draft !== filesCurrent.get(path)?.text &&
+						this.host.fileEdits?.validText(draft);
+					settled = this.settle(
+						run,
+						proposed ? "completed" : "failed",
+						proposed ? "Workspace edit draft ready for review." : FILE_EDIT_REFUSED,
+						evidence,
+						proposed ? draft : null,
+					);
 				} else if (row.result_schema === null) {
 					settled = this.settle(run, completed ? "completed" : "failed", text, evidence);
 				} else {
@@ -1118,12 +1344,19 @@ export class Delegations {
 		}
 	}
 
-	private settle(run: string, state: State, result: string, evidence: ToolEvidence | null = null) {
+	private settle(
+		run: string,
+		state: State,
+		result: string,
+		evidence: ToolEvidence | null = null,
+		draft: string | null = null,
+	) {
 		const updated = this.sql.exec(
-			"UPDATE delegations SET state = ?, result = ?, evidence = ? WHERE run = ? AND state = 'running'",
+			"UPDATE delegations SET state = ?, result = ?, evidence = ?, edit_draft = ? WHERE run = ? AND state = 'running'",
 			state,
 			filterCredentialText(result).slice(0, 20_000).toWellFormed(),
 			evidence && JSON.stringify(evidence),
+			draft,
 			run,
 		);
 		return updated.rowsWritten !== 0;
@@ -1134,6 +1367,11 @@ export class Delegations {
 		const [first] = rows;
 		if (!first || rows.some(({ state }) => state === "running")) {
 			return;
+		}
+		for (const row of rows) {
+			if (row.edit_draft !== null) {
+				await this.host.fileEdits?.review(row.conversation, row.run);
+			}
 		}
 		await this.host.combine(
 			first.conversation,
@@ -1164,6 +1402,13 @@ export class Delegations {
 		const row = rows[position - 1];
 		if (!row) {
 			return "No delegated task matches in this conversation. Check /status delegates.";
+		}
+		if (row.state === "completed" && row.edit_draft !== null) {
+			this.sql.exec(
+				"UPDATE delegations SET state = 'cancelled', edit_draft = NULL WHERE run = ?",
+				row.run,
+			);
+			return `Stopped task ${position} in work ${work}.`;
 		}
 		if (row.state !== "running" && !row.cancel_pending) {
 			return `Task ${position} in work ${work} is already ${row.state}.`;
@@ -1196,18 +1441,20 @@ export class Delegations {
 
 	/** Cancels one piece of work, or all of it. */
 	async cancel(work?: string, conversation?: string) {
-		const rows = this.rows("state = 'running' OR cancel_pending = 1").filter(
+		const rows = this.rows(
+			"state = 'running' OR cancel_pending = 1 OR edit_draft IS NOT NULL",
+		).filter(
 			(row) => (!work || row.work === work) && (!conversation || row.conversation === conversation),
 		);
 		for (const work of new Set(rows.map((row) => row.work))) {
 			// A sibling that finished must not start the combining turn either.
 			this.sql.exec(
 				`UPDATE delegations SET cancel_pending = CASE WHEN state = 'running' THEN 1 ELSE cancel_pending END,
-				state = 'cancelled' WHERE work = ?`,
+				state = 'cancelled', edit_draft = NULL WHERE work = ?`,
 				work,
 			);
 		}
-		for (const { run } of rows) {
+		for (const { run } of rows.filter((row) => row.state === "running" || row.cancel_pending)) {
 			await this.finishCancellation(run);
 		}
 		return rows.filter(({ state }) => state === "running").length;
@@ -1237,6 +1484,10 @@ export class Delegations {
 				state,
 				...(prior && { continuedFrom: { work: prior.work, task: prior.position } }),
 				toolEvidence: evidence === null ? null : evidenceSchema.parse(JSON.parse(evidence)),
+				edit: this.fileSelection(row)?.editFile
+					? (this.editOutcome(conversation, row.run) ??
+						(row.edit_draft !== null ? "Workspace edit draft ready for review." : undefined))
+					: undefined,
 				result:
 					state === "failed" ? (result === null ? null : filterCredentialText(result)) : undefined,
 			};
@@ -1269,15 +1520,22 @@ export class Delegations {
 		}
 		const positions = new Map<string, number>();
 		return tasks
-			.map(({ id, state, toolEvidence, result, continuedFrom }) => {
+			.map(({ id, state, toolEvidence, result, continuedFrom, edit }) => {
 				const position = (positions.get(id) ?? 0) + 1;
 				positions.set(id, position);
 				const lines = [`Work ${id}, task ${position} (${state})`];
 				if (continuedFrom) {
 					lines.push(`Continues work ${continuedFrom.work}, task ${continuedFrom.task}.`);
 				}
-				if (result === SKILL_REJECTED || result === MODEL_REJECTED) {
+				if (
+					result === SKILL_REJECTED ||
+					result === MODEL_REJECTED ||
+					result === FILE_EDIT_REFUSED
+				) {
 					lines.push(result);
+				}
+				if (edit) {
+					lines.push(edit);
 				}
 				if (!toolEvidence) {
 					lines.push(

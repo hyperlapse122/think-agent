@@ -22,7 +22,14 @@ import commands from "./commands.json";
 import { Conversation } from "./conversation.ts";
 import { Conversations } from "./conversations.ts";
 import { filterCredentialText } from "./credential-filter.ts";
-import { readWorkspaceFile } from "./delegate-files.ts";
+import {
+	FILE_EDIT_ACTION,
+	FILE_EDIT_REFUSED,
+	FILE_EDIT_TURN,
+	fileEditActionInput,
+	readWorkspaceFile,
+	validFileEditText,
+} from "./delegate-files.ts";
 import { Delegate, Delegations, SKILL_REJECTED } from "./delegate.ts";
 import type { Caller } from "./delegate.ts";
 import { Deliveries } from "./deliveries.ts";
@@ -155,14 +162,36 @@ export class Assistant extends Chat implements Hub {
 			await this.schedule(1, "applyDecision", decision, { idempotent: true });
 		},
 		(conversation) => this.open(conversation),
+		() => this.conversations.active(),
+		(key) => this.deliveries.sent(key),
 	);
 	private readonly mcpApprovals = new McpApprovals(this.approvals, this.servers);
 	private readonly skills = new Skills(this.ctx.storage.kv);
 	private readonly delegations = new Delegations(this.ctx.storage.sql, {
 		grants: this.grants,
 		skills: this.skills,
-		readFile: (path) => readWorkspaceFile(this.workspace, this.env, path),
+		readFile: (path, forEdit) => readWorkspaceFile(this.workspace, this.env, path, forEdit),
 		fileTransaction: (write) => this.ctx.storage.transactionSync(write),
+		fileEdits: {
+			validText: (text) => validFileEditText(text, this.env),
+			transaction: (apply) => this.ctx.storage.transactionSync(apply),
+			write: (path, text, mode) => this.workspace.provider().writeFileSync(path, text, { mode }),
+			review: async (conversation, run) => {
+				const epoch = this.approvals.mcpEpoch(conversation);
+				if (epoch === undefined || !this.conversations.has(conversation)) {
+					return;
+				}
+				const chat = await this.open(conversation);
+				if (
+					this.conversations.has(conversation) &&
+					this.approvals.mcpEpoch(conversation) === epoch
+				) {
+					await chat.startTurn(`${FILE_EDIT_TURN}${run}`, "Review the delegated workspace edit.", {
+						origin: "delegate_edit",
+					});
+				}
+			},
+		},
 		availableTools: async (names) =>
 			Object.keys(await bindDelegateTools({ env: this.env, grants: this.grants }, names)),
 		prepare: async () => {
@@ -594,6 +623,9 @@ export class Assistant extends Chat implements Hub {
 				.resume((run) => this.hasAgentToolRun(Delegate, run))
 				.catch(() => console.error("Delegated tasks did not resume")),
 		);
+		this.ctx.waitUntil(
+			this.resumeFileEdits().catch(() => console.error("File edit recovery failed")),
+		);
 	}
 
 	private readonly menus = new Menus(this.ctx.storage.sql, {
@@ -612,6 +644,12 @@ export class Assistant extends Chat implements Hub {
 		}
 		if (!direct && text && /^\/delegate_files(?:\s|$)/u.test(text)) {
 			return "Type /delegate_files in your private chat to select workspace files.";
+		}
+		if (!direct && text) {
+			const id = /^\/approvals\s+\S+\s+(\S+)$/u.exec(text)?.[1];
+			if (id && this.approvals.isFileEdit(id)) {
+				return "Decide the file edit in your private chat.";
+			}
 		}
 		const reply = await this.menus.input(text, origin, message);
 		if (reply === undefined && text) {
@@ -691,16 +729,18 @@ export class Assistant extends Chat implements Hub {
 				this.learning?.controller.abort();
 				this.cancelSkillReview();
 				this.cancelAllChats();
-				// A conversation that doesn't start must not keep the others running.
-				await Promise.allSettled(
-					this.facetNames().map(async (name) =>
-						(await this.dynamicAgents.get(Conversation, name)).cancelAllChats(),
+				const [delegated] = await Promise.all([
+					this.delegations.cancel(),
+					// A conversation that doesn't start must not keep the others running.
+					Promise.allSettled(
+						this.facetNames().map(async (name) =>
+							(await this.dynamicAgents.get(Conversation, name)).cancelAllChats(),
+						),
 					),
-				);
-				await this.browsers.close().catch(() => {
-					console.error("The browser did not close");
-				});
-				const delegated = await this.delegations.cancel();
+					this.browsers.close().catch(() => {
+						console.error("The browser did not close");
+					}),
+				]);
 				return delegated ? `Stopped, with ${delegated} delegated tasks.` : "Stopped.";
 			}
 			case "/deliveries":
@@ -924,22 +964,92 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	/** Handles a press on a button that this agent sent. */
-	async ownerPress(data: string): Promise<string> {
+	async ownerPress(
+		data: string,
+	): Promise<string | { text: string; buttons: []; keepMessage: true }> {
 		const [action, id] = data.split(":");
 		if (id && action === "reset") {
 			return this.conversations.confirmReset(id);
 		}
-		return this.approvals.press(data);
+		const text = await this.approvals.press(data);
+		return id && this.approvals.isFileEdit(id) ? { text, buttons: [], keepMessage: true } : text;
 	}
 
 	async applyDecision(decision: ApprovalDecision) {
+		const rejected = this.approvals.rejectedFileEdit(decision);
+		if (rejected) {
+			this.delegations.discardEdit(decision.conversation, rejected);
+		}
 		await this.approvals.apply(decision);
 	}
 
+	async isFileEditContinuation(conversation: string, requestId: string) {
+		return this.approvals.isFileEditContinuation(conversation, requestId);
+	}
+
+	async applyDelegatedEdit(
+		conversation: string,
+		run: string,
+		requestId: string,
+		toolCallId: string,
+	) {
+		const digest =
+			requestId === `${FILE_EDIT_TURN}${run}`
+				? this.approvals.fileEditDecision(conversation, run, toolCallId)
+				: undefined;
+		if (!digest) {
+			return FILE_EDIT_REFUSED;
+		}
+		const text = this.delegations.applyEdit(conversation, run, digest);
+		await this.reportFileEdit(conversation, run, text);
+		return text;
+	}
+
+	private reportFileEdit(conversation: string, run: string, text: string) {
+		return this.say(conversation, { key: `delegate-edit-result:${run}`, kind: "alert", text });
+	}
+
+	private async resumeFileEdits() {
+		for (const { conversation, run, text } of this.delegations.recentEditOutcomes()) {
+			await this.reportFileEdit(conversation, run, text);
+		}
+		for (const decision of this.approvals.fileEditDecisions()) {
+			if (this.conversations.has(decision.conversation)) {
+				await this.schedule(1, "applyDecision", decision, { idempotent: true });
+			}
+		}
+	}
+
 	async askForApprovals(conversation: string, waiting: EndedTurn["waiting"]) {
+		const offers: EndedTurn["waiting"] = [];
+		for (const entry of waiting) {
+			if (entry.action !== FILE_EDIT_ACTION) {
+				offers.push(entry);
+				continue;
+			}
+			const input = fileEditActionInput.safeParse(JSON.parse(entry.input));
+			const call = entry.toolCallId;
+			if (!input.success || !call || entry.run !== `${FILE_EDIT_TURN}${input.data.run}`) {
+				continue;
+			}
+			const { run } = input.data;
+			const preview = this.delegations.editPreview(conversation, run);
+			if (preview) {
+				offers.push({
+					...entry,
+					input: preview.text,
+					fileEdit: { run, call, digest: preview.digest },
+				});
+			} else {
+				const refusal = this.delegations.refuseStaleDraft(conversation, run);
+				if (refusal) {
+					await this.reportFileEdit(conversation, run, refusal);
+				}
+			}
+		}
 		await this.approvals.askFor(
 			conversation,
-			waiting,
+			offers,
 			(run) => this.approvals.turnAccess(conversation, run) === "owner",
 		);
 	}
@@ -1109,7 +1219,13 @@ export class Assistant extends Chat implements Hub {
 			});
 			return;
 		}
-		if (status === "completed" && !text && waiting.length === 0) {
+		if (
+			status === "completed" &&
+			!text &&
+			waiting.length === 0 &&
+			!requestId.startsWith(FILE_EDIT_TURN) &&
+			!this.approvals.isFileEditContinuation(conversation, requestId)
+		) {
 			await this.say(conversation, {
 				key: `empty:${requestId}`,
 				kind: "alert",

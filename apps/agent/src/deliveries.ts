@@ -92,6 +92,14 @@ export class Deliveries {
 		}
 	}
 
+	sent(key: string) {
+		return (
+			this.storage.sql
+				.exec("SELECT 1 FROM deliveries WHERE key = ? AND state = 'sent'", key)
+				.toArray().length !== 0
+		);
+	}
+
 	async enqueue(
 		{ key, kind, text, buttons, notBefore }: Outgoing,
 		initial: "pending" | "failed" | "uncertain" = "pending",
