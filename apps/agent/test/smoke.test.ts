@@ -796,6 +796,47 @@ it("verifies the isolated skills lifecycle and publishes only its release verdic
 	});
 });
 
+it.each(["transcript leaks another session", "draft survives a conversation switch"])(
+	"fails and cleans up the skills probe when a %s",
+	async (fault) => {
+		const { importProposal } = Skills.prototype;
+		const regression =
+			fault === "transcript leaks another session"
+				? vi.spyOn(Transcript.prototype, "learningText").mockReturnValue("Other session text.")
+				: vi.spyOn(Skills.prototype, "importProposal").mockImplementation(function (
+						this: Skills,
+						load,
+						options,
+					) {
+						return importProposal.call(this, load, { ...options, sourceChanged: undefined });
+					});
+		const outbound = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected fetch"));
+		try {
+			const response = await smoke("client-secret", env.RELEASE_SHA, "skills");
+			expect(response.status).toBe(503);
+			expect(response.headers.get("cache-control")).toBe("no-store");
+			expect(await response.json()).toEqual({
+				release: env.RELEASE_SHA,
+				checks: { skills: "failed" },
+			});
+			await runInDurableObject(
+				exports.SkillSmoke.getByName("skills-smoke"),
+				async (_, { storage }) => {
+					expect(await storage.list()).toEqual(new Map());
+					expect(await storage.getAlarm()).toBeNull();
+					expect(
+						storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'").toArray(),
+					).toEqual([]);
+				},
+			);
+		} finally {
+			regression.mockRestore();
+		}
+		expect((await smoke("client-secret", env.RELEASE_SHA, "skills")).status).toBe(200);
+		expect(outbound).not.toHaveBeenCalled();
+	},
+);
+
 it.each([
 	"missing result",
 	"accepted malformed result",

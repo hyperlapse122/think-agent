@@ -10,6 +10,8 @@ import {
 import { blockedInstruction, INSTRUCTION_BLOCKED } from "./instruction-scan.ts";
 import { boundedBody } from "./owner-media.ts";
 import { BudgetError } from "./runs.ts";
+import type { Skills } from "./skills.ts";
+import type { Transcript } from "./transcript.ts";
 
 export const LEARN_MAX_BYTES = 20_000;
 const TOO_LARGE = "Use a text source of up to 20,000 bytes.";
@@ -43,7 +45,7 @@ export function learningRefusal(text: string, env: LearningSecrets) {
 	}
 }
 
-export function learnSource(input: string, env: Env): LearnSource | { error: string } {
+export function learnSource(input: string, env: LearningSecrets): LearnSource | { error: string } {
 	if (input.startsWith("/")) {
 		const parts = input.split("/").slice(1);
 		if (
@@ -103,6 +105,7 @@ export async function readLearningSource(
 	source: LearnSource,
 	workspace: Workspace,
 	signal: AbortSignal,
+	fetchSource: typeof fetch = fetch,
 ): Promise<ReadSource> {
 	if (source.kind === "file") {
 		try {
@@ -133,7 +136,7 @@ export async function readLearningSource(
 
 	const { url } = source;
 	try {
-		const response = await fetch(url, {
+		const response = await fetchSource(url, {
 			redirect: "manual",
 			signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
 		});
@@ -158,7 +161,34 @@ export async function readLearningSource(
 	}
 }
 
-export async function prepareLearningProposal(
+export function readLearningTranscript(
+	transcript: Transcript,
+	session: string,
+	env: LearningSecrets,
+) {
+	const text = transcript.learningText(
+		session,
+		LEARN_MAX_BYTES,
+		(entry) => !learningRefusal(entry, env),
+	);
+	return learningRefusal(text, env) ? "" : text;
+}
+
+export function importLearningProposal(
+	skills: Skills,
+	load: () => Promise<ReadSource>,
+	env: LearningSecrets,
+	draft: Parameters<typeof prepareLearningProposal>[2],
+	sourceChanged: () => boolean,
+) {
+	return skills.importProposal(async () => prepareLearningProposal(await load(), env, draft), {
+		stale: "The skill changed while /learn was running. Run /learn again.",
+		sourceChanged,
+		scan: (text) => learningRefusal(text, env),
+	});
+}
+
+async function prepareLearningProposal(
 	data: ReadSource,
 	env: LearningSecrets,
 	draft: (text: string) => Promise<{ text: string } | { error: string }>,

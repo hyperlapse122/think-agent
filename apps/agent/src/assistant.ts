@@ -33,9 +33,8 @@ import { EventLog } from "./events.ts";
 import type { OwnerEvent } from "./events.ts";
 import {
 	draftLearnedSkill,
-	learningRefusal,
+	importLearningProposal,
 	learnSource,
-	prepareLearningProposal,
 	readLearningSource,
 } from "./learn.ts";
 import { Menus } from "./menus.ts";
@@ -727,21 +726,15 @@ export class Assistant extends Chat implements Hub {
 			signal.aborted ||
 			(source.kind === "conversation" && this.conversations.selection().opened !== source.opened);
 		try {
-			return await this.skills.importProposal(
-				async () => {
-					const data =
-						source.kind === "conversation"
-							? { text: await (await this.open(source.name)).learningText(), skill: false }
-							: await readLearningSource(source, this.workspace, signal);
-					return prepareLearningProposal(data, this.env, (text) =>
-						this.draftLearning(text, signal, sourceChanged, message),
-					);
-				},
-				{
-					stale: "The skill changed while /learn was running. Run /learn again.",
-					sourceChanged,
-					scan: (text) => learningRefusal(text, this.env),
-				},
+			return await importLearningProposal(
+				this.skills,
+				async () =>
+					source.kind === "conversation"
+						? { text: await (await this.open(source.name)).learningText(), skill: false }
+						: readLearningSource(source, this.workspace, signal),
+				this.env,
+				(text) => this.draftLearning(text, signal, sourceChanged, message),
+				sourceChanged,
 			);
 		} catch {
 			return "Could not learn from that source. Run /learn again or choose a text file.";
