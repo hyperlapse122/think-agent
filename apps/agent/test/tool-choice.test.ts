@@ -95,8 +95,12 @@ it.each([
 		let verdict = "fail";
 		let transportFailure = false;
 		let assertion = "setup";
-		const provider: Array<{ stage: string | null; http: number | null; counted: number | null }> =
-			[];
+		const provider: Array<{
+			stage: string | null;
+			http: number | null;
+			counted: number | null;
+			spend?: unknown;
+		}> = [];
 
 		const sent = fakeTelegram(() => {
 			throw new Error("Unexpected outbound request");
@@ -151,10 +155,12 @@ it.each([
 				});
 				const numberHeader = (name: string) =>
 					response.headers.has(name) ? Number(response.headers.get(name)) : null;
+				const spend = response.headers.get("x-choice-spend");
 				provider.push({
 					stage: response.headers.get("x-choice-stage"),
 					http: numberHeader("x-choice-http"),
 					counted: numberHeader("x-choice-counted"),
+					...(spend ? { spend: JSON.parse(spend) as unknown } : null),
 				});
 				if (!response.ok) {
 					throw new Error("Provider rejected request");

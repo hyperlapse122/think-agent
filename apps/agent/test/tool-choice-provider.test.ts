@@ -1,5 +1,11 @@
 import { afterEach, expect, it, vi } from "vite-plus/test";
-import { choiceModel, maxInput, maxOutput, releaseProvider } from "./tool-choice-provider.ts";
+import {
+	choiceModel,
+	createReleaseLedger,
+	maxInput,
+	maxOutput,
+	releaseProvider,
+} from "./tool-choice-provider.ts";
 
 const modelRequest = {
 	model: choiceModel,
@@ -24,6 +30,150 @@ const request = (body = modelRequest) =>
 	});
 
 afterEach(() => vi.unstubAllGlobals());
+
+const worstCase = 34_120_000;
+const spend = (response: Response) =>
+	JSON.parse(response.headers.get("x-choice-spend") ?? "null") as unknown;
+const inputUsage = {
+	input_tokens: 10,
+	cache_creation_input_tokens: 20,
+	cache_read_input_tokens: 30,
+};
+const streamStart = { type: "message_start", message: { model: choiceModel, usage: inputUsage } };
+const streamDelta = {
+	type: "message_delta",
+	delta: { stop_reason: "end_turn" },
+	usage: { output_tokens: 40 },
+};
+const streamStop = { type: "message_stop" };
+const sse = (...events: Array<object>) =>
+	new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+		headers: { "content-type": "text/event-stream" },
+	});
+
+it("charges a shared ledger at the exact limit and releases only reconciled spend", async () => {
+	const generate = vi.fn(() => sse(streamStart, streamDelta, streamStop));
+	vi.stubGlobal("fetch", async (url: string) =>
+		url.endsWith("/count_tokens") ? Response.json({ input_tokens: 60 }) : generate(),
+	);
+	const actual = 476_000;
+	const ledger = createReleaseLedger(worstCase + actual);
+	const first = releaseProvider("fixture-only", ledger);
+	const second = releaseProvider("fixture-only", ledger);
+	for (const [handle, committed] of [
+		[first, actual],
+		[second, 2 * actual],
+	] as const) {
+		const response = await handle(request());
+		expect(response.ok).toBe(true);
+		expect(spend(response)).toEqual({
+			reserved: worstCase,
+			actual,
+			committed,
+		});
+		await response.body?.cancel();
+	}
+	expect((await second(request())).status).toBe(413);
+	expect(generate).toHaveBeenCalledTimes(2);
+});
+
+it("blocks a reservation one nanodollar above the remaining budget", async () => {
+	const outbound = vi.fn(async () => Response.json({ input_tokens: maxInput }));
+	vi.stubGlobal("fetch", outbound);
+	const handle = releaseProvider("fixture-only", createReleaseLedger(worstCase - 1));
+	expect((await handle(request())).status).toBe(413);
+	expect(outbound).not.toHaveBeenCalled();
+});
+
+it("can reuse a reservation after preflight rejects the input", async () => {
+	const outbound = vi
+		.fn()
+		.mockResolvedValueOnce(Response.json({ input_tokens: maxInput + 1 }))
+		.mockResolvedValueOnce(Response.json({ input_tokens: maxInput }))
+		.mockResolvedValueOnce(new Response(null));
+	vi.stubGlobal("fetch", outbound);
+	const handle = releaseProvider("fixture-only", createReleaseLedger(worstCase));
+	const rejected = await handle(request());
+	expect(rejected.status).toBe(413);
+	expect(spend(rejected)).toBeNull();
+	expect(spend(await handle(request()))).toEqual({
+		reserved: worstCase,
+		actual: null,
+		committed: worstCase,
+	});
+	expect(outbound).toHaveBeenCalledTimes(3);
+});
+
+it("holds a shared reservation until the upstream stream ends", async () => {
+	const opened = Promise.withResolvers<void>();
+	const body = new ReadableStream<Uint8Array>({
+		start(controller) {
+			opened.promise
+				.then(() => controller.close())
+				.catch((error: unknown) => controller.error(error));
+		},
+	});
+	const started = Promise.withResolvers<void>();
+	const generate = vi.fn(() => {
+		started.resolve();
+		return new Response(body, { headers: { "content-type": "text/event-stream" } });
+	});
+	vi.stubGlobal("fetch", async (url: string) =>
+		url.endsWith("/count_tokens") ? Response.json({ input_tokens: maxInput }) : generate(),
+	);
+	const ledger = createReleaseLedger();
+	const first = releaseProvider("fixture-only", ledger)(request());
+	await started.promise;
+	try {
+		expect((await releaseProvider("fixture-only", ledger)(request())).status).toBe(429);
+		expect(generate).toHaveBeenCalledTimes(1);
+	} finally {
+		opened.resolve();
+		await (await first).body?.cancel();
+	}
+});
+
+it.each([
+	[
+		"missing cache counts",
+		() =>
+			sse(
+				{ ...streamStart, message: { model: choiceModel, usage: { input_tokens: 60 } } },
+				streamDelta,
+				streamStop,
+			),
+	],
+	["missing message stop", () => sse(streamStart, streamDelta)],
+	[
+		"upstream stream error",
+		() =>
+			sse(
+				streamStart,
+				streamDelta,
+				{ type: "error", error: { message: "private-payload" } },
+				streamStop,
+			),
+	],
+	["HTTP failure", () => new Response("private-payload", { status: 429 })],
+	[
+		"transport failure",
+		() => {
+			throw new Error("private-payload");
+		},
+	],
+])("retains a reservation on %s", async (_reason, response) => {
+	const generate = vi.fn(response);
+	vi.stubGlobal("fetch", async (url: string) =>
+		url.endsWith("/count_tokens") ? Response.json({ input_tokens: 60 }) : generate(),
+	);
+	const ledger = createReleaseLedger(worstCase);
+	const result = await releaseProvider("private-key", ledger)(request());
+	expect(spend(result)).toEqual({ reserved: worstCase, actual: null, committed: worstCase });
+	expect(JSON.stringify([...result.headers])).not.toMatch(/private-key|private-payload/);
+	await result.body?.cancel();
+	expect((await releaseProvider("private-key", ledger)(request())).status).toBe(413);
+	expect(generate).toHaveBeenCalledTimes(1);
+});
 
 it("counts complete model input and preserves the tool schema and effort during generation", async () => {
 	const outbound = vi.fn(async (url: string) =>
@@ -114,9 +264,14 @@ it("admits the release page and control counts with room for the tool result", a
 	for (let i = 0; i < 6; i++) {
 		const response = await handle(request({ ...modelRequest, max_tokens: 512 }));
 		expect(response.status).toBe(200);
+		expect(spend(response)).toEqual({
+			reserved: worstCase,
+			actual: null,
+			committed: worstCase * (i + 1),
+		});
 	}
 	expect(outbound).toHaveBeenCalledTimes(12);
-	expect(6 * (2.5 * maxInput + 10 * maxOutput)).toBeLessThanOrEqual(210_000);
+	expect((await handle(request())).status).toBe(400);
 });
 
 it("blocks hour-long cache writes even inside prompt blocks", async () => {

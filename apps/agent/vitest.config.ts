@@ -1,7 +1,12 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite-plus";
-import { choiceModel, maxOutput, releaseProvider } from "./test/tool-choice-provider.ts";
+import {
+	choiceModel,
+	createReleaseLedger,
+	maxOutput,
+	releaseProvider,
+} from "./test/tool-choice-provider.ts";
 
 // cloudflare.config.ts also reads .env, and these tests need the default binding.
 process.env.MEMORY_ENABLED = "true";
@@ -57,6 +62,7 @@ function worker(
 
 // The first test starts the Worker, and its own waits alone can take 6.5 s.
 const testTimeout = 15_000;
+const releaseLedger = createReleaseLedger();
 
 export default defineConfig({
 	test: {
@@ -126,7 +132,10 @@ export default defineConfig({
 						},
 						process.env.TOOL_CHOICE_LIVE === "1"
 							? {
-									TOOL_CHOICE_PROVIDER: releaseProvider(process.env.TOOL_CHOICE_ANTHROPIC_KEY),
+									TOOL_CHOICE_PROVIDER: releaseProvider(
+										process.env.TOOL_CHOICE_ANTHROPIC_KEY,
+										releaseLedger,
+									),
 								}
 							: {},
 					),

@@ -174,7 +174,9 @@ replace the Assistant namespace or rotate bot credentials during rollback.
 
 Before publishing, the live tool-choice check runs two page lookups and two controls with Claude Sonnet 5.6. Each lookup gets two model calls and each control gets one. The check counts the full prompt before each call and rejects estimates over 11,600 input tokens. It caps each response at 512 tokens and permits only five-minute cache writes.
 
-At [Anthropic’s standard rates](https://platform.claude.com/docs/en/about-claude/pricing), six calls cost an estimated $0.20472 at those limits, even if every input token is a cache write ($2.50 per million input tokens and $10 per million output tokens). Recheck the $0.21 budget when prices or limits change. Token counts are estimates, so this is not a billing guarantee.
+All release evaluation scenarios share a $0.21 ledger. It permits one generation at a time and reserves up to $0.03412 before each generation. The reservation prices all 11,600 input tokens as five-minute cache writes and uses the request's output cap. Four tool-choice trials have a separate six-generation limit. Six maximum reservations total $0.20472 at [Anthropic's standard rates](https://platform.claude.com/docs/en/about-claude/pricing).
+
+The ledger replaces a reservation with the reported cost after a complete Anthropic stream with usable input, cache-write, cache-read, and output counts. Failed generations and streams with missing usage keep the full reservation. The workflow summary shows `reserved`, `actual`, and `committed` in nanodollars for each generation. An `actual` of `null` means the ledger retained the estimate. The ledger applies to one evaluation run. Anthropic's preflight token count can differ from billed input, so the budget is a release estimate.
 
 [Changesets](https://changesets.dev) decides the version of `@h82/agent`, which is the version of the product. It follows [Semantic Versioning](https://semver.org).
 
