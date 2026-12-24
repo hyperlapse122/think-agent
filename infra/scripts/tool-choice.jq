@@ -34,6 +34,7 @@ map(select(
    else (.webFetches | count) end) and
   all(.input, .cached, .output; optional_count) and
   ((delegation and (.assertion | IN("owner-reply:tool-error", "child-reply:tool-error",
+    "scope:tools", "scope:decoy", "scope:owner", "scope:source", "scope:schema", "scope:code", "scope:denied-url",
     "owner-start:repeated", "owner-reply:repeated", "child-read:repeated", "child-reply:repeated", "completion:repeated"))) or
   (.assertion | IN(null, "setup", "delivery", "transport", "run", "status", "answer",
                    "model", "usage", "tools", "page", "search", "requests", "retrieval", "isolation", "citation",
