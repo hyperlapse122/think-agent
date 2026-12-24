@@ -134,7 +134,9 @@ jq -s --arg release abc -f infra/scripts/tool-choice.jq <<'ROW' | jq -e '
 ROW
 
 jq -s --arg release abc -f infra/scripts/tool-choice.jq <<'ROW' | jq -e '
-  length == 1 and .[0].scenario == "delegation" and .[0].delegated and .[0].scoped and
+  length == 2 and .[1].assertion == "owner-reply:repeated" and
+  .[1].phases == ["owner-start","owner-reply"] and
+  .[0].scenario == "delegation" and .[0].delegated and .[0].scoped and
   .[0].childResult and .[0].toolEvidence and .[0].completions == 1 and (tostring | contains("private") | not)
 ' >/dev/null
 {
@@ -147,6 +149,12 @@ jq -s --arg release abc -f infra/scripts/tool-choice.jq <<'ROW' | jq -e '
   "scenario":"delegation", "verdict":"pass", "release":"abc", "model":"claude-sonnet-5-6",
   "date":"2026-12-24T01:02:03.000Z", "requests":5, "assertion":null,
   "delegated":true, "scoped":true, "childResult":true, "toolEvidence":"private", "completions":1, "provider":[]
+}
+{
+  "scenario":"delegation", "verdict":"fail", "release":"abc", "model":"claude-sonnet-5-6",
+  "date":"2026-12-24T01:02:03.000Z", "requests":3, "assertion":"owner-reply:repeated",
+  "phases":["owner-start","owner-reply","private"], "delegated":false, "scoped":false,
+  "childResult":false, "toolEvidence":false, "completions":0, "provider":[]
 }
 ROW
 
