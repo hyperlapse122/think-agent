@@ -1057,3 +1057,20 @@ it("reports an event RPC failure without retrying or exposing the error", async 
 	});
 	expect(calls).toHaveBeenCalledTimes(1);
 });
+
+it("fails closed after persistent event release skew or an older object's boolean failure", async () => {
+	const calls = vi.spyOn(EventSmoke.prototype, "run").mockResolvedValue("release");
+	const stale = await eventSmoke();
+	expect(stale.status).toBe(503);
+	expect(await stale.json()).toEqual({
+		release: env.RELEASE_SHA,
+		checks: { events: "failed" },
+		stage: "release",
+	});
+	expect(calls).toHaveBeenCalledTimes(3);
+	calls.mockClear().mockResolvedValue(false);
+	const legacy = await eventSmoke();
+	expect(legacy.status).toBe(503);
+	expect(await legacy.json()).toEqual({ release: env.RELEASE_SHA, checks: { events: "failed" } });
+	expect(calls).toHaveBeenCalledTimes(1);
+});

@@ -39,9 +39,7 @@ case "$*" in
 			extra=
 			case ${DIAGNOSTICS_PROBE:-ok} in
 				failed) checks_status=failed; http_status=503 ;;
-				staged) printf '{"release":"test-sha","checks":{"events":"failed"},"stage":"replay"}\n503' ;;
-			private-stage) printf '{"release":"test-sha","checks":{"events":"failed"},"stage":"private detail"}\n503' ;;
-			stale) printf '\n412'; exit 0 ;;
+				stale) printf '\n412'; exit 0 ;;
 				wrong-status-release) status_release='Release old' ;;
 				wrong-memory) memory_status=disabled ;;
 				wrong-fallback) fallback_status=ok ;;
@@ -88,6 +86,8 @@ case "$*" in
 		case $verdict in
 			ok) printf '{"release":"test-sha","checks":{"%s":"ok"}}\n200' "$fixture" ;;
 			failed) printf '{"release":"test-sha","checks":{"%s":"failed"}}\n503' "$fixture" ;;
+			staged) printf '{"release":"test-sha","checks":{"events":"failed"},"stage":"replay"}\n503' ;;
+			private-stage) printf '{"release":"test-sha","checks":{"events":"failed"},"stage":"private detail"}\n503' ;;
 			stale) printf '\n412' ;;
 			wrong-release) printf '{"release":"old","checks":{"%s":"ok"}}\n200' "$fixture" ;;
 			unexpected-status) printf '{"release":"test-sha","checks":{"%s":"ok"}}\n503' "$fixture" ;;

@@ -239,7 +239,7 @@ Deploy runs the event probe after the saved MCP grant probe. It submits syntheti
 
 The probe uses one fixed `EventSmoke` Durable Object with its own SQLite storage and a local delivery launcher. It uses synthetic event credentials and makes no model or Telegram calls. The object serializes runs, clears storage after each run, and arms a 60-second cleanup alarm before writing.
 
-To rerun the probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.events-smoke+json`. HTTP 200 returns `{"release":"<release-sha>","checks":{"events":"ok"}}`. HTTP 503 returns `events: "failed"`. Deploy requires the expected release and exact response format. The log and step summary record only the release and verdict. Use the live procedure to verify Telegram delivery, calendars, and monitors. [Live acceptance procedure](parity-acceptance.md)
+To rerun the probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.events-smoke+json`. HTTP 200 returns `{"release":"<release-sha>","checks":{"events":"ok"}}`. HTTP 503 returns `events: "failed"`. Deploy requires the expected release and exact response format. On failure, the log and step summary also include a fixed stage name when available. The Worker retries only a release mismatch reported by the object before any writes, at most twice one second apart. Older objects return only a boolean, so their failures have no stage and fail immediately. Use the live procedure to verify Telegram delivery, calendars, and monitors. [Live acceptance procedure](parity-acceptance.md)
 
 ### Production fallback acceptance
 
