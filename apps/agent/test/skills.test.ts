@@ -288,6 +288,7 @@ it("detects common credential formats and assignments", () => {
 		"https://example.test?client_secret=synthetic-value",
 		'`API_KEY` = "synthetic quoted value"',
 		"Authorization: Bearer synthetic-value",
+		"- guide: password: synthetic",
 	];
 	for (const input of cases) {
 		expect(containsCredential(input)).toBe(true);

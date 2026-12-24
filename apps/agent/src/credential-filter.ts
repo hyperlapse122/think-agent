@@ -31,7 +31,7 @@ export function containsCredential(text: string): boolean {
 				(separator === "=" ||
 					bare === undefined ||
 					/[\d\W_]/u.test(value) ||
-					/^[ \t`"-]*$/u.test(linePrefix))
+					/(?:^|:)[ \t`"-]*$/u.test(linePrefix))
 			);
 		}) ||
 		Array.from(text.matchAll(AUTHORIZATION)).some(([, value]) => !PLACEHOLDER.test(value ?? ""))
