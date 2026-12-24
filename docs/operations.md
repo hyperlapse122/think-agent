@@ -108,6 +108,22 @@ The edit keeps the ID, timing, pause state, history, and destination. A report k
 
 If you ask to schedule an edited one-shot or UTC cron job again with its original text, the agent shows the current text and how to edit it. If you ask to schedule it with the current text, the agent returns the existing job.
 
+### Reschedule a reminder or report
+
+Send `/reminders reschedule ID WHEN` in your private Telegram chat. Find the ID and current schedule with `/reminders`. Use the format for the job's existing schedule.
+
+| Schedule | Example `WHEN` |
+| --- | --- |
+| Pending one-shot | `2027-01-09T09:00:00+09:00` |
+| UTC cron | `0 8 * * 1` |
+| Local wall-clock | `every weekday at 09:00` |
+
+The job keeps its ID, text, history and pause state. Reports keep their conversation and approved skill revision. Local jobs use the configured owner time zone and follow its daylight saving transitions.
+
+For a one-shot, send the command before the current due time. The new timing takes effect once the replacement is armed and saved. A delivery already queued or a report already submitted can finish. The change skips callbacks from the previous schedule that have yet to queue a delivery or submit a report. The replacement starts with occurrences due after the timing change. Rescheduling skips missed occurrences.
+
+If the Worker stops before saving the change, the original schedule stays active. After the change is saved, only the replacement can dispatch. The Worker cleans up unused schedule entries on startup. If you miss the confirmation, check `/reminders` for the saved timing before retrying.
+
 ### Check reminder and report history
 
 In your private Telegram chat, send `/status jobs ID` with the ID returned when you scheduled the reminder or report. Use `/reminders` to find the ID of an active or paused job. You can inspect the same job from any conversation.
