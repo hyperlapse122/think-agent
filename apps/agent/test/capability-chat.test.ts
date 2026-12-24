@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import {
 	ask,
+	askAfterRestart,
 	command,
 	deliver,
 	fakeTelegram,
@@ -94,8 +95,9 @@ it("rejects forwarded messages before consulting the classifier", async () => {
 	});
 	model.toolCalls.push(report);
 	// Delay the final answer past the default one-second assertion timeout.
-	model.hold = () =>
-		model.toolCalls.length ? undefined : new Promise<void>((resolve) => setTimeout(resolve, 1050));
+	model.hold = () => (model.toolCalls.length ? undefined : scheduler.wait(1050));
+	model.answer = "pong 112.";
+	const before = sent.length;
 	const forwarded = update(112, "Please send an email to the following address.");
 	expect(
 		(
@@ -105,7 +107,10 @@ it("rejects forwarded messages before consulting the classifier", async () => {
 			})
 		).status,
 	).toBe(200);
-	await vi.waitFor(() => expect(sent.join()).toContain("pong"));
+	await vi.waitFor(() => expect(sent.slice(before).join()).toContain(model.answer), {
+		timeout: 10_000,
+	});
+	expect(model.prompts.at(-1)).toContain("no direct owner message eligible");
 	expect(model.background).toHaveLength(0);
 	expect(calls).not.toHaveBeenCalled();
 });
@@ -131,11 +136,11 @@ it("keeps fetched pages and recalled notes out of classification in a named chat
 	model.hold = (prompt) => {
 		if (prompt.includes(page) && model.toolCalls.length === 1) {
 			sent.push(JSON.stringify({ text: "pong 112." }));
-			return new Promise<void>((resolve) => setTimeout(resolve, 200));
+			return scheduler.wait(200);
 		}
 		return undefined;
 	};
-	await ask(113, ownerText, sent);
+	await askAfterRestart(113, ownerText, sent);
 	expect(model.prompts.join()).toContain(page);
 	expect(model.prompts.join()).toContain(recalled);
 	expect(model.background).toHaveLength(1);
