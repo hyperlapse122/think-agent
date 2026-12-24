@@ -4,7 +4,7 @@ import { MockLanguageModelV4, simulateReadableStream } from "ai/test";
 import { afterEach, beforeEach, expect, vi } from "vite-plus/test";
 import { z } from "zod";
 import { meterCalls } from "../src/runs.ts";
-import type { Meter } from "../src/runs.ts";
+import type { AuxiliaryPurpose, Meter } from "../src/runs.ts";
 
 type ToolCall = { toolName: string; input: unknown };
 
@@ -42,8 +42,13 @@ export function spyOnGateway() {
 	return vi.spyOn(binding, "fetch");
 }
 
-export function createModel(_env: Env, meter: Meter) {
-	return routeModel(fakeModel(), { meter: meterCalls(meter) });
+export function createModel(
+	_env: Env,
+	meter: Meter,
+	_selection?: unknown,
+	purpose?: AuxiliaryPurpose,
+) {
+	return routeModel(fakeModel(), { meter: meterCalls(meter, purpose) });
 }
 
 function fakeModel() {

@@ -87,13 +87,12 @@ function isResponse(value: object): value is Response {
 }
 
 async function exerciseFallback(storage: DurableObjectStorage, env: Env, modelId: string) {
-	const sql = storage.sql;
 	// GLM-5.3 requires reasoning and counts it against the completion allowance.
 	const glm = modelId === "@cf/zai-org/glm-5.3";
 	const maxOutputTokens = glm ? 512 : 64;
-	const checkBudget = new Runs(sql, { run: 0, day: 0 }, env.MODEL_PRICES, "UTC");
+	const checkBudget = new Runs(storage, { run: 0, day: 0 }, env.MODEL_PRICES, "UTC");
 	const runs = new Runs(
-		sql,
+		storage,
 		{ run: Number(env.RUN_TOKEN_BUDGET), day: Number(env.DAILY_TOKEN_BUDGET) },
 		env.MODEL_PRICES,
 		"UTC",
@@ -190,7 +189,6 @@ async function exerciseFallback(storage: DurableObjectStorage, env: Env, modelId
 		budgetDenied.primary !== 0 ||
 		budgetDenied.fallback !== 0 ||
 		denied?.status !== "budget" ||
-		denied.model !== null ||
 		denied.input !== 0 ||
 		denied.cached !== 0 ||
 		denied.output !== 0 ||
@@ -208,6 +206,9 @@ async function exerciseFallback(storage: DurableObjectStorage, env: Env, modelId
 	const costUsd =
 		((input - cached) * price.input + cached * price.cached + output * price.output) / 1_000_000;
 	const row = runs.get("fallback");
+	const attributed = storage.sql
+		.exec<{ model: string }>("SELECT model FROM run_model_usage WHERE run_id = ?", "fallback")
+		.toArray();
 	if (
 		primaryAttempts !== 1 ||
 		fallbackAttempts !== 1 ||
@@ -220,7 +221,8 @@ async function exerciseFallback(storage: DurableObjectStorage, env: Env, modelId
 		output > maxOutputTokens ||
 		!Number.isFinite(costUsd) ||
 		row?.status !== "completed" ||
-		row.model !== modelId ||
+		attributed.length !== 1 ||
+		attributed[0]?.model !== modelId ||
 		row.input !== input ||
 		row.cached !== cached ||
 		row.output !== output ||

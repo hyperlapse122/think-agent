@@ -62,12 +62,42 @@ it("reports a run's tools, tokens and missing price without its text", async () 
 	expect(text.split("\n")[0]).toBe(`Release ${env.RELEASE_SHA.slice(0, 12)}`);
 	expect(text).toMatch(/chat completed \d+s, 4 tokens, price unknown, ls×1/u);
 	expect(text).toContain("Today: 4 of 5000000 budget tokens");
+	expect(text).toContain("chat · mock-model-id: 0.0% cache hit, price unknown");
 	expect(model.prompts).toHaveLength(2);
 	await runInDurableObject(await main(), (_instance, { storage }) => {
 		expect(JSON.stringify(storage.sql.exec("SELECT * FROM runs").toArray())).not.toContain(
 			"synthetic",
 		);
 	});
+});
+
+it("sends an oversized breakdown only to the owner as a file", async () => {
+	const sent = fakeTelegram();
+	const assistant = await main();
+	await runInDurableObject(assistant, (_instance, { storage }) => {
+		const runs = new Runs(storage, { run: 1000, day: 1000 }, {}, env.OWNER_TIME_ZONE);
+		runs.start("many-models", "chat");
+		const meter = runs.meter("many-models");
+		for (let index = 0; index < 80; index++) {
+			const id = index.toString().padStart(2, "0");
+			void meter.settle(0, { model: `catalog-model-${id}`, input: 1, cached: 0, output: 1 });
+		}
+		runs.finish("many-models", "completed");
+	});
+	try {
+		expect(await (await deliver(update(708, "/status", 99))).text()).toBe("");
+		expect(sent).toHaveLength(0);
+		const { text } = await (await deliver(update(709, "/status"))).json<{ text: string }>();
+		expect(text).toContain("I sent it as a file");
+		const document = sent.find((body) => body.includes('filename="status.txt"'));
+		expect(document).toContain("catalog-model-00");
+		expect(document).toContain("catalog-model-79");
+		expect(model.prompts).toHaveLength(0);
+	} finally {
+		await runInDurableObject(assistant, (_instance, { storage }) => {
+			storage.sql.exec("DELETE FROM runs WHERE id = ?", "many-models");
+		});
+	}
 });
 
 it("ends a run that reaches its limit and tells the owner why", async () => {
@@ -116,7 +146,7 @@ it("shares one budget between parallel runs, and prices known models", async () 
 		await getAgentByName(exports.Assistant, "runs"),
 		(_instance, { storage }) => {
 			const prices = { known: { input: 2, cached: 1, output: 10 } };
-			const runs = new Runs(storage.sql, { run: 100, day: 150 }, prices, "UTC");
+			const runs = new Runs(storage, { run: 100, day: 150 }, prices, "UTC");
 			runs.start("parent", "chat");
 			runs.start("a", "delegate", "parent");
 			runs.start("b", "delegate", "parent");
@@ -140,4 +170,95 @@ it("shares one budget between parallel runs, and prices known models", async () 
 it("doesn't count the bytes of an attachment as text", () => {
 	const prompt = [{ role: "user", content: [{ type: "file", data: "A".repeat(4_000_000) }] }];
 	expect(estimateTokens(prompt, 100)).toBeLessThan(4000);
+});
+
+it("attributes mixed model steps and auxiliary work with token-weighted cache hits", async () => {
+	await runInDurableObject(exports.CheckpointSmoke.getByName("mixed-usage"), (_, { storage }) => {
+		const prices = {
+			primary: { input: 20, cached: 2, output: 10 },
+			fallback: { input: 10, cached: 1, output: 100 },
+		};
+		const runs = new Runs(storage, { run: 1000, day: 1000 }, prices, "UTC");
+		runs.setUp();
+		runs.start("mixed", "chat");
+		const meter = runs.meter("mixed");
+		for (const usage of [
+			{ model: "primary", input: 10, cached: 10, output: 5 },
+			{ model: "fallback", input: 10, cached: 2, output: 5 },
+			{ model: "primary", input: 90, cached: 0, output: 5 },
+			{ model: "fallback", purpose: "compaction" as const, input: 0, cached: 0, output: 10 },
+			{ model: "unknown", input: 10, cached: 0, output: 5 },
+		]) {
+			void meter.admit(30);
+			void meter.settle(30, usage);
+		}
+		void meter.admit(30);
+		void meter.settle(30);
+		expect(runs.refusal("mixed", 862)).toContain("limit");
+		expect(runs.refusal("mixed", 861)).toBeUndefined();
+		expect(runs.report(0)).toEqual([
+			"Today: 139 of 1000 budget tokens, $0.0035 plus calls with no known price",
+			"",
+			"Today's model usage by purpose",
+			"chat · fallback: 20.0% cache hit, $0.0006",
+			"chat · primary: 10.0% cache hit, $0.0019",
+			"chat · unknown: 0.0% cache hit, price unknown",
+			"compaction · fallback: no input tokens, $0.0010",
+		]);
+	});
+});
+
+it("opens a legacy ledger, keeps its usage unattributed, and uses the owner-local run day", async () => {
+	await runInDurableObject(exports.CheckpointSmoke.getByName("legacy-usage"), (_, { storage }) => {
+		vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-24T14:59:59Z") });
+		try {
+			storage.sql.exec(`CREATE TABLE runs (
+				id TEXT PRIMARY KEY, parent TEXT, origin TEXT NOT NULL,
+				status TEXT NOT NULL DEFAULT 'running', model TEXT, input INTEGER NOT NULL DEFAULT 0,
+				cached INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0,
+				cost REAL NOT NULL DEFAULT 0, unpriced INTEGER NOT NULL DEFAULT 0,
+				tools TEXT NOT NULL DEFAULT '{}', stop TEXT, day TEXT NOT NULL,
+				started INTEGER NOT NULL, ended INTEGER
+			)`);
+			storage.sql.exec(
+				`INSERT INTO runs (id, origin, model, input, output, cost, day, started)
+				 VALUES ('old', 'chat', 'historical-last-model', 50, 5, 0.002, '2026-12-24', ?)`,
+				Date.now(),
+			);
+			const runs = new Runs(storage, { run: 1000, day: 100 }, {}, "Asia/Seoul");
+			runs.setUp();
+			runs.setUp();
+			runs.start("old", "chat");
+			const meter = runs.meter("old");
+			void meter.admit(30);
+			void meter.settle(30, { model: "new", input: 10, cached: 0, output: 5 });
+			expect(runs.report()[0]).toContain("Today: 70 of 100 budget tokens");
+			expect(runs.report()).toContain("chat · new: 0.0% cache hit, price unknown");
+			expect(runs.report()).toContain(
+				"Older usage is included in today's total without a breakdown.",
+			);
+			expect(runs.report().join()).not.toContain("historical-last-model");
+			expect(runs.refusal("old", 31)).toContain("Today's limit");
+
+			vi.setSystemTime(new Date("2026-12-24T15:00:00Z"));
+			void meter.admit(30);
+			void meter.settle(30, { model: "crossed-midnight", input: 10, cached: 0, output: 5 });
+			expect(runs.report()[0]).toContain("Today: 0 of 100 budget tokens");
+			expect(runs.report().join()).not.toMatch(/crossed-midnight|Older usage/u);
+			runs.start("today", "schedule");
+			void runs.meter("today").settle(0, { model: "new", input: 20, cached: 5, output: 2 });
+			expect(runs.report()[0]).toContain("Today: 17 of 100 budget tokens");
+			expect(runs.report()).toContain("schedule · new: 25.0% cache hit, price unknown");
+			expect(runs.report().join()).not.toContain("chat · new");
+			expect(runs.get("old")).toMatchObject({ input: 70, output: 15, cost: 0.002 });
+
+			vi.setSystemTime(new Date("2027-01-25T15:00:00Z"));
+			runs.start("today", "chat");
+			expect(runs.get("old")).toBeUndefined();
+			expect(runs.get("today")).toMatchObject({ input: 0 });
+			expect(runs.report().join()).not.toContain("schedule · new");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

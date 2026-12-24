@@ -118,7 +118,7 @@ export class Assistant extends Chat implements Hub {
 		this.env.OWNER_TIME_ZONE,
 	);
 	private readonly runs = new Runs(
-		this.ctx.storage.sql,
+		this.ctx.storage,
 		{ run: Number(this.env.RUN_TOKEN_BUDGET), day: Number(this.env.DAILY_TOKEN_BUDGET) },
 		this.env.MODEL_PRICES,
 		this.env.OWNER_TIME_ZONE,
@@ -603,7 +603,7 @@ export class Assistant extends Chat implements Hub {
 				return action === "grants" && !id ? this.replyOrFile(reply, "mcp-approvals.md") : reply;
 			}
 			default:
-				return this.ownerStatus();
+				return this.replyOrFile(await this.ownerStatus(), "status.txt");
 		}
 	}
 
@@ -839,7 +839,12 @@ export class Assistant extends Chat implements Hub {
 				const input = entry.input;
 				delete entry.input;
 				const gap = await classifyCapabilityGap(
-					createModel(this.env, this.runs.meter(run), await this.resolveModels()),
+					createModel(
+						this.env,
+						this.runs.meter(run),
+						await this.resolveModels(),
+						"capability check",
+					),
 					input,
 				);
 				if (gap) {

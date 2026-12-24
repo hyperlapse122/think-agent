@@ -18,9 +18,11 @@ export type RunOrigin =
 	| "approval"
 	| "other";
 export type RunStatus = "running" | "completed" | "error" | "aborted" | "budget";
+export type AuxiliaryPurpose = "compaction" | "capability check";
 
 export interface ModelUsage {
 	model: string;
+	purpose?: AuxiliaryPurpose;
 	input: number;
 	cached: number;
 	output: number;
@@ -41,7 +43,6 @@ type Row = {
 	parent: string | null;
 	origin: RunOrigin;
 	status: RunStatus;
-	model: string | null;
 	input: number;
 	cached: number;
 	output: number;
@@ -71,7 +72,7 @@ export function estimateTokens(prompt: unknown, maxOutputTokens = 0) {
 	return Math.ceil(text.length / CHARS_PER_TOKEN) + files * FILE_TOKENS + maxOutputTokens;
 }
 
-export function meterCalls(meter: Meter): CallMeter {
+export function meterCalls(meter: Meter, purpose?: AuxiliaryPurpose): CallMeter {
 	return {
 		admit: ({ prompt, maxOutputTokens }) => meter.admit(estimateTokens(prompt, maxOutputTokens)),
 		settle: ({ prompt, maxOutputTokens }, { modelId }, usage) =>
@@ -79,6 +80,7 @@ export function meterCalls(meter: Meter): CallMeter {
 				estimateTokens(prompt, maxOutputTokens),
 				usage && {
 					model: modelId,
+					purpose,
 					input: usage.inputTokens.total ?? 0,
 					cached: usage.inputTokens.cacheRead ?? 0,
 					output: usage.outputTokens.total ?? 0,
@@ -96,11 +98,15 @@ export class Runs {
 	private holds = new Map<string, number>();
 
 	constructor(
-		private sql: SqlStorage,
+		private storage: DurableObjectStorage,
 		private limits: { run: number; day: number },
 		private prices: Prices,
 		private timeZone: string,
 	) {}
+
+	private get sql() {
+		return this.storage.sql;
+	}
 
 	setUp() {
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS runs (
@@ -119,6 +125,17 @@ export class Runs {
 			day TEXT NOT NULL,
 			started INTEGER NOT NULL,
 			ended INTEGER
+		)`);
+		this.sql.exec(`CREATE TABLE IF NOT EXISTS run_model_usage (
+			run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+			purpose TEXT NOT NULL,
+			model TEXT NOT NULL,
+			input INTEGER NOT NULL,
+			cached INTEGER NOT NULL,
+			output INTEGER NOT NULL,
+			cost REAL NOT NULL,
+			unpriced INTEGER NOT NULL,
+			PRIMARY KEY (run_id, purpose, model)
 		)`);
 	}
 
@@ -177,12 +194,12 @@ export class Runs {
 			.one().total;
 	}
 
-	private spentToday() {
+	private spentToday(day = this.today()) {
 		return this.sql
 			.exec<{ total: number; cost: number; unpriced: number }>(
 				`SELECT COALESCE(SUM(${SPENT}), 0) AS total, COALESCE(SUM(cost), 0) AS cost,
 				COALESCE(SUM(unpriced), 0) AS unpriced FROM runs WHERE day = ?`,
-				this.today(),
+				day,
 			)
 			.one();
 	}
@@ -233,27 +250,83 @@ export class Runs {
 		};
 	}
 
-	private record(id: string, { model, input, cached, output }: ModelUsage) {
+	private record(id: string, { model, purpose, input, cached, output }: ModelUsage) {
 		const price = Object.hasOwn(this.prices, model) ? this.prices[model] : undefined;
 		const cost = price
 			? ((input - cached) * price.input + cached * price.cached + output * price.output) / 1_000_000
 			: 0;
-		this.sql.exec(
-			`UPDATE runs SET model = ?, input = input + ?, cached = cached + ?, output = output + ?,
-			cost = cost + ?, unpriced = unpriced + ? WHERE id = ?`,
-			model,
-			input,
-			cached,
-			output,
-			cost,
-			price ? 0 : 1,
-			id,
-		);
+		const unpriced = price ? 0 : 1;
+		this.storage.transactionSync(() => {
+			this.sql.exec(
+				`UPDATE runs SET input = input + ?, cached = cached + ?, output = output + ?,
+				cost = cost + ?, unpriced = unpriced + ? WHERE id = ?`,
+				input,
+				cached,
+				output,
+				cost,
+				unpriced,
+				id,
+			);
+			this.sql.exec(
+				`INSERT INTO run_model_usage (run_id, purpose, model, input, cached, output, cost, unpriced)
+				SELECT id, COALESCE(?, origin), ?, ?, ?, ?, ?, ? FROM runs WHERE id = ?
+				ON CONFLICT (run_id, purpose, model) DO UPDATE SET
+					input = input + excluded.input, cached = cached + excluded.cached,
+					output = output + excluded.output,
+					cost = cost + excluded.cost, unpriced = unpriced + excluded.unpriced`,
+				purpose ?? null,
+				model,
+				input,
+				cached,
+				output,
+				cost,
+				unpriced,
+				id,
+			);
+		});
+	}
+
+	private modelReport(day: string) {
+		const groups = this.sql
+			.exec<{
+				purpose: RunOrigin | AuxiliaryPurpose;
+				model: string;
+				input: number;
+				cached: number;
+				cost: number;
+				unpriced: number;
+			}>(
+				`SELECT purpose, run_model_usage.model, SUM(run_model_usage.input) AS input,
+				SUM(run_model_usage.cached) AS cached, SUM(run_model_usage.cost) AS cost,
+				SUM(run_model_usage.unpriced) AS unpriced
+				FROM runs JOIN run_model_usage ON runs.id = run_model_usage.run_id WHERE runs.day = ?
+				GROUP BY purpose, run_model_usage.model ORDER BY purpose, run_model_usage.model`,
+				day,
+			)
+			.toArray();
+		// The old model column only named the last call. Its totals may span several models.
+		const legacy = this.sql
+			.exec("SELECT 1 FROM runs WHERE day = ? AND model IS NOT NULL LIMIT 1", day)
+			.toArray().length;
+		if (!groups.length && !legacy) {
+			return [];
+		}
+		return [
+			"",
+			"Today's model usage by purpose",
+			...groups.map(({ purpose, model, input, cached, cost, unpriced }) => {
+				const cache =
+					input > 0 ? `${((100 * cached) / input).toFixed(1)}% cache hit` : "no input tokens";
+				return `${purpose} · ${model}: ${cache}, ${money(cost, unpriced)}`;
+			}),
+			...(legacy ? ["Older usage is included in today's total without a breakdown."] : []),
+		];
 	}
 
 	/** Lines for `/status`. */
 	report(limit = 5) {
-		const today = this.spentToday();
+		const day = this.today();
+		const today = this.spentToday(day);
 		const rows = this.sql
 			.exec<Row>("SELECT * FROM runs ORDER BY started DESC, rowid DESC LIMIT ?", limit)
 			.toArray();
@@ -273,6 +346,7 @@ export class Runs {
 					.filter(Boolean)
 					.join(", ");
 			}),
+			...this.modelReport(day),
 		];
 	}
 
