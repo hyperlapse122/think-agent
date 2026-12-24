@@ -369,3 +369,19 @@ it("allows at most two recall generations after reconciled tool spend", async ()
 	expect((await recall(request())).status).toBe(400);
 	expect(generate).toHaveBeenCalledTimes(8);
 });
+
+it("admits the observed memory recall and isolation inputs", async () => {
+	const counts = [12_823, 12_701];
+	vi.stubGlobal("fetch", async (url: string) =>
+		url.endsWith("/count_tokens")
+			? Response.json({ input_tokens: counts.shift() })
+			: sse(streamStart, streamDelta, streamStop),
+	);
+	const recall = releaseProvider("fixture-only", createReleaseLedger(), 2);
+	for (const counted of [12_823, 12_701]) {
+		const response = await recall(request());
+		expect(response.headers.get("x-choice-counted")).toBe(String(counted));
+		expect(response.status).toBe(200);
+		await response.body?.cancel();
+	}
+});

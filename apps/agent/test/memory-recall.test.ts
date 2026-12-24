@@ -81,7 +81,11 @@ async function evaluate({ scenario, subject, id, isolation = false, fault }: Tri
 				return new Response(null, { status: 400 });
 			}
 			if (!live) {
-				return fixtureResponse(fault === "wrong-answer" ? "Incorrect" : expected);
+				return fixtureResponse(
+					fault === "wrong-answer" ? "Incorrect" : expected,
+					undefined,
+					isolation ? 12_701 : 12_823,
+				);
 			}
 			if (!hasProvider(env)) {
 				throw new Error("Release provider binding is missing");
