@@ -6,7 +6,15 @@ import { expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 import { skillRevisionSchema } from "../src/skills.ts";
 import type { SkillRevision } from "../src/skills.ts";
-import { ask, command, fakeTelegram, model, resetFakes, toolResult } from "./harness.ts";
+import {
+	ask,
+	command,
+	fakeTelegram,
+	mcpResponse,
+	model,
+	resetFakes,
+	toolResult,
+} from "./harness.ts";
 
 vi.mock("../src/model.ts", async () => ({
 	createModel: (await import("./harness.ts")).createModel,
@@ -294,4 +302,136 @@ it("skips a replaced revision once per occurrence and lets the owner cancel and 
 	expect(await schedule(sent, { text, skill: replacement })).toContain(
 		`"skill":${JSON.stringify(replacement)}`,
 	);
+});
+
+it.each(["browser", "MCP"] as const)(
+	"rejects a stale %s approval before applying it",
+	async (kind) => {
+		const calls: Array<string> = [];
+		const sent = fakeTelegram((_url, request) =>
+			mcpResponse(request, { tools: {} }, (method, params) => {
+				if (method === "tools/list") {
+					return {
+						tools: [
+							{
+								name: "close_order",
+								description: "Close an order",
+								inputSchema: { type: "object" },
+							},
+						],
+					};
+				}
+				if (method === "tools/call") {
+					calls.push(params.name);
+					return { content: [{ type: "text", text: "Order closed" }] };
+				}
+			}),
+		);
+		if (kind === "MCP") {
+			await command("/mcp add report-shop https://tools.test/mcp");
+			await command("/mcp allow report-shop close_order");
+		} else {
+			await command("/browser close");
+		}
+		const skill = await approve(sent, `stale-${kind.toLowerCase()}`);
+		const id = jobId(await schedule(sent, { text: `Inspect with ${kind}`, skill }));
+		model.toolCalls.push(
+			kind === "browser"
+				? {
+						toolName: "browser_open",
+						input: { purpose: "Inspect the form", domains: ["forms.example.com"] },
+					}
+				: {
+						toolName: "mcp_ask",
+						input: { server: "report-shop", tool: "close_order", input: {} },
+					},
+		);
+		await fire(id);
+		await vi.waitFor(() => expect(sent.join()).toContain("Approval needed"), { timeout: 8000 });
+		const approval = (await command("/approvals")).split(" ")[0];
+		expect(await command(`/approvals always ${approval}`)).toContain("one-time approval");
+		if (kind === "MCP") {
+			await approve(sent, skill.name, "Use the updated depot procedure.");
+		} else {
+			expect(await command(`/skills archive ${skill.revision}`)).toContain("Archived");
+		}
+		await command(`/approvals approve ${approval}`);
+		await vi.waitFor(() => expect(sent.join()).toContain("Reschedule the report"), {
+			timeout: 8000,
+		});
+		expect(sent.join()).toContain("The action awaiting approval was cancelled");
+		if (kind === "browser") {
+			expect(await command("/browser")).toBe("No browser session is open.");
+		}
+		expect(calls).toEqual([]);
+		expect(await command("/approvals grants")).toContain("No saved MCP approvals");
+		expect(await command(`/approvals approve ${approval}`)).toBe("Already rejected.");
+	},
+);
+
+it("blocks a write returned by a model after its attached revision was archived", async () => {
+	const sent = fakeTelegram();
+	const skill = await approve(sent, "delayed-write");
+	const text = "Write the delayed inspection";
+	const id = jobId(await schedule(sent, { text, skill }));
+	const path = "/workspace/delayed-inspection.md";
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	model.hold = (prompt) => {
+		if (isReport(prompt, text)) {
+			entered.resolve();
+			return release.promise;
+		}
+	};
+	model.respond = (prompt) =>
+		isReport(prompt, text)
+			? {
+					toolName: "write",
+					input: { path, content: "Do not write this after the archive" },
+				}
+			: undefined;
+	try {
+		await fire(id);
+		await entered.promise;
+		expect(await command(`/skills archive ${skill.revision}`)).toContain("Archived");
+	} finally {
+		release.resolve();
+	}
+	await vi.waitFor(() => expect(sent.join()).toContain("Reschedule the report"), { timeout: 8000 });
+	await runInDurableObject(await main(), (agent) =>
+		expect(agent.workspace.fs.readFile(path)).rejects.toThrow(),
+	);
+});
+
+it("rechecks the skill when an action starts after the approval check", async () => {
+	const sent = fakeTelegram();
+	await command("/browser close");
+	const skill = await approve(sent, "approval-dispatch");
+	const id = jobId(await schedule(sent, { text: "Inspect during approval dispatch", skill }));
+	model.toolCalls.push({
+		toolName: "browser_open",
+		input: { purpose: "Inspect the form after approval", domains: ["forms.example.com"] },
+	});
+	await fire(id);
+	await vi.waitFor(() => expect(sent.join()).toContain("Approval needed"), { timeout: 8000 });
+	const approval = (await command("/approvals")).split(" ")[0];
+	await runInDurableObject(await main(), async (agent) => {
+		const approveExecution = agent.approveExecution.bind(agent);
+		const dispatch = vi
+			.spyOn(agent, "approveExecution")
+			.mockImplementationOnce(async (execution) => {
+				expect(await command(`/skills archive ${skill.revision}`)).toContain("Archived");
+				return approveExecution(execution);
+			});
+		try {
+			await command(`/approvals approve ${approval}`);
+			await vi.waitFor(() => expect(sent.join()).toContain("Reschedule the report"), {
+				timeout: 8000,
+			});
+			expect(dispatch).toHaveBeenCalledOnce();
+			expect(await command("/browser")).toBe("No browser session is open.");
+		} finally {
+			dispatch.mockRestore();
+		}
+	});
 });

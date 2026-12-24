@@ -147,6 +147,8 @@ export type BackgroundTurn = { origin: "monitor" } | { origin: "schedule"; skill
 
 export const REPORT_SKILL_FAILURE = "Skipped scheduled report ";
 
+type ReportAttachment = { schedule: string; skill: SkillRevision };
+
 /** The prompt's context blocks whose text comes from the shared tools. */
 export type Blocks = Record<"codemode" | "second_brain" | "skills", string>;
 
@@ -265,9 +267,7 @@ export abstract class Chat extends Think<Env> {
 	private memory: Memory | undefined;
 	private capabilitySource: string | undefined;
 	private turnModels: { id: string; models: Promise<TurnModels> } | undefined;
-	private reportSkill:
-		| { run: string; schedule: string; skill: SkillRevision; instructions: string }
-		| undefined;
+	private reportSkill: (ReportAttachment & { run: string; instructions: string }) | undefined;
 	private readonly transcript = new Transcript(this.ctx.storage.sql);
 	private readonly taskList = new TaskList(this.ctx.storage.kv);
 
@@ -311,7 +311,7 @@ export abstract class Chat extends Think<Env> {
 		return hub.resolveTurnModels();
 	}
 
-	private async attachedReportSkill(hub: Hub, run: string, instructions: string) {
+	private async attachedReportSkill(hub: Hub, run: string): Promise<ReportAttachment | undefined> {
 		const submission = run.startsWith("decision-continue:")
 			? await hub.continuationScheduleRun(this.conversation, run)
 			: run;
@@ -323,7 +323,28 @@ export abstract class Chat extends Think<Env> {
 		if (metadata?.origin !== "schedule" || metadata.skill === undefined) {
 			return;
 		}
-		return { run, schedule, skill: skillRevisionSchema.parse(metadata.skill), instructions };
+		return { schedule, skill: skillRevisionSchema.parse(metadata.skill) };
+	}
+
+	private async checkedReportSkill(attachment: ReportAttachment) {
+		const checked = await (await this.hub()).readReportSkill(attachment.skill);
+		if (checked.error) {
+			return {
+				error: `${REPORT_SKILL_FAILURE}${attachment.schedule}. ${checked.error} Reschedule the report with an active revision from /skills usage. If the old schedule is still listed, cancel it. To restore a skill, see /skills archived.`,
+			};
+		}
+		return checked;
+	}
+
+	async reportSkillRefusal(run: string) {
+		if (!run.startsWith("schedule:") && !run.startsWith("decision-continue:")) {
+			return;
+		}
+		const attachment =
+			this.reportSkill?.run === run
+				? this.reportSkill
+				: await this.attachedReportSkill(await this.hub(), run);
+		return attachment ? (await this.checkedReportSkill(attachment)).error : undefined;
 	}
 
 	override async onStart() {
@@ -415,7 +436,12 @@ export abstract class Chat extends Think<Env> {
 	}
 
 	override getActions(): ReturnType<Think<Env>["getActions"]> {
-		return bindActions({ env: this.env, conversation: this.conversation, hub: () => this.hub() });
+		return bindActions({
+			env: this.env,
+			conversation: this.conversation,
+			hub: () => this.hub(),
+			reportSkillRefusal: (run) => this.reportSkillRefusal(run),
+		});
 	}
 
 	protected localTools(capabilityReports: boolean): ToolSet {
@@ -476,9 +502,9 @@ export abstract class Chat extends Think<Env> {
 		}
 		const scanned = scanSkillSection(system);
 		const instructions = blockedInstruction(system) ? this.getSystemPrompt() : scanned;
-		this.reportSkill = requestId
-			? await this.attachedReportSkill(hub, requestId, instructions)
-			: undefined;
+		const attachment = requestId && (await this.attachedReportSkill(hub, requestId));
+		this.reportSkill =
+			attachment && requestId ? { ...attachment, run: requestId, instructions } : undefined;
 		const latest = messages.at(-1);
 		const wantsTaskList =
 			latest?.role === "user" &&
@@ -510,17 +536,14 @@ export abstract class Chat extends Think<Env> {
 		let instructions: string | undefined;
 		const attachment = this.reportSkill;
 		if (attachment?.run === this.currentRun()) {
-			const { schedule, skill } = attachment;
-			const checked = await (await this.hub()).readReportSkill(skill);
-			if ("error" in checked) {
-				throw new Error(
-					`${REPORT_SKILL_FAILURE}${schedule}. ${checked.error} Reschedule the report with an active revision from /skills usage. If the old schedule is still listed, cancel it. To restore a skill, see /skills archived.`,
-				);
+			const checked = await this.checkedReportSkill(attachment);
+			if (checked.error) {
+				throw new Error(checked.error);
 			}
 			instructions = [
 				attachment.instructions,
 				"Use this approved local skill for the scheduled report. Apply the usual tool permissions and approval requirements.",
-				JSON.stringify({ ...skill, ...checked }),
+				JSON.stringify({ ...attachment.skill, ...checked }),
 				"To read a listed reference, call skills with operation read_reference and the exact name, revision, and path above.",
 			].join("\n\n");
 		}
@@ -626,7 +649,17 @@ export abstract class Chat extends Think<Env> {
 		return instructions === undefined ? result : { ...result, instructions };
 	}
 
-	override beforeToolCall({ toolName, input }: Parameters<Think<Env>["beforeToolCall"]>[0]) {
+	override async beforeToolCall({
+		toolName,
+		input,
+		requestId,
+		abortSignal,
+	}: Parameters<Think<Env>["beforeToolCall"]>[0]) {
+		const refusal = requestId && (await this.reportSkillRefusal(requestId));
+		if (refusal) {
+			return { action: "block" as const, reason: refusal };
+		}
+		abortSignal?.throwIfAborted();
 		if (toolInputHasCredential(toolName, input)) {
 			return { action: "substitute" as const, input: {}, output: { error: CREDENTIAL_BLOCKED } };
 		}

@@ -23,7 +23,9 @@ export type ApprovalDecision = {
 	conversation: string;
 	decision: Exclude<State, "pending">;
 };
-type ApprovalTarget = Pick<Think<Env>, "approveExecution" | "rejectExecution">;
+type ApprovalTarget = Pick<Think<Env>, "approveExecution" | "rejectExecution"> & {
+	reportSkillRefusal?: (run: string) => Promise<string | undefined>;
+};
 type Row = {
 	id: string;
 	execution: string;
@@ -150,11 +152,26 @@ export class Approvals {
 	}
 
 	async apply({ execution, conversation, decision }: ApprovalDecision) {
-		if (!this.matchesDecision(conversation, execution, decision)) {
+		const row = this.decisionFor(conversation, execution);
+		if (row?.state !== decision) {
 			return;
 		}
 		const chat = await this.open(conversation);
 		if (decision === "approved") {
+			if (row.schedule_run && !chat.reportSkillRefusal) {
+				throw new Error("The scheduled report's attachment could not be checked.");
+			}
+			const refusal = row.schedule_run && (await chat.reportSkillRefusal?.(row.schedule_run));
+			if (refusal) {
+				await chat.rejectExecution(execution, refusal, { autoContinue: false });
+				await this.send(conversation, {
+					key: `approval-stale:${row.id}`,
+					kind: "alert",
+					text: `${refusal} The action awaiting approval was cancelled.`,
+				});
+				this.set(row.id, "rejected");
+				return;
+			}
 			await chat.approveExecution(execution);
 		} else if (decision === "rejected") {
 			await chat.rejectExecution(execution, "The owner rejected this action.");
@@ -188,7 +205,8 @@ export class Approvals {
 		this.sql.exec(`DELETE FROM mcp_approval_grants WHERE (scope IS NULL OR revoked = 1)
 			AND id NOT IN (SELECT id FROM approvals)`);
 		for (const { executionId, run, action, summary, input, mcp } of waiting) {
-			const attended = isAttended(run);
+			const scheduleRun = this.scheduleRun(conversation, run);
+			const attended = !scheduleRun && isAttended(run);
 			this.sql.exec(
 				`INSERT INTO approvals (id, execution, conversation, action, attended, created, expires, schedule_run)
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -200,7 +218,7 @@ export class Approvals {
 				attended ? OWNER_STARTED : 0,
 				now,
 				now + EXPIRES_MS,
-				this.scheduleRun(conversation, run) ?? null,
+				scheduleRun ?? null,
 			);
 			const row = this.sql
 				.exec<Row>("SELECT * FROM approvals WHERE execution = ?", executionId)
@@ -273,7 +291,12 @@ export class Approvals {
 		if (choice === "conversation" || choice === "always") {
 			const epoch = this.mcpEpoch(row.conversation);
 			const once = "This request supports one-time approval. Choose Approve once or Reject.";
-			if (row.attended !== OWNER_STARTED || row.action !== "mcp_ask" || epoch === undefined) {
+			if (
+				row.schedule_run ||
+				row.attended !== OWNER_STARTED ||
+				row.action !== "mcp_ask" ||
+				epoch === undefined
+			) {
 				return { text: once };
 			}
 			return this.storage.transactionSync(() => {

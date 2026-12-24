@@ -162,7 +162,11 @@ export function bindLocalTools(bindings: LocalBindings): ToolSet {
 	);
 }
 
-export function bindActions(bindings: ChatBindings): Actions {
+export function bindActions(
+	bindings: ChatBindings & {
+		reportSkillRefusal: (run: string) => Promise<string | undefined>;
+	},
+): Actions {
 	return Object.fromEntries(
 		capabilities.flatMap(({ actions }) =>
 			Object.entries(actions?.(bindings) ?? {}).map(([name, { config }]) => [
@@ -171,6 +175,12 @@ export function bindActions(bindings: ChatBindings): Actions {
 					...config,
 					async execute(...args: Parameters<typeof config.execute>) {
 						try {
+							const context = args[1];
+							const refusal = await bindings.reportSkillRefusal(context.requestId);
+							if (refusal) {
+								throw new Error(refusal);
+							}
+							context.signal.throwIfAborted();
 							return checkToolOutput(await config.execute(...args));
 						} catch (error) {
 							throw safeToolError(error);
