@@ -3,10 +3,12 @@ import { getAgentByName } from "agents";
 import { abortAllDurableObjects } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
+import { createModel } from "../src/model.ts";
 import type { ModelSelection } from "../src/model-settings.ts";
 import type { Meter } from "../src/runs.ts";
 import type { Reply } from "../src/telegram.ts";
 import {
+	ask,
 	askAfterRestart,
 	deliver,
 	fakeTelegram,
@@ -15,7 +17,7 @@ import {
 	spyOnGateway,
 	update,
 } from "./harness.ts";
-const usedModels = vi.hoisted(() => new Array<{ id?: string; effort: unknown }>());
+const usedModels = vi.hoisted(() => new Array<{ turn?: string; id?: string; effort: unknown }>());
 vi.mock("../src/model.ts", async () => {
 	const { createModel } = await import("./harness.ts");
 	return {
@@ -24,7 +26,9 @@ vi.mock("../src/model.ts", async () => {
 			return {
 				...fake,
 				doStream(options: Parameters<typeof fake.doStream>[0]) {
+					const user = options.prompt.findLast((message) => message.role === "user");
 					usedModels.push({
+						turn: user?.content.find((part) => part.type === "text")?.text,
 						id: selection?.primary,
 						effort: options.providerOptions?.anthropic?.effort,
 					});
@@ -234,27 +238,46 @@ it("keeps the model and effort across tool steps and picks up changes on the nex
 	);
 	vi.spyOn(env.AI, "models").mockResolvedValue([]);
 	await input("/resume main");
-	model.toolCalls.push({ toolName: "ls", input: { path: "/workspace" } });
-	model.hold = () => {
-		selected.resolve();
-		return pending.promise;
+	const toolTurn = "list the workspace for the menu test";
+	const nextTurn = "try the next turn";
+	model.respond = (prompt) => {
+		if (prompt.includes(nextTurn)) {
+			return "next reply";
+		}
+		if (!prompt.includes(toolTurn)) {
+			return "pong";
+		}
+		return prompt.slice(prompt.lastIndexOf(toolTurn)).includes('"toolName":"ls"')
+			? "workspace reply"
+			: { toolName: "ls", input: { path: "/workspace" } };
 	};
-	const turn = askAfterRestart(456, "use a tool", sent);
+	model.hold = (prompt) => {
+		if (prompt.includes(toolTurn)) {
+			selected.resolve();
+			return pending.promise;
+		}
+	};
+	const turn = ask(456, toolTurn, sent, "workspace reply");
+	await selected.promise;
 	try {
-		await selected.promise;
+		const recovered = await createModel(env, { admit: vi.fn(), settle: vi.fn() }).doStream({
+			prompt: [{ role: "user", content: [{ type: "text", text: "an interrupted turn" }] }],
+		});
+		await recovered.stream.cancel();
 		// An interrupted reply from the previous turn arrives while the model is waiting.
 		sent.push(JSON.stringify({ rich_message: { markdown: "pong" } }));
-		const menu = await input("/model primary");
-		await press(button(menu, chosen));
+		await press(button(await input("/model primary"), chosen));
 	} finally {
 		pending.resolve();
 	}
 	await turn;
-	expect(usedModels).toEqual([
-		{ id: env.ASSISTANT_MODEL, effort: env.ASSISTANT_EFFORT },
-		{ id: env.ASSISTANT_MODEL, effort: env.ASSISTANT_EFFORT },
+	expect(usedModels.filter((call) => call.turn === toolTurn)).toEqual([
+		{ turn: toolTurn, id: env.ASSISTANT_MODEL, effort: env.ASSISTANT_EFFORT },
+		{ turn: toolTurn, id: env.ASSISTANT_MODEL, effort: env.ASSISTANT_EFFORT },
 	]);
 	await input("/new named");
-	await askAfterRestart(457, "try the next turn", sent);
-	expect(usedModels.at(-1)).toEqual({ id: chosen, effort: undefined });
+	await ask(457, nextTurn, sent, "next reply");
+	expect(usedModels.filter((call) => call.turn === nextTurn)).toEqual([
+		{ turn: nextTurn, id: chosen, effort: undefined },
+	]);
 });
