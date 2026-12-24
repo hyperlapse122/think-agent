@@ -5,32 +5,40 @@ const effortSchema = z.enum(efforts);
 type Effort = z.infer<typeof effortSchema>;
 const modelId = z.string().regex(/^[\w./@:-]+$/u);
 const catalogProvider = z.enum(["primary", "fallback"]);
-const compactionModel = z.object({ id: modelId, provider: catalogProvider });
+const overrideModel = z.object({ id: modelId, provider: catalogProvider });
 const preferencesSchema = z.object({
 	primary: modelId.optional(),
 	fallback: modelId.nullable().optional(),
 	effort: effortSchema.nullable().optional(),
-	compaction: compactionModel.optional(),
+	compaction: overrideModel.optional(),
 	compactionRevision: z.string().optional(),
+	delegation: overrideModel.optional(),
+	delegationRevision: z.string().optional(),
 });
 type Preferences = z.infer<typeof preferencesSchema>;
-export type ModelSelection = {
-	primary: string;
-	provider?: "workers-ai";
-	fallback?: { id: string; tools: boolean };
-	effort?: Effort;
-	warnings: Array<string>;
-};
-
+export const modelSelectionSchema = z.object({
+	primary: z.string(),
+	provider: z.literal("workers-ai").optional(),
+	fallback: z.object({ id: z.string(), tools: z.boolean() }).optional(),
+	effort: effortSchema.optional(),
+	warnings: z.array(z.string()),
+});
+export type ModelSelection = z.infer<typeof modelSelectionSchema>;
 type Provider = z.infer<typeof catalogProvider>;
-type CompactionSelection = {
+export type ModelPurpose = "compaction" | "delegation";
+type ModelOverride = {
 	selection: ModelSelection;
 	revision: string;
-	saved?: z.infer<typeof compactionModel>;
+	saved?: z.infer<typeof overrideModel>;
 	warning?: string;
 };
-export type TurnModels = { foreground: ModelSelection; compaction: CompactionSelection };
+export type TurnModels = { foreground: ModelSelection; compaction: ModelOverride };
 type CatalogModel = { id: string; label: string; efforts?: Array<Effort>; tools?: boolean };
+
+export function eligibleModels(models: Array<CatalogModel>, purpose: ModelPurpose) {
+	return purpose === "delegation" ? models.filter(({ tools }) => tools) : models;
+}
+
 type Catalog = { models: Array<CatalogModel>; unavailable: boolean };
 const storageKey = "owner-model-settings";
 const support = z.object({ supported: z.boolean() }).nullish();
@@ -77,6 +85,7 @@ function fromClaude(model: z.infer<typeof claudeModel>): CatalogModel {
 	return {
 		id: model.id,
 		label: model.display_name,
+		tools: true,
 		efforts: effort?.supported ? efforts.filter((level) => effort[level]?.supported) : [],
 	};
 }
@@ -275,54 +284,89 @@ export class ModelSettings {
 
 	async resolveTurn(): Promise<TurnModels> {
 		const prefs = this.preferences();
-		const saved = prefs.compaction;
-		const [foreground, catalog] = await Promise.all([
-			this.resolve(prefs),
-			saved && this.catalog(saved.provider),
-		]);
-		const compaction: CompactionSelection = {
-			selection: foreground,
-			revision: prefs.compactionRevision ?? "",
-			saved,
-		};
-		if (saved) {
-			if (catalog?.models.some(({ id }) => id === saved.id)) {
-				compaction.selection = {
-					primary: saved.id,
-					provider: saved.provider === "fallback" ? "workers-ai" : undefined,
-					fallback: foreground.fallback,
-					warnings: [],
-				};
-			} else {
-				compaction.warning = `Compaction model ${saved.id} is unavailable. Using the conversation model for compaction.`;
-			}
-		}
-		return { foreground, compaction };
+		const foreground = this.resolve(prefs);
+		const compaction = await this.resolveOverride("compaction", prefs, foreground);
+		return { foreground: await foreground, compaction };
 	}
 
-	async changeCompaction(
+	async resolveMenu() {
+		const prefs = this.preferences();
+		const foreground = this.resolve(prefs);
+		const [selection, compaction, delegation] = await Promise.all([
+			foreground,
+			this.resolveOverride("compaction", prefs, foreground),
+			this.resolveOverride("delegation", prefs, foreground),
+		]);
+		return { selection, compaction, delegation };
+	}
+
+	async resolveDelegation() {
+		const prefs = this.preferences();
+		return (await this.resolveOverride("delegation", prefs, this.resolve(prefs))).selection;
+	}
+
+	private async resolveOverride(
+		purpose: ModelPurpose,
+		prefs: Preferences,
+		foreground: Promise<ModelSelection>,
+	): Promise<ModelOverride> {
+		const saved = prefs[purpose];
+		const [selection, catalog] = await Promise.all([
+			foreground,
+			saved && this.catalog(saved.provider),
+		]);
+		const revision = prefs[`${purpose}Revision`] ?? "";
+		if (!saved) {
+			return { selection, revision };
+		}
+		if (catalog && eligibleModels(catalog.models, purpose).some(({ id }) => id === saved.id)) {
+			return {
+				revision,
+				saved,
+				selection: {
+					primary: saved.id,
+					provider: saved.provider === "fallback" ? "workers-ai" : undefined,
+					fallback: selection.fallback,
+					warnings: [],
+				},
+			};
+		}
+		const label = purpose === "compaction" ? "Compaction" : "Delegation";
+		return {
+			selection,
+			revision,
+			saved,
+			warning: `${label} model ${saved.id} is unavailable. Using the conversation model for ${purpose}.`,
+		};
+	}
+
+	async changeOverride(
+		purpose: ModelPurpose,
 		value: string,
 		provider: string | undefined,
 		revision: string | undefined,
 	) {
 		const saved =
-			value === "default" ? undefined : compactionModel.safeParse({ id: value, provider });
+			value === "default" ? undefined : overrideModel.safeParse({ id: value, provider });
 		if (saved) {
 			if (
 				!saved.success ||
-				!(await this.catalog(saved.data.provider)).models.some(({ id }) => id === saved.data.id)
+				!eligibleModels((await this.catalog(saved.data.provider)).models, purpose).some(
+					({ id }) => id === saved.data.id,
+				)
 			) {
-				return "That compaction model is unavailable. Open /model to choose again.";
+				return `That ${purpose} model is unavailable. Open /model to choose again.`;
 			}
 		}
 		const prefs = this.preferences();
-		if (revision !== (prefs.compactionRevision ?? "")) {
-			return "The compaction setting has changed. Open /model to choose again.";
+		const revisionKey = `${purpose}Revision` as const;
+		if (revision !== (prefs[revisionKey] ?? "")) {
+			return `The ${purpose} setting has changed. Open /model to choose again.`;
 		}
 		this.kv.put(storageKey, {
 			...prefs,
-			compaction: saved?.data,
-			compactionRevision: crypto.randomUUID(),
+			[purpose]: saved?.data,
+			[revisionKey]: crypto.randomUUID(),
 		});
 	}
 
@@ -348,7 +392,10 @@ export class ModelSettings {
 
 	async change(action: string, value: string, primaryId?: string): Promise<string | undefined> {
 		if (action === "reset") {
-			this.kv.put(storageKey, { compactionRevision: crypto.randomUUID() });
+			this.kv.put(storageKey, {
+				compactionRevision: crypto.randomUUID(),
+				delegationRevision: crypto.randomUUID(),
+			});
 			return;
 		}
 		if ((action === "primary" || action === "fallback") && value === "default") {

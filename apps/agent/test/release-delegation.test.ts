@@ -47,7 +47,7 @@ const ownerInstruction = prompt.split("\n")[0];
 
 resetFakes();
 
-async function evaluate(id: number, fault?: Fault) {
+async function evaluate(id: number, fault?: Fault, dedicated?: string) {
 	const conversation = `dispatch-${id}`;
 	const parent = `messenger:telegram:message:telegram:42:42:${id}`;
 	const code = "DISPATCH-" + crypto.randomUUID().slice(0, 13).toUpperCase();
@@ -56,6 +56,7 @@ async function evaluate(id: number, fault?: Fault) {
 	const seen = new Set<Phase>();
 	const opened: Array<string> = [];
 	const switched = Promise.withResolvers<void>();
+	const assistant = await getAgentByName(exports.Assistant, "main");
 	const duration = 55_000;
 	const deadline = Date.now() + duration;
 	const signal = AbortSignal.timeout(duration);
@@ -125,6 +126,15 @@ async function evaluate(id: number, fault?: Fault) {
 	}
 
 	const gateway = spyOnGateway().mockImplementation(async (input, init) => {
+		const method = init?.method;
+		if (
+			!live &&
+			dedicated &&
+			method === "GET" &&
+			String(input).endsWith("/anthropic/v1/models?limit=100")
+		) {
+			return Response.json({ data: [{ id: dedicated, display_name: dedicated }], has_more: false });
+		}
 		requests++;
 		let check = "transport";
 		try {
@@ -138,7 +148,21 @@ async function evaluate(id: number, fault?: Fault) {
 			expect(endpoint.pathname).toMatch(/\/anthropic\/v1\/messages$/u);
 			expect(body.length).toBeLessThanOrEqual(40_000);
 
-			const payload = parseChoiceRequest(body);
+			const overrideRequest =
+				!live && dedicated
+					? z
+							.looseObject({ model: z.string(), system: z.unknown().optional() })
+							.parse(JSON.parse(body))
+					: undefined;
+			if (overrideRequest) {
+				const child = JSON.stringify(overrideRequest.system)?.includes(
+					"You do one task for a personal assistant",
+				);
+				expect(overrideRequest.model).toBe(child ? dedicated : choiceModel);
+			}
+			const payload = parseChoiceRequest(
+				overrideRequest ? JSON.stringify({ ...overrideRequest, model: choiceModel }) : body,
+			);
 			const recent = JSON.stringify(payload.messages.at(-1));
 			const tools = payload.tools.map(({ name }) => name).sort();
 			let phase: Phase;
@@ -216,10 +240,26 @@ async function evaluate(id: number, fault?: Fault) {
 	});
 
 	try {
+		if (!live && dedicated) {
+			vi.spyOn(env.AI, "models").mockResolvedValue([]);
+			const menu = await assistant.ownerInput(
+				"/model delegation",
+				"https://agent.test",
+				"evaluate",
+			);
+			const model =
+				typeof menu === "object" && menu.buttons.flat().find(({ text }) => text === dedicated);
+			expect(model).toBeTruthy();
+			if (model) {
+				const selected = await assistant.menuPress(model.callback_data, "https://agent.test");
+				expect(selected).toMatchObject({
+					text: expect.stringContaining(`Delegation: ${dedicated}`),
+				});
+			}
+		}
 		expect(await command(`/new ${conversation}`)).toContain("which is new");
 		assertion = "delivery";
 		expect((await deliver(update(id, prompt))).status).toBe(200);
-		const assistant = await getAgentByName(exports.Assistant, "main");
 		const getRun = (run: string) =>
 			runInDurableObject(
 				assistant,
@@ -280,7 +320,21 @@ async function evaluate(id: number, fault?: Fault) {
 		});
 		expect(finished.state).toBe("completed");
 		expect(finished.result).toContain(code);
-		expect(await getRun(child.run)).toMatchObject({ status: "completed", model: choiceModel });
+		expect(await getRun(child.run)).toMatchObject({
+			status: "completed",
+			model: dedicated ?? choiceModel,
+		});
+		if (dedicated) {
+			const usage = await runInDurableObject(assistant, (_, { storage }) =>
+				storage.sql
+					.exec(
+						"SELECT purpose, model, input, output FROM run_model_usage WHERE run_id = ?",
+						child.run,
+					)
+					.toArray(),
+			);
+			expect(usage).toEqual([{ purpose: "delegate", model: dedicated, input: 240, output: 32 }]);
+		}
 		assertion = "tool-evidence";
 		expect(JSON.parse(finished.evidence ?? "null")).toEqual({
 			calls: [{ tool: "web_fetch", outcome: "succeeded" }],
@@ -322,7 +376,8 @@ async function evaluate(id: number, fault?: Fault) {
 
 		assertion = "requests";
 		expect([...seen].sort()).toEqual([...phases].sort());
-		expect(gateway).toHaveBeenCalledTimes(phases.length);
+		expect(requests).toBe(phases.length);
+		expect(gateway).toHaveBeenCalledTimes(phases.length + (dedicated ? 1 : 0));
 		expect(opened).toEqual([url]);
 		expect(search).not.toHaveBeenCalled();
 		expect(browser).not.toHaveBeenCalled();
@@ -332,6 +387,17 @@ async function evaluate(id: number, fault?: Fault) {
 		assertion = rejection ?? assertion;
 	} finally {
 		switched.resolve();
+		if (!live && dedicated) {
+			const menu = await assistant.ownerInput("/model delegation", "https://agent.test", "clear");
+			if (typeof menu === "object") {
+				const clear = menu.buttons
+					.flat()
+					.find(({ text }) => text === "Follow the conversation model");
+				if (clear) {
+					await assistant.menuPress(clear.callback_data, "https://agent.test");
+				}
+			}
+		}
 		if (live) {
 			// oxlint-disable-next-line no-console -- The release workflow collects this summary.
 			console.log(
@@ -357,6 +423,9 @@ it("delivers one scoped delegate result to the originating owner conversation", 
 }, 65_000);
 
 if (!live) {
+	it("accounts for a dedicated model on a scoped delegated task", async () => {
+		expect(await evaluate(1507, undefined, "claude-delegation-fixture")).toBeNull();
+	}, 65_000);
 	it.each([
 		{ fault: "no-delegate", assertion: "delegation", id: 1501 },
 		{ fault: "no-child-read", assertion: "child-result", id: 1502 },

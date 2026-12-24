@@ -155,6 +155,7 @@ export class Assistant extends Chat implements Hub {
 	private readonly mcpApprovals = new McpApprovals(this.approvals, this.servers);
 	private readonly delegations = new Delegations(this.ctx.storage.sql, {
 		grants: this.grants,
+		selectModel: () => this.models.resolveDelegation(),
 		start: async (run, parent, input) => {
 			await this.clearAgentToolRuns({ olderThan: Date.now() - KEEP_DELEGATES_MS });
 			this.runs.start(run, "delegate", parent);
@@ -773,6 +774,10 @@ export class Assistant extends Chat implements Hub {
 
 	async resolveModels() {
 		return this.models.resolve();
+	}
+
+	async delegationModel(run: string) {
+		return this.delegations.modelFor(run, () => this.resolveModels());
 	}
 
 	async resolveTurnModels() {
