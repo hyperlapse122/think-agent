@@ -142,6 +142,14 @@ Each task shows up to 32 actual tool executions in start order. An execution can
 
 The record contains tool names and outcomes. It excludes tool inputs, outputs, error details, and file changes. Delegates remain read-only. File mutation evidence is tracked separately in [#84](https://github.com/hyperlapse122/think-agent/issues/84).
 
+### Attach a skill to a delegated task
+
+In a conversation you start, ask the assistant to use an approved local skill for a specific background task. For example, ask “Use the packing-check skill for the parcel lookup and return the code as JSON.” To choose the exact revision yourself, include its ID from `/skills usage`. The assistant sends `{task, skill: {name, revision}}` to `delegate` and can add `resultSchema` to the same entry.
+
+The child gets that revision's procedure and can open its listed references on demand. A local skill can have up to four reference files of up to 4,000 characters each. The skill grants no URLs or tool permissions. The task keeps the model and budget assigned to the batch and adds one use in `/skills usage` when its first model request is admitted.
+
+Editing, undoing or archiving the skill invalidates a running task's binding. Restoring it creates a fresh revision. An unavailable, unsafe or unapproved revision fails that task while valid siblings continue. Check `/status delegates ID` for the failure and any recorded tool executions, then start a new task with the current approved revision. Use `/stop` to cancel work.
+
 ## Character
 
 `SOUL.md` says who the agent is: its character, tone and principles. All conversations share it. To change it, tell the agent how it should be, for example "Be more direct". The agent rewrites the file and tells you so in a separate message. Only an answer to your own message can do that, never a monitor, an event or a scheduled run.
