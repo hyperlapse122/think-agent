@@ -22,12 +22,14 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 
 Send `/doctor` in the owner's private Telegram chat. The report shows which bindings and Worker secrets are configured and omits secret values and upstream error text.
 
+The command checks the selected conversation model and each effective fallback in order. It uses provider metadata and makes no model generations. Owner choices in `/model` take precedence over the deployment defaults. An empty list or a list containing only the selected primary displays `Model fallback: disabled`.
+
 | What you see | What it means and what to do |
 | --- | --- |
 | Binding or secret is `configured` | The Worker has a value. If a required binding or secret is `unavailable`, restore it in the deployment settings and redeploy. |
 | Second Brain is `unavailable` | The Worker could not read the service catalog. Check the service binding and the Second Brain Worker. If memory is `disabled`, set `MEMORY_ENABLED=true` and redeploy to enable it. |
 | A model is `reachable` | Its provider returned model metadata. The command stops at the catalog. Use the [deployment smoke check](#deployment-smoke-check) to verify that the deployment's primary model returns an answer and that Exa search works. |
-| A model is `unavailable` | Check the AI binding and AI Gateway credentials for the primary model, then check the selected models in `/model`. A disabled Workers AI fallback can be enabled in `/model`. |
+| A model is `unavailable` | Check AI Gateway for Anthropic routes or the AI binding for Workers AI routes, then check the selected models in `/model`. |
 | An MCP server is `reachable` | The last recorded connection was ready. `/doctor` reads this snapshot without contacting the server. If the server is `unavailable` or its state is `unknown`, use `/mcp reconnect NAME`. Use `/mcp enable NAME` for a disabled server. |
 | A search or speech provider is `unknown` | `/doctor` cannot verify the provider key stored in AI Gateway. Check that key if the provider fails. |
 

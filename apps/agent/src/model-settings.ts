@@ -30,6 +30,7 @@ export const modelSelectionSchema = z.object({
 	warnings: z.array(z.string()),
 });
 export type ModelSelection = z.infer<typeof modelSelectionSchema>;
+export type ModelTarget = { provider: "anthropic" | "workers-ai"; id: string };
 type Provider = z.infer<typeof catalogProvider>;
 export const modelPurposes = {
 	compaction: { label: "Compaction", requiresTools: false },
@@ -126,13 +127,15 @@ export function deploymentModels(env: Env): ModelSelection {
 	};
 }
 
-export function fallbackRoutes(selection: ModelSelection) {
+export function fallbackRoutes(env: Env, selection: ModelSelection) {
 	const routes =
 		selection.fallbacks ??
 		(selection.fallback ? [{ provider: "workers-ai" as const, ...selection.fallback }] : []);
 	const primaryProvider = selection.provider ?? "anthropic";
 	return routes.filter(
-		({ provider, id }) => provider !== primaryProvider || id !== selection.primary,
+		({ provider, id }) =>
+			(provider !== primaryProvider || id !== selection.primary) &&
+			(!selection.fallbacks || Object.hasOwn(env.MODEL_PRICES, id)),
 	);
 }
 
@@ -158,23 +161,19 @@ async function anthropic(env: Env, path: string, params?: URLSearchParams) {
 	return response.json();
 }
 
-export function diagnosticModelProbes(
-	env: Env,
-	primary = env.ASSISTANT_MODEL,
-	fallback = env.ASSISTANT_FALLBACK_MODEL,
-) {
-	return {
-		primary: async () => {
-			const model = claudeModel.parse(await anthropic(env, "/" + encodeURIComponent(primary)));
-			return model.lifecycle !== "retired";
-		},
-		fallback: fallback
-			? async () => {
-					const models = await env.AI.models({ search: fallback, task: "Text Generation" });
-					return models.some(({ name }) => name === fallback);
-				}
-			: undefined,
-	};
+export async function modelMetadataAvailable(env: Env, { provider, id }: ModelTarget) {
+	if (!env.AI) {
+		return false;
+	}
+	if (provider === "workers-ai") {
+		const models = await env.AI.models({ search: id, task: "Text Generation" });
+		return models.some(({ name }) => name === id);
+	}
+	if (!env.AI_GATEWAY_ID) {
+		return false;
+	}
+	const model = claudeModel.parse(await anthropic(env, "/" + encodeURIComponent(id)));
+	return model.lifecycle !== "retired";
 }
 
 export class ModelSettings {
@@ -187,15 +186,6 @@ export class ModelSettings {
 
 	private preferences(): Preferences {
 		return preferencesSchema.catch({}).parse(this.kv.get(storageKey));
-	}
-
-	diagnosticProbes() {
-		const prefs = this.preferences();
-		return diagnosticModelProbes(
-			this.env,
-			prefs.primary,
-			prefs.fallback === null ? "" : prefs.fallback,
-		);
 	}
 
 	private async claudeCatalog() {
@@ -504,7 +494,7 @@ export class ModelSettings {
 	}
 
 	describe(selection: ModelSelection) {
-		const routes = fallbackRoutes(selection).map(({ id }) => this.priceLabel(id));
+		const routes = fallbackRoutes(this.env, selection).map(({ id }) => this.priceLabel(id));
 		return [
 			`Model: ${this.priceLabel(selection.primary)}`,
 			`Fallback: ${routes.join(" → ") || "Off"}`,

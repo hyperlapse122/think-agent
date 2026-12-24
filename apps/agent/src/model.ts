@@ -37,13 +37,10 @@ export function createModel(
 		? gateway.languageModel(selection.primary)
 		: primaryModel(gateway, selection.primary);
 	return routeModel(model, {
-		fallbacks: fallbackRoutes(selection)
-			.filter(({ id }) => !selection.fallbacks || Object.hasOwn(env.MODEL_PRICES, id))
-			.map(({ id, provider, tools }) => ({
-				model:
-					provider === "workers-ai" ? gateway.languageModel(id) : anthropicFallback(gateway, id),
-				capabilities: new Set(tools ? ["tools"] : []),
-			})),
+		fallbacks: fallbackRoutes(env, selection).map(({ id, provider, tools }) => ({
+			model: provider === "workers-ai" ? gateway.languageModel(id) : anthropicFallback(gateway, id),
+			capabilities: new Set(tools ? ["tools"] : []),
+		})),
 		maxOutputTokens: env.ASSISTANT_MAX_OUTPUT_TOKENS
 			? Number(env.ASSISTANT_MAX_OUTPUT_TOKENS)
 			: undefined,
