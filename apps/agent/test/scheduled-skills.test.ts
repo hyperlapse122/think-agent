@@ -461,3 +461,51 @@ it("rechecks the skill when an action starts after the approval check", async ()
 		}
 	});
 });
+
+it("runs a paused report in its saved conversation with schedule-only authority", async () => {
+	const sent = fakeTelegram();
+	const conversation = "manual-depot-reports";
+	expect(await command(`/new ${conversation}`)).toContain(conversation);
+	const skill = await approve(sent, "manual-inspection");
+	const id = jobId(
+		await schedule(sent, {
+			when: "every weekday at 08:00",
+			text: "Inspect yesterday's transfer",
+			skill,
+		}),
+	);
+	await command("/resume main");
+	expect(await command(`/reminders edit ${id} Inspect today's transfer`)).toContain("Updated");
+	expect(await command(`/reminders pause ${id}`)).toContain("Paused");
+
+	const report =
+		"The owner requested a manual run of a scheduled report. Request: Inspect today's transfer";
+	const prompts = () => model.prompts.filter((prompt) => prompt.includes(report));
+	model.respond = (prompt) => {
+		if (prompt.includes(report)) {
+			return prompts().length === 1
+				? { toolName: "cancel_reminder", input: { id } }
+				: "Manual depot inspection ready";
+		}
+	};
+	expect(await command(`/reminders run ${id}`)).toContain("Queued a manual run");
+	await vi.waitFor(
+		() => expect(sent.join()).toContain(`[${conversation}] Manual depot inspection ready`),
+		{ timeout: 8000 },
+	);
+	expect(systemPrompt(prompts()[0])).toContain(procedure);
+	expect(prompts()[1]).toContain("Only a turn started by the owner can change reminders");
+	expect(await command("/reminders")).toContain(`${id} · Paused scheduled report`);
+	await vi.waitFor(async () => {
+		const history = await command(`/status jobs ${id}`);
+		expect(history).toContain(`Execution: completed · chat ${conversation}`);
+		expect(history).toContain("Delivery: accepted by Telegram");
+		expect(history).toContain("Manual runs");
+	});
+	expect(prompts()).toHaveLength(2);
+
+	expect(await command(`/skills archive ${skill.revision}`)).toContain("Archived");
+	expect(await command(`/reminders run ${id}`)).toContain("Queued a manual run");
+	await vi.waitFor(() => expect(sent.join()).toContain("The attached skill is archived"));
+	expect(prompts()).toHaveLength(2);
+});

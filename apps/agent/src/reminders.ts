@@ -48,15 +48,22 @@ const inputSchema = z.object({
 		),
 });
 
-export type Reminder = Pick<z.infer<typeof inputSchema>, "text" | "mode" | "skill"> & {
+export const manualReminderSchema = inputSchema.pick({ mode: true, skill: true }).extend({
+	text: z.string(),
+	conversation: z.string().optional(),
+});
+
+export type Reminder = z.infer<typeof manualReminderSchema> & {
 	dueAt?: string;
-	/** Where a report runs. */
-	conversation?: string;
 };
 export type ScheduledReport = { origin: "schedule"; skill?: Reminder["skill"] };
 
 export function reminderOccurrence(id: string, at: number) {
 	return `${id}:${Math.floor(at / 1000)}`;
+}
+
+export function manualReminderOccurrence(id: string, request: number) {
+	return `${id}:manual:${request}`;
 }
 
 export async function dispatchReminder(
@@ -72,17 +79,21 @@ export async function dispatchReminder(
 		) => Promise<void>;
 		message: (message: Outgoing) => Promise<boolean>;
 	},
+	request?: number,
 ) {
 	// The scheduler keeps the original time through an outage. A day later it's no reminder.
 	if (Date.now() - at > MISSED_AFTER_MS) {
 		return "expired";
 	}
-	const occurrence = reminderOccurrence(id, at);
+	const occurrence =
+		request === undefined ? reminderOccurrence(id, at) : manualReminderOccurrence(id, request);
 	if (mode === "report") {
 		await host.report(
 			conversation,
 			`schedule:${occurrence}`,
-			`A scheduled report is due. Request: ${text}`,
+			request === undefined
+				? `A scheduled report is due. Request: ${text}`
+				: `The owner requested a manual run of a scheduled report. Request: ${text}`,
 			{
 				origin: "schedule",
 				...(skill && { skill }),

@@ -125,6 +125,7 @@ export default defineConfig({
 						"test/scheduled-skills.test.ts",
 						"test/recurring-reminders.test.ts",
 						"test/reminder-edits.test.ts",
+						"test/manual-reminders.test.ts",
 						"test/skill-consolidation.test.ts",
 						"test/learn.test.ts",
 						"test/client.test.ts",
