@@ -27,7 +27,8 @@ import { modelOptions } from "./model-settings.ts";
 import type { BackgroundModelRun, TurnModels } from "./model-settings.ts";
 import type { Meter, ModelUsage } from "./runs.ts";
 import { Memory } from "./second-brain.ts";
-import { pinReportSkillRead, skillRevisionSchema } from "./skills.ts";
+import type { ScheduledReport } from "./reminders.ts";
+import { ReportSkill } from "./report-skill.ts";
 import type { SkillRevision, Skills } from "./skills.ts";
 import { Soul, soulBlock } from "./soul.ts";
 import { requestsTaskList, TaskList } from "./task-list.ts";
@@ -143,11 +144,7 @@ function scanCompaction(messages: Array<SessionMessage>) {
 /** The conversation that the Assistant holds itself. It always exists. */
 export const MAIN = "main";
 
-export type BackgroundTurn = { origin: "monitor" } | { origin: "schedule"; skill?: SkillRevision };
-
-export const REPORT_SKILL_FAILURE = "Skipped scheduled report ";
-
-type ReportAttachment = { schedule: string; skill: SkillRevision };
+export type BackgroundTurn = { origin: "monitor" } | ScheduledReport;
 
 /** The prompt's context blocks whose text comes from the shared tools. */
 export type Blocks = Record<"codemode" | "second_brain" | "skills", string>;
@@ -267,7 +264,11 @@ export abstract class Chat extends Think<Env> {
 	private memory: Memory | undefined;
 	private capabilitySource: string | undefined;
 	private turnModels: { id: string; models: Promise<TurnModels> } | undefined;
-	private reportSkill: (ReportAttachment & { run: string; instructions: string }) | undefined;
+	private readonly reportSkill = new ReportSkill({
+		metadata: async (run) => (await this.inspectSubmission(run))?.metadata,
+		continuation: async (run) => (await this.hub()).continuationScheduleRun(this.conversation, run),
+		read: async (skill) => (await this.hub()).readReportSkill(skill),
+	});
 	private readonly transcript = new Transcript(this.ctx.storage.sql);
 	private readonly taskList = new TaskList(this.ctx.storage.kv);
 
@@ -311,40 +312,8 @@ export abstract class Chat extends Think<Env> {
 		return hub.resolveTurnModels();
 	}
 
-	private async attachedReportSkill(hub: Hub, run: string): Promise<ReportAttachment | undefined> {
-		const submission = run.startsWith("decision-continue:")
-			? await hub.continuationScheduleRun(this.conversation, run)
-			: run;
-		const schedule = submission && /^schedule:([\w-]+):\d+$/u.exec(submission)?.[1];
-		if (!submission || !schedule) {
-			return;
-		}
-		const metadata = (await this.inspectSubmission(submission))?.metadata;
-		if (metadata?.origin !== "schedule" || metadata.skill === undefined) {
-			return;
-		}
-		return { schedule, skill: skillRevisionSchema.parse(metadata.skill) };
-	}
-
-	private async checkedReportSkill(attachment: ReportAttachment) {
-		const checked = await (await this.hub()).readReportSkill(attachment.skill);
-		if (checked.error) {
-			return {
-				error: `${REPORT_SKILL_FAILURE}${attachment.schedule}. ${checked.error} Reschedule the report with an active revision from /skills usage. If the old schedule is still listed, cancel it. To restore a skill, see /skills archived.`,
-			};
-		}
-		return checked;
-	}
-
 	async reportSkillRefusal(run: string) {
-		if (!run.startsWith("schedule:") && !run.startsWith("decision-continue:")) {
-			return;
-		}
-		const attachment =
-			this.reportSkill?.run === run
-				? this.reportSkill
-				: await this.attachedReportSkill(await this.hub(), run);
-		return attachment ? (await this.checkedReportSkill(attachment)).error : undefined;
+		return this.reportSkill.refusal(run);
 	}
 
 	override async onStart() {
@@ -502,9 +471,7 @@ export abstract class Chat extends Think<Env> {
 		}
 		const scanned = scanSkillSection(system);
 		const instructions = blockedInstruction(system) ? this.getSystemPrompt() : scanned;
-		const attachment = requestId && (await this.attachedReportSkill(hub, requestId));
-		this.reportSkill =
-			attachment && requestId ? { ...attachment, run: requestId, instructions } : undefined;
+		await this.reportSkill.begin(requestId, instructions);
 		const latest = messages.at(-1);
 		const wantsTaskList =
 			latest?.role === "user" &&
@@ -533,20 +500,7 @@ export abstract class Chat extends Think<Env> {
 	}
 
 	override async beforeStep({ messages }: Parameters<Think<Env>["beforeStep"]>[0]) {
-		let instructions: string | undefined;
-		const attachment = this.reportSkill;
-		if (attachment?.run === this.currentRun()) {
-			const checked = await this.checkedReportSkill(attachment);
-			if (checked.error) {
-				throw new Error(checked.error);
-			}
-			instructions = [
-				attachment.instructions,
-				"Use this approved local skill for the scheduled report. Apply the usual tool permissions and approval requirements.",
-				JSON.stringify({ ...attachment.skill, ...checked }),
-				"To read a listed reference, call skills with operation read_reference and the exact name, revision, and path above.",
-			].join("\n\n");
-		}
+		const instructions = await this.reportSkill.instructions(this.currentRun());
 		const suspect = messages.some(
 			(message) =>
 				message.role === "assistant" &&
@@ -663,8 +617,8 @@ export abstract class Chat extends Think<Env> {
 		if (toolInputHasCredential(toolName, input)) {
 			return { action: "substitute" as const, input: {}, output: { error: CREDENTIAL_BLOCKED } };
 		}
-		if (toolName === "skills" && this.reportSkill?.run === this.currentRun()) {
-			return pinReportSkillRead(input, this.reportSkill.skill);
+		if (toolName === "skills") {
+			return this.reportSkill.pinRead(this.currentRun(), input);
 		}
 		if (toolName === "mcp_ask") {
 			// Think keeps the original input in model history. Give the approval hook its own copy.

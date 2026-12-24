@@ -21,6 +21,7 @@ import { smokeCheck } from "../src/smoke.ts";
 import { TaskList } from "../src/task-list.ts";
 import { TranscriptSmoke } from "../src/transcript-smoke.ts";
 import { Transcript } from "../src/transcript.ts";
+import { UrlGrants } from "../src/web.ts";
 import { spyOnGateway } from "./harness.ts";
 import { fixtureResponse } from "./release-fixture.ts";
 
@@ -795,6 +796,7 @@ it("rejects unauthorized and stale skills probes before touching scratch storage
 	const scratch = exports.SkillSmoke.getByName("skills-smoke");
 	await runInDurableObject(scratch, async (_, { storage }) => {
 		await storage.put("interrupted", "synthetic");
+		storage.sql.exec("CREATE TABLE delegations (synthetic_marker TEXT)");
 		await storage.setAlarm(Date.now() + 60_000);
 	});
 	try {
@@ -810,16 +812,65 @@ it("rejects unauthorized and stale skills probes before touching scratch storage
 		expect(await scratch.run("stale")).toBe(false);
 		await runInDurableObject(scratch, async (_, { storage }) => {
 			expect(await storage.get("interrupted")).toBe("synthetic");
+			expect(
+				storage.sql.exec("SELECT name FROM sqlite_master WHERE name = 'delegations'").one(),
+			).toEqual({ name: "delegations" });
 		});
 		expect(await runDurableObjectAlarm(scratch)).toBe(true);
 		await runInDurableObject(scratch, async (_, { storage }) => {
 			expect(await storage.list()).toEqual(new Map());
 			expect(await storage.getAlarm()).toBeNull();
+			expect(
+				storage.sql.exec("SELECT name FROM sqlite_master WHERE name = 'delegations'").toArray(),
+			).toEqual([]);
 		});
 	} finally {
 		await runInDurableObject(scratch, async (_, { storage }) => storage.deleteAll());
 	}
 });
+
+it.each(["scheduled report drops reference paths", "delegation grants an attachment URL"] as const)(
+	"fails the skills probe when a %s",
+	async (fault) => {
+		const readReportSkill = Skills.prototype.readReportSkill;
+		const within = UrlGrants.prototype.within;
+		const regression =
+			fault === "scheduled report drops reference paths"
+				? vi.spyOn(Skills.prototype, "readReportSkill").mockImplementation(function (
+						this: Skills,
+						binding,
+					) {
+						const result = readReportSkill.call(this, binding);
+						return result.error === undefined ? { ...result, references: [] } : result;
+					})
+				: vi.spyOn(UrlGrants.prototype, "within").mockImplementation(function (
+						this: UrlGrants,
+						input,
+					) {
+						return [...within.call(this, input), "https://attachment.invalid/packing"];
+					});
+		const response = await smoke("client-secret", env.RELEASE_SHA, "skills");
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({
+			release: env.RELEASE_SHA,
+			checks: { skills: "failed" },
+		});
+		await runInDurableObject(
+			exports.SkillSmoke.getByName("skills-smoke"),
+			async (_, { storage }) => {
+				expect(await storage.list()).toEqual(new Map());
+				expect(await storage.getAlarm()).toBeNull();
+				expect(
+					storage.sql
+						.exec("SELECT name FROM sqlite_master WHERE name IN ('allowed_urls', 'delegations')")
+						.toArray(),
+				).toEqual([]);
+			},
+		);
+		regression.mockRestore();
+		expect((await smoke("client-secret", env.RELEASE_SHA, "skills")).status).toBe(200);
+	},
+);
 
 it("fails the skills probe if owner review omits package content and clears the fixture", async () => {
 	const ownerCommand = Skills.prototype.ownerCommand;
