@@ -689,6 +689,7 @@ it("reports a transcript RPC rejection without exposing the error", async () => 
 		},
 	});
 	const response = await smokeCheck(request, env, {
+		events: unexpectedFixture,
 		checkpoints: unexpectedFixture,
 		transcript: () => Promise.reject(new Error("private RPC failure")),
 		conversations: unexpectedFixture,
