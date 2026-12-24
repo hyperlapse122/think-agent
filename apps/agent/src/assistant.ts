@@ -721,7 +721,7 @@ export class Assistant extends Chat implements Hub {
 		const limit = Number(this.env.SKILL_REVIEW_TOKEN_BUDGET);
 		const epoch = this.approvals.mcpEpoch(conversation);
 		if (
-			!(limit > 0) ||
+			!this.models.reviewEnabled ||
 			epoch === undefined ||
 			!this.runs.claimSkillReview(requestId) ||
 			this.skillReview
@@ -746,8 +746,8 @@ export class Assistant extends Chat implements Hub {
 			) {
 				return;
 			}
-			const selection = await this.resolveModels();
-			if (sourceChanged()) {
+			const { selection } = await this.models.resolveReview();
+			if (!selection || sourceChanged()) {
 				return;
 			}
 			const run = `review:${requestId}`;
@@ -759,7 +759,7 @@ export class Assistant extends Chat implements Hub {
 						const model = createModel(
 							this.env,
 							this.runs.skillReviewMeter(run, limit),
-							{ ...selection, fallback: undefined, fallbacks: undefined },
+							selection,
 							"skill review",
 						);
 						const draft = await draftLearnedSkill(model, source, signal);
@@ -952,10 +952,13 @@ export class Assistant extends Chat implements Hub {
 		const { waiting, failed, uncertain, oldestWaitS } = this.deliveries.summary();
 		const delegated = this.delegations.runningCount();
 		const monitors = this.monitors.list();
+		const foreground = this.resolveModels();
+		const [selection, review] = await Promise.all([foreground, this.models.resolveReview()]);
 		return [
 			statusRelease(this.env.RELEASE_SHA),
 			`Conversation: ${this.conversations.active()}, of ${this.conversations.names().length}`,
-			this.models.describe(await this.resolveModels()),
+			this.models.describe(selection),
+			this.models.describeReview(review),
 			`Deliveries: ${waiting} waiting (oldest ${oldestWaitS}s), ${failed} failed, ${uncertain} uncertain`,
 			`Approvals waiting: ${this.approvals.pending().length}`,
 			`Delegated tasks running: ${delegated}`,
