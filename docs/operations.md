@@ -15,7 +15,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/approvals` | Lists open approvals. Add `approve ID` or `reject ID` |
 | `/browser` | See [Browser sessions](#browser-sessions) |
 | `/soul` | See [Character](#character) |
-| `/skills`, `/mcp` | See [Extensions](extensions.md) |
+| `/skills`, `/learn`, `/mcp` | See [Extensions](extensions.md) |
 
 ## Diagnose the deployment
 

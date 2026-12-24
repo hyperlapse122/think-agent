@@ -14,6 +14,8 @@ export const model = {
 	answer: "pong" as string | Array<string>,
 	prompts: [] as Array<string>,
 	backgroundAnswer: "background result",
+	backgroundHold: undefined as Promise<void> | undefined,
+	backgroundError: undefined as Error | undefined,
 	background: [] as Array<{ prompt: string; tools: number; maxOutputTokens?: number }>,
 	tools: [] as Array<Array<string>>,
 	// The model calls these, one per step, before it answers.
@@ -59,6 +61,10 @@ function fakeModel() {
 				tools: tools?.length ?? 0,
 				maxOutputTokens,
 			});
+			await model.backgroundHold;
+			if (model.backgroundError) {
+				throw model.backgroundError;
+			}
 			return {
 				content: [{ type: "text", text: model.backgroundAnswer }],
 				finishReason: { unified: "stop", raw: "end_turn" },
@@ -256,6 +262,8 @@ export function resetFakes() {
 		model.answer = "pong";
 		model.background.length = 0;
 		model.backgroundAnswer = "background result";
+		model.backgroundHold = undefined;
+		model.backgroundError = undefined;
 		model.tools.length = 0;
 		model.toolCalls.length = 0;
 		model.respond = undefined;

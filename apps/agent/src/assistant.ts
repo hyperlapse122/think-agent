@@ -31,6 +31,13 @@ import type { TurnAccess } from "./dispatch-policy.ts";
 import { doctorReport } from "./doctor.ts";
 import { EventLog } from "./events.ts";
 import type { OwnerEvent } from "./events.ts";
+import {
+	draftLearnedSkill,
+	learningRefusal,
+	learnSource,
+	prepareLearningProposal,
+	readLearningSource,
+} from "./learn.ts";
 import { Menus } from "./menus.ts";
 import { migrate } from "./migrate.ts";
 import { OAuthError } from "@modelcontextprotocol/client";
@@ -187,7 +194,10 @@ export class Assistant extends Chat implements Hub {
 			await this.delegations.drop(name);
 			await this.browsers.drop(name);
 		},
-		reset: (name, clear) => this.mcpApprovals.reset(name, clear),
+		reset: (name, clear) => {
+			this.cancelLearningFrom(name);
+			return this.mcpApprovals.reset(name, clear);
+		},
 		erase: (name) => {
 			this.approvals.drop(name);
 			return this.dynamicAgents.delete(Conversation, name);
@@ -451,6 +461,7 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	override async clearMessages() {
+		this.cancelLearningFrom(MAIN);
 		await this.mcpApprovals.reset(MAIN, () => super.clearMessages());
 	}
 
@@ -572,6 +583,7 @@ export class Assistant extends Chat implements Hub {
 					"doctor.md",
 				);
 			case "/stop": {
+				this.learning?.controller.abort();
 				this.cancelAllChats();
 				// A conversation that doesn't start must not keep the others running.
 				await Promise.allSettled(
@@ -600,6 +612,11 @@ export class Assistant extends Chat implements Hub {
 					: (await this.open(this.conversations.active())).taskProgress();
 			case "/browser":
 				return this.browsers.ownerCommand(text);
+			case "/learn":
+				return this.replyOrFile(
+					await this.learn(text.trim().slice(name.length).trim(), message),
+					"skill.md",
+				);
 			case "/skills": {
 				const reply =
 					action === "add" ? await this.skills.add(id ?? "") : this.skills.ownerCommand(text);
@@ -615,6 +632,91 @@ export class Assistant extends Chat implements Hub {
 			}
 			default:
 				return this.replyOrFile(await this.ownerStatus(), "status.txt");
+		}
+	}
+
+	private learning?: { conversation?: string; controller: AbortController };
+
+	private cancelLearningFrom(conversation: string) {
+		if (this.learning?.conversation === conversation) {
+			this.learning.controller.abort();
+		}
+	}
+
+	private async learn(input: string, message?: string) {
+		const source =
+			input === "conversation"
+				? { kind: "conversation" as const, ...this.conversations.selection() }
+				: learnSource(input, this.env);
+		if ("error" in source) {
+			return source.error;
+		}
+		if (this.learning) {
+			return "A /learn command is already running. Wait for its reply, then try again.";
+		}
+		const controller = new AbortController();
+		const { signal } = controller;
+		this.learning = {
+			controller,
+			conversation: source.kind === "conversation" ? source.name : undefined,
+		};
+		const sourceChanged = () =>
+			signal.aborted ||
+			(source.kind === "conversation" && this.conversations.selection().opened !== source.opened);
+		try {
+			return await this.skills.importProposal(
+				async () => {
+					const data =
+						source.kind === "conversation"
+							? { text: await (await this.open(source.name)).learningText(), skill: false }
+							: await readLearningSource(source, this.workspace, signal);
+					return prepareLearningProposal(data, this.env, (text) =>
+						this.draftLearning(text, signal, sourceChanged, message),
+					);
+				},
+				{
+					stale: "The skill changed while /learn was running. Run /learn again.",
+					sourceChanged,
+					scan: (text) => learningRefusal(text, this.env),
+				},
+			);
+		} catch {
+			return "Could not learn from that source. Run /learn again or choose a text file.";
+		} finally {
+			this.learning = undefined;
+		}
+	}
+
+	private async draftLearning(
+		text: string,
+		signal: AbortSignal,
+		sourceChanged: () => boolean,
+		message?: string,
+	) {
+		const run = `learn:${message ?? crypto.randomUUID()}`;
+		if (this.runs.get(run)) {
+			return { error: "This message already started a learning run. See /skills pending." };
+		}
+		const selection = await this.resolveModels();
+		if (sourceChanged()) {
+			return { error: "The learning source changed. Run /learn again." };
+		}
+		this.runs.start(run, "other");
+		let status: "completed" | "error" = "error";
+		try {
+			const model = createModel(
+				this.env,
+				this.runs.meter(run),
+				{ ...selection, fallback: undefined },
+				"skill learning",
+			);
+			const proposal = await draftLearnedSkill(model, text, signal);
+			if ("text" in proposal) {
+				status = "completed";
+			}
+			return proposal;
+		} finally {
+			this.runs.finish(run, signal.aborted ? "aborted" : status);
 		}
 	}
 

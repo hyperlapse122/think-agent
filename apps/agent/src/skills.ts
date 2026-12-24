@@ -386,13 +386,43 @@ export class Skills {
 		) {
 			return CREDENTIAL_BLOCKED;
 		}
+		return this.importProposal(
+			async () => {
+				try {
+					const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+					const text = new TextDecoder().decode(await boundedBody(response, MAX_FILE_CHARS * 4));
+					return {
+						text,
+						reason: `The owner added ${url.href}. Only this file is imported, not files it refers to.`,
+					};
+				} catch {
+					return { error: "I couldn't read that file. It may be missing or too large." };
+				}
+			},
+			{ stale: "The skill changed during the download. Run /skills add again." },
+		);
+	}
+
+	async importProposal(
+		load: () => Promise<{ text: string; reason: string } | { error: string }>,
+		options: {
+			stale: string;
+			sourceChanged?: () => boolean;
+			scan?: (text: string) => string | undefined;
+		},
+	) {
 		const beforeImport = new Map(latest(this.state()).map(({ name, id }) => [name, id]));
-		let text: string;
-		try {
-			const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
-			text = new TextDecoder().decode(await boundedBody(response, MAX_FILE_CHARS * 4));
-		} catch {
-			return "I couldn't read that file. It may be missing or too large.";
+		const source = await load();
+		if (options.sourceChanged?.()) {
+			return "The learning source changed. Run /learn again.";
+		}
+		if ("error" in source) {
+			return source.error;
+		}
+		const { text, reason } = source;
+		const sourceRefused = options.scan?.(text);
+		if (sourceRefused) {
+			return sourceRefused;
 		}
 		if (containsCredential(text)) {
 			return CREDENTIAL_BLOCKED;
@@ -412,9 +442,10 @@ export class Skills {
 			name,
 			description,
 			body: body.trim(),
-			reason: `The owner added ${url.href}. Only this file is imported, not files it refers to.`,
+			reason,
 		};
-		const refusal = draftRefusal(draft);
+		const refusal =
+			draftRefusal(draft) ?? options.scan?.([name, description, body, reason].join("\n"));
 		if (refusal) {
 			return refusal;
 		}
@@ -424,7 +455,7 @@ export class Skills {
 			return archivedName;
 		}
 		if (beforeImport.get(name) !== revision?.id) {
-			return "The skill changed during the download. Run /skills add again.";
+			return options.stale;
 		}
 		const id = this.propose(state, draft);
 		return id

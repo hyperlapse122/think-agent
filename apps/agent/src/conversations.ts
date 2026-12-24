@@ -73,9 +73,15 @@ export class Conversations {
 
 	/** The one that the owner opened last. */
 	active() {
+		return this.selection().name;
+	}
+
+	selection() {
 		return this.sql
-			.exec<{ name: string }>("SELECT name FROM conversations ORDER BY opened DESC LIMIT 1")
-			.one().name;
+			.exec<Pick<Row, "name" | "opened">>(
+				"SELECT name, opened FROM conversations ORDER BY opened DESC LIMIT 1",
+			)
+			.one();
 	}
 
 	has(name: string) {

@@ -157,7 +157,7 @@ for undo. An undo can return to the restored version after a later edit, or
 deactivate the restored version itself.
 
 Only the authenticated owner in a private Telegram chat can use these commands.
-Commands bypass model inference. Approvals and undo persist in the assistant's
+The `/skills` commands bypass model inference. Approvals and undo persist in the assistant's
 Durable Object and apply to subsequent skill reads. Tool results already sent
 to the model can remain in conversation history. Skills supply text only,
 and change neither host grants nor executable code. The store accepts up to
@@ -171,6 +171,35 @@ use a separate bounded KV value until the records fit together. The same
 revision count applies, and the original procedures stay in the skill store.
 Archive and restore reuse the skill's revision slot. A bounded set of metadata
 records holds lifecycle changes for full stores without using undo space.
+
+### Propose a skill with `/learn`
+
+Use `/learn` from the authenticated Telegram owner chat. Choose one source.
+
+- `/learn https://example.com/raw/SKILL.md` reads one public HTTPS file. Use a
+  direct URL to raw UTF-8 text on the default HTTPS port. Redirects, private
+  hosts, HTML, and URLs with credentials are refused.
+- `/learn /workspace/notes.txt` reads one regular UTF-8 `.txt` or `.md` file
+  from the workspace. The path must start with `/workspace/`. Links and
+  parent-directory segments are refused.
+- `/learn conversation` uses up to 24 recent text messages you sent in the open
+  conversation. It skips oversized messages, background turns, attachments,
+  assistant replies, tool results, hidden prompts, and messages flagged by the
+  credential or instruction scan. Switching or resetting the conversation
+  while the command runs cancels the proposal.
+
+Each source is limited to 20,000 bytes. A `SKILL.md` file or text with skill
+frontmatter goes straight to review. For other text, the selected primary
+model extracts a reusable procedure in one metered call with up to 1,200
+output tokens, subject to the existing budget and output cap. The call has
+no tools, fallback, or automatic retries. The source text goes to that
+model provider. The scans recognize common credential and instruction patterns.
+
+The reply shows the pending proposal. Read the full text with `/skills review ID`,
+then use `/skills approve ID` to activate it or `/skills reject ID` to discard it.
+`/learn` imports one procedure and leaves linked reference files and scripts
+unloaded. If another revision changes the skill during drafting or review,
+run `/learn` again to propose against the current revision.
 
 ## When the credential scan blocks a skill
 
