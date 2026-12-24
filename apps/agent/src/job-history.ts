@@ -1,0 +1,206 @@
+import { KEEP_SETTLED_MS, KEEP_UNRESOLVED_MS } from "./deliveries.ts";
+import type { DeliveryState } from "./deliveries.ts";
+import { filterCredentialText } from "./credential-filter.ts";
+import { reminderOccurrence } from "./reminders.ts";
+import type { Reminder } from "./reminders.ts";
+import { KEEP_RUNS_MS } from "./runs.ts";
+import type { RunStatus } from "./runs.ts";
+
+export type Timing = "one-shot" | "UTC cron" | "wall-clock";
+type Dispatch = "observed" | "dispatched" | "expired" | "error";
+type Job = { mode: Reminder["mode"]; timing: Timing; zone?: string; next?: number };
+type Occurrence = {
+	due: number;
+	dispatch: Dispatch | null;
+	timing: Timing | null;
+	zone: string | null;
+	conversation: string | null;
+	execution: RunStatus | null;
+	started: number | null;
+	ended: number | null;
+	delivery: DeliveryState | null;
+	delivery_updated: number | null;
+	mode: Reminder["mode"];
+};
+
+const MAX_OCCURRENCES = 10;
+const deliveryLabels: Record<DeliveryState, string> = {
+	pending: "pending",
+	sending: "send started, outcome unknown",
+	sent: "accepted by Telegram",
+	uncertain: "uncertain",
+	failed: "failed",
+	cancelled: "dismissed (receipt unknown)",
+};
+
+/** The callback records facts that the scheduler discards after advancing or cancelling a job. */
+export class JobHistory {
+	constructor(private sql: SqlStorage) {}
+
+	setUp() {
+		this.sql.exec(`CREATE TABLE IF NOT EXISTS job_occurrences (
+			occurrence TEXT PRIMARY KEY,
+			due INTEGER NOT NULL,
+			mode TEXT NOT NULL,
+			timing TEXT NOT NULL,
+			zone TEXT,
+			conversation TEXT,
+			dispatch TEXT NOT NULL
+		)`);
+		this.sql.exec("CREATE INDEX IF NOT EXISTS job_occurrences_due ON job_occurrences(due)");
+	}
+
+	async dispatch(id: string, at: number, job: Job, run: () => Promise<"dispatched" | "expired">) {
+		const cutoff = Math.floor((Date.now() - KEEP_RUNS_MS) / 1000);
+		this.sql.exec("DELETE FROM job_occurrences WHERE due < ?", cutoff);
+		const due = Math.floor(at / 1000);
+		if (due < cutoff) {
+			return;
+		}
+		const key = reminderOccurrence(id, at);
+		this.sql.exec(
+			`INSERT INTO job_occurrences (occurrence, due, mode, timing, zone, dispatch)
+			 VALUES (?, ?, ?, ?, ?, 'observed') ON CONFLICT (occurrence) DO NOTHING`,
+			key,
+			due,
+			job.mode,
+			job.timing,
+			job.zone ?? null,
+		);
+		const { dispatch } = this.sql
+			.exec<{ dispatch: Dispatch }>(
+				"SELECT dispatch FROM job_occurrences WHERE occurrence = ?",
+				key,
+			)
+			.one();
+		if (dispatch === "dispatched" || dispatch === "expired") {
+			return;
+		}
+		try {
+			this.recordDispatch(key, await run());
+		} catch (error) {
+			this.recordDispatch(key, "error");
+			throw error;
+		}
+	}
+
+	private recordDispatch(key: string, dispatch: Dispatch) {
+		this.sql.exec(
+			`UPDATE job_occurrences SET dispatch = ?
+			 WHERE occurrence = ? AND dispatch IN ('observed', 'error')`,
+			dispatch,
+			key,
+		);
+	}
+
+	startReport(run: string, conversation: string) {
+		this.sql.exec(
+			"UPDATE job_occurrences SET conversation = ? WHERE occurrence = ?",
+			conversation,
+			run.slice("schedule:".length),
+		);
+	}
+
+	report(id: string, active?: Job) {
+		const now = Date.now();
+		const rows = this.sql
+			.exec<Occurrence>(
+				`WITH delivery_evidence AS (
+					SELECT substr(key, length('turn:schedule:') + 1) AS occurrence, kind, state, updated
+					FROM deliveries
+					WHERE key >= 'turn:schedule:' || ?1 || ':' AND key < 'turn:schedule:' || ?1 || ';'
+					  AND kind = 'turn'
+					  AND (state IN ('pending', 'sending') OR updated >= CASE
+					       WHEN state IN ('sent', 'cancelled') THEN ?4 ELSE ?3 END)
+					UNION ALL
+					SELECT substr(key, length('reminder:') + 1), kind, state, updated
+					FROM deliveries
+					WHERE key >= 'reminder:' || ?1 || ':' AND key < 'reminder:' || ?1 || ';'
+					  AND kind = 'reminder'
+					  AND (state IN ('pending', 'sending') OR updated >= CASE
+					       WHEN state IN ('sent', 'cancelled') THEN ?4 ELSE ?3 END)
+				), keys(occurrence) AS (
+					SELECT occurrence FROM job_occurrences
+					WHERE occurrence >= ?1 || ':' AND occurrence < ?1 || ';'
+					UNION
+					SELECT substr(id, length('schedule:') + 1) FROM runs
+					WHERE id >= 'schedule:' || ?1 || ':' AND id < 'schedule:' || ?1 || ';'
+					  AND origin = 'schedule'
+					UNION
+					SELECT occurrence FROM delivery_evidence
+				), due_keys AS (
+					SELECT occurrence, CAST(substr(occurrence, length(?1) + 2) AS INTEGER) AS due
+					FROM keys
+				)
+				SELECT o.due, o.dispatch, o.timing, o.zone, o.conversation,
+					o.execution, o.started, o.ended, o.mode, d.state AS delivery, d.updated AS delivery_updated
+				FROM (
+					SELECT k.occurrence, k.due, j.dispatch, j.timing, j.zone, j.conversation,
+						r.status AS execution, r.started, r.ended,
+						COALESCE(j.mode, CASE WHEN r.id IS NULL AND reminder.state IS NOT NULL
+						                     THEN 'message' ELSE 'report' END) AS mode
+					FROM due_keys AS k
+					LEFT JOIN job_occurrences AS j ON j.occurrence = k.occurrence
+					LEFT JOIN runs AS r ON r.id = 'schedule:' || k.occurrence AND r.origin = 'schedule'
+					LEFT JOIN delivery_evidence AS reminder ON reminder.occurrence = k.occurrence AND reminder.kind = 'reminder'
+					WHERE k.due BETWEEN ?2 AND 8640000000000
+						AND k.occurrence = ?1 || ':' || k.due
+					ORDER BY k.due DESC LIMIT ?5
+				) AS o
+				LEFT JOIN delivery_evidence AS d ON d.occurrence = o.occurrence
+					AND d.kind = CASE o.mode WHEN 'message' THEN 'reminder' ELSE 'turn' END
+				ORDER BY o.due DESC`,
+				id,
+				Math.max(0, Math.floor((now - KEEP_RUNS_MS) / 1000)),
+				now - KEEP_UNRESOLVED_MS,
+				now - KEEP_SETTLED_MS,
+				MAX_OCCURRENCES,
+			)
+			.toArray();
+		if (!active && rows.length === 0) {
+			return "No active job or retained history matches that ID. Check the ID in your reminders and reports.";
+		}
+		const status = active
+			? `Active ${label(active.mode)} · ${active.timing}${active.zone ? ` · ${active.zone}` : ""}`
+			: "No active schedule.";
+		return [
+			`Job ${id}`,
+			status,
+			...(active?.next === undefined ? [] : [`Next due ${new Date(active.next).toISOString()}`]),
+			...(rows.length ? rows.map(formatOccurrence) : ["No recorded occurrences."]),
+		].join("\n\n");
+	}
+}
+
+function label(mode: Reminder["mode"]) {
+	return mode === "message" ? "reminder" : "scheduled report";
+}
+
+function formatOccurrence(row: Occurrence) {
+	const due = new Date(row.due * 1000);
+	const local = row.zone
+		? ` (${new Intl.DateTimeFormat("en-GB", {
+				dateStyle: "medium",
+				timeStyle: "short",
+				timeZone: row.zone,
+			}).format(due)} · ${row.zone})`
+		: "";
+	const dispatch: Record<Dispatch, string> = {
+		observed: "callback recorded, outcome unknown",
+		dispatched: row.mode === "message" ? "callback completed" : "queued",
+		expired: "skipped after the 24-hour cutoff",
+		error: "dispatch attempt failed",
+	};
+	const execution = row.execution ?? (row.dispatch && dispatch[row.dispatch]) ?? "unknown";
+	const executionTime =
+		row.started === null
+			? ""
+			: ` · started ${new Date(row.started).toISOString()}${row.ended === null ? "" : ` · ended ${new Date(row.ended).toISOString()}`}`;
+	const deliveryTime =
+		row.delivery_updated === null ? "" : ` · ${new Date(row.delivery_updated).toISOString()}`;
+	return [
+		`Due ${due.toISOString()}${local} · ${label(row.mode)}${row.timing ? ` · ${row.timing}` : ""}`,
+		`Execution: ${execution}${row.conversation ? ` · chat ${filterCredentialText(row.conversation)}` : ""}${executionTime}`,
+		`Delivery: ${row.delivery ? deliveryLabels[row.delivery] : "unknown"}${deliveryTime}`,
+	].join("\n");
+}

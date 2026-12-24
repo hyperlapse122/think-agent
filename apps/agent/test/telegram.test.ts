@@ -3,7 +3,16 @@ import { getAgentByName } from "agents";
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
-import { ask, deliver, fakeTelegram, model, resetFakes, spyOnGateway, update } from "./harness.ts";
+import {
+	ask,
+	command,
+	deliver,
+	fakeTelegram,
+	model,
+	resetFakes,
+	spyOnGateway,
+	update,
+} from "./harness.ts";
 
 vi.mock("../src/model.ts", async () => ({
 	createModel: (await import("./harness.ts")).createModel,
@@ -436,7 +445,17 @@ it("delivers a reminder from a real alarm, retrying a Telegram rejection", async
 		},
 	});
 	await ask(401, "Remind me to take a break", sent);
+	const id = /"id":"([^"]+)"/u.exec(model.prompts.at(-1) ?? "")?.[1];
+	expect(id).toBeTruthy();
+	await vi.waitFor(() => expect(attempts).toHaveLength(1), { timeout: 7000 });
+	const pending = await command(`/status jobs ${id}`);
+	expect(pending).toContain("one-shot");
+	expect(pending).toContain("Delivery: pending");
 	await vi.waitFor(() => expect(sent.join()).toContain("Take a break"), { timeout: 10_000 });
+	const accepted = await command(`/status jobs ${id}`);
+	expect(accepted).toContain("Execution: callback completed");
+	expect(accepted).toContain("Delivery: accepted by Telegram");
+	expect(accepted).not.toContain("Take a break");
 	expect(times[1] - times[0]).toBeGreaterThanOrEqual(3000);
 	expect(attempts).toEqual([
 		{ chat_id: "42", rich_message: { markdown: "Take a break" } },
