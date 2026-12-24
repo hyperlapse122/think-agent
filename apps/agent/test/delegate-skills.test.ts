@@ -1,8 +1,8 @@
 import "../src/index.ts";
 import { getAgentByName } from "agents";
-import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
+import { abortAllDurableObjects, reset, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
-import { expect, it, vi } from "vite-plus/test";
+import { beforeEach, expect, it, vi } from "vite-plus/test";
 import { Skills } from "../src/skills.ts";
 import {
 	command,
@@ -19,6 +19,10 @@ vi.mock("../src/model.ts", async () => ({
 }));
 
 resetFakes();
+// The worker shares durable storage across cases, including the active conversation.
+beforeEach(async () => {
+	await reset();
+});
 
 const main = () => getAgentByName(exports.Assistant, "main");
 const procedure = "Use the parcel checklist in references/parcel.md.";
