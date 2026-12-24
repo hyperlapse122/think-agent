@@ -57,6 +57,15 @@ export type Reminder = z.infer<typeof manualReminderSchema> & {
 	dueAt?: string;
 };
 export type ScheduledReport = { origin: "schedule"; skill?: Reminder["skill"] };
+export type ReminderDispatchHost = {
+	report: (
+		conversation: string | undefined,
+		run: string,
+		text: string,
+		metadata: ScheduledReport,
+	) => Promise<void>;
+	message: (message: Outgoing) => Promise<boolean>;
+};
 
 export function reminderOccurrence(id: string, at: number) {
 	return `${id}:${Math.floor(at / 1000)}`;
@@ -70,15 +79,7 @@ export async function dispatchReminder(
 	id: string,
 	{ mode, text, conversation, skill }: Reminder,
 	at: number,
-	host: {
-		report: (
-			conversation: string | undefined,
-			run: string,
-			text: string,
-			metadata: ScheduledReport,
-		) => Promise<void>;
-		message: (message: Outgoing) => Promise<boolean>;
-	},
+	host: ReminderDispatchHost,
 	request?: number,
 ) {
 	// The scheduler keeps the original time through an outage. A day later it's no reminder.

@@ -83,7 +83,6 @@ import { MEDIA_DAILY_LIMIT, mediaNotice, prepareMedia } from "./owner-media.ts";
 import type { MediaUpdate } from "./owner-media.ts";
 import {
 	cancelReminder,
-	dispatchReminder,
 	editReminderText,
 	listReminders,
 	ReminderState,
@@ -1816,50 +1815,27 @@ export class Assistant extends Chat implements Hub {
 
 	async deliverManualReminder(request: number) {
 		await this.recurring.mutate(() =>
-			this.jobs.dispatchManual(request, (id, reminder, at) =>
-				dispatchReminder(
-					id,
-					reminder,
-					at,
-					{
-						report: async (conversation = MAIN, run, text, metadata) => {
-							if (this.runs.get(run)) {
-								return;
-							}
-							if (!this.conversations.has(conversation)) {
-								throw new Error("The scheduled report's conversation was removed.");
-							}
-							await (await this.open(conversation)).startTurn(run, text, metadata);
-						},
-						message: (message) => this.tell(message),
-					},
-					request,
-				),
-			),
+			this.jobs.dispatchManual(request, {
+				report: async (conversation = MAIN, run, text, metadata) => {
+					if (this.runs.get(run)) {
+						return;
+					}
+					if (!this.conversations.has(conversation)) {
+						throw new Error("The scheduled report's conversation was removed.");
+					}
+					await (await this.open(conversation)).startTurn(run, text, metadata);
+				},
+				message: (message) => this.tell(message),
+			}),
 		);
 	}
 
 	private remind(id: string, reminder: Reminder, at: number, timing: Timing) {
-		// Resolve edits and pause state before admitting the occurrence.
-		if (timing !== "one-shot" && !this.recurring.allowsOccurrence(id, at)) {
-			return;
-		}
-		const text = this.recurring.text(id, reminder.text, at);
-		return this.jobs.dispatch(
-			id,
-			at,
-			{
-				mode: reminder.mode,
-				timing,
-				zone: timing === "wall-clock" ? this.env.OWNER_TIME_ZONE : undefined,
-			},
-			() =>
-				dispatchReminder(id, { ...reminder, text }, at, {
-					report: (conversation, run, text, metadata) =>
-						this.startTurnIn(conversation ?? MAIN, run, text, metadata),
-					message: (message) => this.tell(message),
-				}),
-		);
+		return this.jobs.dispatchScheduled(id, reminder, at, timing, this.recurring, {
+			report: (conversation, run, text, metadata) =>
+				this.startTurnIn(conversation ?? MAIN, run, text, metadata),
+			message: (message) => this.tell(message),
+		});
 	}
 
 	override getMessengers() {
