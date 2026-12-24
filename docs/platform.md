@@ -169,10 +169,19 @@ HTTP 200 returns only `{"release":"<expected-sha>","readiness":"ready"}`
 when all seven match. Deploy waits two seconds between reads only for an
 empty HTTP 412 from a stale Worker or an exact HTTP 200 response with the
 expected Worker SHA and `"readiness":"skew"` from valid, differing object
-SHAs. It stops after six attempts or 35 seconds. A Worker without GET
+SHAs. Each read gets the time left in a 35-second window. Deploy stops
+when another two-second wait would leave no time for a read. At most
+18 reads fit, including the first one. A Worker without GET
 support, an object without the release RPC, malformed evidence, authentication
 failure, HTTP 503 or a timeout fails the check immediately. The response
 omits object identifiers, individual releases and RPC errors.
+
+On failure, Deploy logs elapsed seconds, the GET attempt count and a fixed
+reason. `skew_deadline` means the last confirmed skew left no time for
+another poll. `deadline` means a response arrived or finished validation
+too late. Other reasons are `auth` (401 or 403), `unavailable` (503),
+`malformed` (invalid 200 or nonempty 412), `http` (other statuses) and
+`transport` (request failure, including a curl timeout).
 
 An authenticated POST to `/owner/smoke` checks the expected release,
 reads Second Brain when enabled, generates a short response through AI Gateway
