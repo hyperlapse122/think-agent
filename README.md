@@ -85,6 +85,7 @@ These settings are optional. To deploy, set them in `infra/.env` or as GitHub Ac
 | `CONVERSATION_RETENTION_DAYS` | Unset |
 | `RUN_TOKEN_BUDGET` | `1000000` |
 | `DAILY_TOKEN_BUDGET` | `5000000` |
+| `SKILL_REVIEW_TOKEN_BUDGET` | `0` |
 | `MODEL_PRICES` | Unset |
 | `ASSISTANT_MAX_OUTPUT_TOKENS` | Unset |
 | `ASSISTANT_FALLBACK_MODEL` | Unset |

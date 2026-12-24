@@ -19,9 +19,14 @@ export type RunOrigin =
 	| "monitor"
 	| "delegate"
 	| "approval"
+	| "skill review"
 	| "other";
 export type RunStatus = "running" | "completed" | "error" | "aborted" | "budget";
-export type AuxiliaryPurpose = "compaction" | "capability check" | "skill learning";
+export type AuxiliaryPurpose =
+	| "compaction"
+	| "capability check"
+	| "skill learning"
+	| "skill review";
 
 export interface ModelUsage {
 	model: string;
@@ -77,11 +82,15 @@ export function estimateTokens(prompt: unknown, maxOutputTokens = 0) {
 }
 
 export function meterCalls(meter: Meter, purpose?: AuxiliaryPurpose): CallMeter {
+	const estimate = ({ prompt, maxOutputTokens }: Parameters<CallMeter["admit"]>[0]) =>
+		purpose === "skill review"
+			? new TextEncoder().encode(JSON.stringify(prompt)).byteLength + 512 + (maxOutputTokens ?? 0)
+			: estimateTokens(prompt, maxOutputTokens);
 	return {
-		admit: ({ prompt, maxOutputTokens }) => meter.admit(estimateTokens(prompt, maxOutputTokens)),
-		settle: ({ prompt, maxOutputTokens }, { modelId }, usage) =>
+		admit: (call) => meter.admit(estimate(call)),
+		settle: (call, { modelId }, usage) =>
 			meter.settle(
-				estimateTokens(prompt, maxOutputTokens),
+				estimate(call),
 				usage && {
 					model: modelId,
 					purpose,
@@ -147,6 +156,16 @@ export class Runs {
 				this.sql.exec(`ALTER TABLE runs ADD COLUMN ${column} TEXT`);
 			}
 		}
+		if (
+			!this.sql.exec("SELECT 1 FROM pragma_table_info('runs') WHERE name = 'reviewed'").toArray()
+				.length
+		) {
+			this.sql.exec("ALTER TABLE runs ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0");
+		}
+		this.sql.exec(
+			"UPDATE runs SET status = 'aborted', ended = ? WHERE origin = 'skill review' AND status = 'running'",
+			Date.now(),
+		);
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS run_model_usage (
 			run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
 			purpose TEXT NOT NULL,
@@ -189,6 +208,48 @@ export class Runs {
 
 	get(id: string): Row | undefined {
 		return this.sql.exec<Row>("SELECT * FROM runs WHERE id = ?", id).toArray()[0];
+	}
+
+	claimSkillReview(id: string) {
+		return (
+			this.sql
+				.exec(
+					"UPDATE runs SET reviewed = 1 WHERE id = ? AND status = 'completed' AND reviewed = 0 RETURNING id",
+					id,
+				)
+				.toArray().length > 0
+		);
+	}
+
+	skillReviewMeter(id: string, limit: number): Meter {
+		const meter = this.meter(id);
+		const key = "skill-review:tokens";
+		return {
+			admit: (estimate) => {
+				const spent = this.storage.kv.get<number>(key) ?? 0;
+				if (spent + estimate > limit) {
+					const reason = "The background skill review token limit is reached.";
+					this.stop(id, reason);
+					throw new BudgetError(reason);
+				}
+				void meter.admit(estimate);
+				// Keep the reservation if the worker stops or the provider returns no usage.
+				this.storage.kv.put(key, spent + estimate);
+			},
+			settle: (estimate, usage) => {
+				void meter.settle(estimate, usage);
+				if (usage && usage.input > 0 && usage.output > 0) {
+					const spent =
+						(this.storage.kv.get<number>(key) ?? 0) - estimate + usage.input + usage.output;
+					this.storage.kv.put(key, spent);
+					if (spent > limit) {
+						const reason = "The model exceeded the background skill review token limit.";
+						this.stop(id, reason);
+						throw new BudgetError(reason);
+					}
+				}
+			},
+		};
 	}
 
 	backgroundModel(id: string, origin: BackgroundModelPurpose) {

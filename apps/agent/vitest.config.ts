@@ -163,6 +163,15 @@ export default defineConfig({
 				},
 			},
 			{
+				plugins: [
+					worker(true, [secondBrain], "false", {
+						SKILL_REVIEW_TOKEN_BUDGET: "12000",
+						ASSISTANT_FALLBACK_MODEL: "@cf/test/fallback",
+					}),
+				],
+				test: { name: "skill-review", include: ["test/skill-review.test.ts"], testTimeout },
+			},
+			{
 				plugins: [worker(true, [secondBrain], "true")],
 				test: { name: "owner-media", include: ["test/owner-media.test.ts"], testTimeout },
 			},
