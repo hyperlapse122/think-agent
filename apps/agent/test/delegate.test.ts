@@ -1304,6 +1304,102 @@ it("stops the children at the budget of the run that started them", async () => 
 	await vi.waitFor(() => expect(sent.join()).toContain('"markdown":"pong"'), { timeout: 10_000 });
 });
 
+it("denies child generation at the daily limit and meters fresh children after recovery", async () => {
+	const assistant = await getAgentByName(exports.Assistant, "delegate-daily-budget");
+	const sent = fakeTelegram();
+	const conversation = "main";
+	const spent = "client:daily-spend";
+	const dayLimit = Number(env.DAILY_TOKEN_BUDGET);
+	await assistant.beginRun(conversation, spent);
+	await assistant.settleRun(spent, 0, {
+		model: "synthetic-spend",
+		input: dayLimit,
+		cached: 0,
+		output: 0,
+	});
+	const startTasks = async (run: string, first: string, second: string) => {
+		expect(await assistant.beginRun(conversation, run)).toBeUndefined();
+		const { id }: { id?: string } = JSON.parse(
+			await assistant.callSharedTool({
+				id: crypto.randomUUID(),
+				name: "delegate",
+				input: start(first, second).input,
+				conversation,
+				run,
+			}),
+		);
+		if (!id) {
+			throw new Error("Expected the budget fixture to start delegated work");
+		}
+		return id;
+	};
+	const childRuns = (parent: string) =>
+		runInDurableObject(assistant, (_, { storage }) =>
+			storage.sql
+				.exec(
+					`SELECT status, stop, input, cached, output, ended FROM runs
+					 WHERE parent = ? AND origin = 'delegate'`,
+					parent,
+				)
+				.toArray(),
+		);
+	const deniedParent = "client:denied-delegation";
+	const denied = await startTasks(deniedParent, "Daily denied first", "Daily denied second");
+	await vi.waitFor(
+		async () => {
+			expect(await childRuns(deniedParent)).toEqual(
+				Array.from({ length: 2 }, () => ({
+					status: "budget",
+					stop: `Today's limit of ${dayLimit} tokens is reached.`,
+					input: 0,
+					cached: 0,
+					output: 0,
+					ended: expect.any(Number),
+				})),
+			);
+			await runInDurableObject(assistant, (_, { storage }) => {
+				expect(
+					storage.sql.exec("SELECT status FROM runs WHERE id = ?", `delegate:${denied}`).toArray(),
+				).toEqual([{ status: "budget" }]);
+			});
+		},
+		{ timeout: 10_000 },
+	);
+	expect(childPrompts()).toEqual([]);
+
+	await runInDurableObject(assistant, (_, { storage }) => {
+		storage.sql.exec("DELETE FROM runs WHERE id = ?", spent);
+	});
+	model.inputTokens = 17;
+	model.respond = (prompt) =>
+		prompt.includes("You do one task") ? "Recovered child result." : "Daily budget recovered.";
+	const recoveredParent = "client:recovered-delegation";
+	await startTasks(recoveredParent, "Daily recovered first", "Daily recovered second");
+	await vi.waitFor(
+		async () => {
+			expect(sent.join()).toContain("Daily budget recovered.");
+			expect(await childRuns(recoveredParent)).toEqual(
+				Array.from({ length: 2 }, () => ({
+					status: "completed",
+					stop: null,
+					input: 17,
+					cached: 0,
+					output: 1,
+					ended: expect.any(Number),
+				})),
+			);
+		},
+		{ timeout: 10_000 },
+	);
+	expect(childPrompts()).toHaveLength(2);
+	expect(childPrompts().filter((prompt) => prompt.includes("Daily recovered first"))).toHaveLength(
+		1,
+	);
+	expect(childPrompts().filter((prompt) => prompt.includes("Daily recovered second"))).toHaveLength(
+		1,
+	);
+});
+
 it(
 	"starts the tasks that a restart cut off before their agents existed",
 	{ timeout: 40_000 },
