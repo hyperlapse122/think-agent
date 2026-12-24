@@ -316,3 +316,7 @@ review process. Earlier chat messages can retain text from before the scan.
 Use `/reset` to start with fresh conversation history when suspect content
 was already discussed. The scan has no effect on owner approval, tool
 permissions, or the verification of MCP skill files.
+
+## Proposed plugin tools
+
+The [plugin contract](plugin-contract.md) describes a future isolated tool. Plugin registration is unavailable today.
