@@ -1,5 +1,5 @@
 import type { McpServers } from "./mcp.ts";
-import type { ModelSettings } from "./model-settings.ts";
+import type { diagnosticModelProbes, ModelSettings } from "./model-settings.ts";
 
 const CHECK_TIMEOUT_MS = 5000;
 const REQUIRED_BINDINGS = ["AI", "BROWSER", "LOADER", "SOUL"] as const;
@@ -49,29 +49,42 @@ function mcpLine({
 	return `${name}: unknown. Retry /doctor or use /mcp reconnect ${name}.`;
 }
 
-export async function doctorReport(env: Env, models: ModelSettings, servers: McpServers) {
-	const probes = models.diagnosticProbes();
+export async function inspectDoctor(env: Env, probes: ReturnType<typeof diagnosticModelProbes>) {
 	const brain = env.SECOND_BRAIN;
 	const [primary, fallback, memory] = await Promise.all([
 		env.AI && env.AI_GATEWAY_ID ? reachable(probes.primary) : false,
-		env.AI && probes.fallback ? reachable(probes.fallback) : false,
-		brain ? reachable(async () => Array.isArray((await brain.catalog()).tools)) : false,
+		probes.fallback ? !!env.AI && reachable(probes.fallback) : undefined,
+		brain ? reachable(async () => Array.isArray((await brain.catalog()).tools)) : undefined,
 	]);
+	return {
+		bindings: REQUIRED_BINDINGS.map((name) => ({ name, configured: !!env[name] })),
+		secrets: REQUIRED_SECRETS.map((name) => ({ name, configured: !!env[name]?.trim() })),
+		primary,
+		fallback,
+		memory,
+	};
+}
+
+export async function doctorReport(env: Env, models: ModelSettings, servers: McpServers) {
+	const { bindings, secrets, primary, fallback, memory } = await inspectDoctor(
+		env,
+		models.diagnosticProbes(),
+	);
 	const mcp = servers.diagnosticStates().map(mcpLine);
 	return [
-		...REQUIRED_BINDINGS.map((name) =>
-			env[name]
+		...bindings.map(({ name, configured }) =>
+			configured
 				? `${name} binding: configured`
 				: `${name} binding: unavailable. Restore it and redeploy.`,
 		),
-		!brain
+		memory === undefined
 			? "Second Brain: disabled. Set MEMORY_ENABLED=true and redeploy to enable it."
 			: memory
 				? "Second Brain: reachable"
 				: "Second Brain: unavailable. Check the service binding and the Second Brain Worker.",
 		"",
-		...REQUIRED_SECRETS.map((name) =>
-			env[name]?.trim()
+		...secrets.map(({ name, configured }) =>
+			configured
 				? `${name}: configured`
 				: `${name}: unavailable. Set the Worker secret and redeploy.`,
 		),
@@ -84,7 +97,7 @@ export async function doctorReport(env: Env, models: ModelSettings, servers: Mcp
 		primary
 			? "Anthropic model: reachable (model metadata)"
 			: "Anthropic model: unavailable. Check the AI Gateway binding and Anthropic credentials, then check /model.",
-		!probes.fallback
+		fallback === undefined
 			? "Workers AI fallback: disabled. Choose a fallback in /model to enable it."
 			: fallback
 				? "Workers AI fallback: reachable (model metadata)"

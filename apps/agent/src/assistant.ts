@@ -49,6 +49,7 @@ import { Monitors, quietUntil } from "./monitors.ts";
 import { MEDIA_DAILY_LIMIT, mediaNotice, prepareMedia } from "./owner-media.ts";
 import type { MediaUpdate } from "./owner-media.ts";
 import { RecurringReminders, reminderTools } from "./reminders.ts";
+import { statusRelease } from "./release.ts";
 import type { Reminder, ReminderSchedule } from "./reminders.ts";
 import { Runs } from "./runs.ts";
 import type { ModelUsage, RunOrigin } from "./runs.ts";
@@ -754,7 +755,7 @@ export class Assistant extends Chat implements Hub {
 		const delegated = this.delegations.status().filter(({ state }) => state === "running").length;
 		const monitors = this.monitors.list();
 		return [
-			`Release ${this.env.RELEASE_SHA.slice(0, 12)}`,
+			statusRelease(this.env.RELEASE_SHA),
 			`Conversation: ${this.conversations.active()}, of ${this.conversations.names().length}`,
 			this.models.describe(await this.resolveModels()),
 			`Deliveries: ${waiting} waiting (oldest ${oldestWaitS}s), ${failed} failed, ${uncertain} uncertain`,

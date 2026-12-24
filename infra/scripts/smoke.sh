@@ -113,8 +113,22 @@ check_fixture() {
 		*) echo "$label received an unexpected HTTP status" >&2; return 1 ;;
 	esac
 
-	if ! evidence=$(jq -ces --arg release "$expected" --arg fixture "$fixture" --arg verdict "$verdict" '
+	if ! evidence=$(jq -ces --arg release "$expected" --arg fixture "$fixture" --arg verdict "$verdict" \
+		--arg memory "$memory" --arg fallback "$fallback" '
 		select(length == 1) | .[0]
+		| if $fixture == "diagnostics" then
+			.checks.memory as $actualMemory | .checks.fallback as $actualFallback
+			| select(
+				($actualMemory == $memory or ($verdict == "failed" and $memory == "ok" and $actualMemory == "failed"))
+				and ($actualFallback == $fallback or ($verdict == "failed" and $fallback == "ok" and $actualFallback == "failed"))
+				and . == {
+					release: $release,
+					statusRelease: ("Release " + $release[:12]),
+					checks: {diagnostics: $verdict, memory: $actualMemory, fallback: $actualFallback}
+				}
+			)
+			| {release, checks: {diagnostics: .checks.diagnostics}}
+		else . end
 		| select(. == {release: $release, checks: {($fixture): $verdict}})
 	' <<<"${result%$'\n'*}" 2>/dev/null); then
 		echo "$label received an invalid release or response" >&2
@@ -128,5 +142,10 @@ check_fixture() {
 	[[ $verdict == ok ]]
 }
 
+fallback=disabled
+if [[ -n ${ASSISTANT_FALLBACK_MODEL-} ]]; then
+	fallback=ok
+fi
 check_fixture checkpoints 'Checkpoint smoke'
 check_fixture transcript 'Transcript smoke'
+check_fixture diagnostics 'Diagnostics smoke'
