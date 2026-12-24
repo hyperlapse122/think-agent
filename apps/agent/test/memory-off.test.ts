@@ -57,7 +57,7 @@ it("reports disabled memory, an absent optional secret and a configured Workers 
 	expect(report).toContain("Second Brain: disabled");
 	expect(report).toContain("OWNER_CLIENT_SECRET: disabled");
 	expect(report).toContain("Anthropic model: reachable");
-	expect(report).toContain("Workers AI fallback: unavailable");
+	expect(report).toContain("Workers AI fallback (@cf/test/fallback): unavailable");
 	expect(models).toHaveBeenCalledExactlyOnceWith({
 		search: env.ASSISTANT_FALLBACK_MODEL,
 		task: "Text Generation",

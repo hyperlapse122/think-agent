@@ -10,6 +10,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/status` | Release, deliveries, approvals, monitors, recent runs, and today's model costs and cache hits |
 | `/status delegates [ID]` | Shows tool history for delegated tasks in the open conversation |
 | `/stop` | Stops the running answers and the delegated tasks of all conversations |
+| `/stop delegate WORK TASK` | Stops one delegated task in the open conversation |
 | `/resume`, `/new`, `/reset`, `/export` | See [Conversations](#conversations) |
 | `/tasks` | See [Task lists](#task-lists) |
 | `/deliveries` | Lists failed and uncertain messages. Add `resend ID` or `dismiss ID` |
@@ -22,12 +23,14 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 
 Send `/doctor` in the owner's private Telegram chat. The report shows which bindings and Worker secrets are configured and omits secret values and upstream error text.
 
+The command checks the selected conversation model and each effective fallback in order. It uses provider metadata and makes no model generations. Owner choices in `/model` take precedence over the deployment defaults. An empty list or a list containing only the selected primary displays `Model fallback: disabled`.
+
 | What you see | What it means and what to do |
 | --- | --- |
 | Binding or secret is `configured` | The Worker has a value. If a required binding or secret is `unavailable`, restore it in the deployment settings and redeploy. |
 | Second Brain is `unavailable` | The Worker could not read the service catalog. Check the service binding and the Second Brain Worker. If memory is `disabled`, set `MEMORY_ENABLED=true` and redeploy to enable it. |
 | A model is `reachable` | Its provider returned model metadata. The command stops at the catalog. Use the [deployment smoke check](#deployment-smoke-check) to verify that the deployment's primary model returns an answer and that Exa search works. |
-| A model is `unavailable` | Check the AI binding and AI Gateway credentials for the primary model, then check the selected models in `/model`. A disabled Workers AI fallback can be enabled in `/model`. |
+| A model is `unavailable` | Check AI Gateway for Anthropic routes or the AI binding for Workers AI routes, then check the selected models in `/model`. |
 | An MCP server is `reachable` | The last recorded connection was ready. `/doctor` reads this snapshot without contacting the server. If the server is `unavailable` or its state is `unknown`, use `/mcp reconnect NAME`. Use `/mcp enable NAME` for a disabled server. |
 | A search or speech provider is `unknown` | `/doctor` cannot verify the provider key stored in AI Gateway. Check that key if the provider fails. |
 
@@ -85,7 +88,24 @@ Each run uses the exact approved revision selected when you scheduled it. It can
 
 Compaction in an active turn uses the settings captured at the start of that turn. Compaction outside a turn uses the current settings. The choice applies to main and named conversations. The menu checks model catalogs without generating text. Compaction usage appears under the model that ran in `/status` and shares the existing budgets.
 
-Restore the defaults to use `ASSISTANT_MODEL`, `ASSISTANT_FALLBACK_MODEL` and `ASSISTANT_EFFORT` again. Add the model ID to `MODEL_PRICES` to price future calls. Token budgets still apply.
+Restore the defaults to use the deployment model, effort, and fallback settings again. Add the model ID to `MODEL_PRICES` to price future calls. Token budgets still apply.
+
+Set `ASSISTANT_FALLBACK_ROUTES` as a repository variable or in `infra/.env` to configure an ordered deployment default. The following example uses placeholder IDs.
+
+```json
+[
+  { "provider": "workers-ai", "id": "@cf/example/text-model", "tools": false },
+  { "provider": "anthropic", "id": "claude-example", "tools": true }
+]
+```
+
+Use a Workers AI `@cf/author/model` ID or an Anthropic `claude-…` ID available through the existing gateway. Deployment validates the ID format and requires a `MODEL_PRICES` entry for every route. Set `tools` to true only after confirming the model supports function calls. The configuration check makes no provider requests. When a model appears twice, its first entry wins. If a route matches the selected primary, it is skipped.
+
+`[]` turns off the deployment fallback. Leave the variable unset or blank to use the legacy `ASSISTANT_FALLBACK_MODEL` and `ASSISTANT_FALLBACK_TOOLS`. Choosing a specific Workers AI fallback in `/model` replaces the list with that model. Choosing **Turn fallback off** disables it. A saved pick that the catalog can no longer verify falls back to the deployment default and shows a warning.
+
+Conversation, delegation, compaction, monitor, and scheduled report selections use the same fallback policy. Saved snapshots retain their route order or legacy single fallback. Removing a price skips that ordered route when an older snapshot runs. The deployment diagnostics and live fallback canary continue to cover the legacy Workers AI setting.
+
+The agent advances on retryable provider failures before output starts. Routes with `tools: false` are skipped for requests that include tools or tool history. Ordered routes handle text and function tools. Requests with files or provider-executed tools stay on the primary. An Anthropic fallback uses its own default effort. Each attempt must pass the run and daily token budgets, and reported usage is attributed to the provider model that returned it. A failed attempt may have incurred charges even when the provider did not return usage.
 
 ## Conversations
 
@@ -120,6 +140,8 @@ Only owner-started turns can read or update a list through the assistant. The li
 ### Delegated tool history
 
 Use `/status delegates` to see recent delegated tasks in the open conversation. Add the work ID to inspect a specific group of tasks. The assistant can read the same history through `delegate` status.
+
+To stop one running task, copy its work ID and task number from that report into `/stop delegate WORK TASK` in your private Telegram chat. For example, a report line that reads `Work 93e2a7c1, task 2 (running)` takes `/stop delegate 93e2a7c1 2`. Task numbers stay the same when tasks finish or the agent restarts. The remaining tasks still produce one combined answer. If every task is cancelled, no combined answer is sent.
 
 For a task that needs a validated JSON reply, the assistant can pass a `{task, resultSchema}` entry to `delegate` start. `resultSchema` is a JSON string, such as `{"type":"object","properties":{"code":{"type":"string"}},"required":["code"],"additionalProperties":false}`. Plain task strings still return text and can share a batch with structured tasks.
 

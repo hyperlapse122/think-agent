@@ -90,6 +90,7 @@ These settings are optional. To deploy, set them in `infra/.env` or as GitHub Ac
 | `ASSISTANT_MAX_OUTPUT_TOKENS` | Unset |
 | `ASSISTANT_FALLBACK_MODEL` | Unset |
 | `ASSISTANT_FALLBACK_TOOLS` | `false` |
+| `ASSISTANT_FALLBACK_ROUTES` | Unset |
 | `TELEGRAM_OWNER_MEDIA` | `false` |
 | `TRANSCRIPTION_MODEL` | `scribe_v3` |
 | `SPEECH_MODEL` | `eleven_v4_turbo` |
@@ -107,6 +108,7 @@ These settings are optional. To deploy, set them in `infra/.env` or as GitHub Ac
 - `MODEL_PRICES` gives `/status` the cost in US dollars for a million tokens: `{"model-id":{"input":3,"cached":0.3,"output":15}}`.
 - `ASSISTANT_MAX_OUTPUT_TOKENS` limits each model call.
 - `ASSISTANT_FALLBACK_MODEL` is a Workers AI model that takes over once when the main model fails with a retryable error before any output. Set `ASSISTANT_FALLBACK_TOOLS=true` only if it supports tool calls. Otherwise, requests with tools stay on the main model.
+- `ASSISTANT_FALLBACK_ROUTES` is an optional JSON array of models to try in order. See [Model settings](docs/operations.md#model-settings) for precedence, validation, and retry behavior.
 
 The agent uses Second Brain as its own memory. The prompt always lists the titles of your standing preferences from the workspace `SECOND_BRAIN_CONTEXT_WORKSPACE`, up to about 6,000 characters. With each message, it adds up to four notes of that workspace that fit the message and that the model has not seen yet. For the second part, the agent sends the first 600 characters of the message to Second Brain's search. When a lookup takes longer than 1.5 seconds, the agent answers without it and keeps the preferences it had. A search that the agent starts itself covers every workspace.
 

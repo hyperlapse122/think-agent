@@ -525,21 +525,139 @@ function scheduledBinding(storage: DurableObjectStorage, skills: Skills, approva
 	};
 }
 
-function delegatedBinding(storage: DurableObjectStorage, skills: Skills, approvals: Approvals) {
+function syntheticDelegationsHost(
+	storage: DurableObjectStorage,
+	skills: Skills,
+	approvals: Approvals,
+) {
 	const grants = new UrlGrants(storage.sql);
-	const allowed = "https://owner.invalid/parcels";
 	grants.setUp();
+	return {
+		grants,
+		skills,
+		prepare: async () => {},
+		ownerAllowed: (conversation: string, run: string) =>
+			conversation === CONVERSATION && approvals.turnAccess(conversation, run) === "owner",
+		selectModel: async () => ({ primary: "synthetic", warnings: [] }),
+		cancel: unsupported,
+		finish: () => {},
+		evidence: async () => null,
+	};
+}
+
+async function exerciseStructuredResults(
+	storage: DurableObjectStorage,
+	skills: Skills,
+	approvals: Approvals,
+) {
+	const goal = "Read the synthetic parcel manifest";
+	const resultSchema = JSON.stringify({
+		type: "object",
+		properties: { code: { type: "string" }, amount: { type: "number" } },
+		required: ["code"],
+		additionalProperties: false,
+	});
+	const rejection = "The delegated result did not pass its JSON Schema contract.";
+	const valid = { code: "complete-parcel", amount: 0.125 };
+	const late = '{"code":"late-parcel"}';
+	const credentialSuffix = "d".repeat(36);
+	const batches = [
+		[
+			{ task: "Malformed", text: '{"code":"malformed-parcel"', marker: "malformed-parcel" },
+			{ task: "Wrong type", text: '{"code":["wrong-type-parcel"]}', marker: "wrong-type-parcel" },
+			{
+				task: "Credential",
+				text: String.raw`{"code":"\u0067hp_${credentialSuffix}"}`,
+				marker: credentialSuffix,
+			},
+		],
+		[
+			{
+				task: "Lossy number",
+				text: '{"code":"lossy-parcel","amount":0.10000000000000001}',
+				marker: "lossy-parcel",
+			},
+			{
+				task: "Failed child",
+				text: '{"code":"failed-parcel"}',
+				marker: "failed-parcel",
+				completed: false,
+			},
+		],
+	];
+	const host = syntheticDelegationsHost(storage, skills, approvals);
+	for (const failures of batches) {
+		const tasks = [...failures.map(({ task }) => task), "Valid"];
+		const launches: Array<{ run: string; task: string }> = [];
+		const reports: Array<{ work: string; prompt: string }> = [];
+		const openParent = () => {
+			const parent = new Delegations(storage.sql, {
+				...host,
+				start: async (run, caller, input) => {
+					requireCheck(caller === OWNER && input.resultSchema === resultSchema);
+					launches.push({ run, task: input.task });
+					return {};
+				},
+				combine: async (conversation, work, prompt) => {
+					requireCheck(conversation === CONVERSATION);
+					reports.push({ work, prompt });
+				},
+			});
+			parent.setUp();
+			return parent;
+		};
+		const started = await openParent().start(
+			goal,
+			tasks.map((task) => ({ task, resultSchema })),
+			{ conversation: CONVERSATION, run: () => OWNER },
+			undefined,
+		);
+		requireCheck(started.id && started.tasks?.length === tasks.length);
+		requireCheck(launches.map(({ task }) => task).join() === tasks.join());
+		const [first] = launches;
+		const validRun = launches.at(-1)?.run;
+		requireCheck(validRun);
+		const parent = openParent();
+		// The valid child's launch was interrupted before the child started.
+		await parent.resume((run) => run !== validRun);
+		requireCheck(launches.length === tasks.length + 1 && launches.at(-1)?.run === validRun);
+		for (const [index, { completed = true, text }] of failures.entries()) {
+			await parent.finished(launches[index].run, completed, text);
+		}
+		await parent.finished(first.run, true, late);
+		requireCheck(!reports.at(0));
+		await parent.finished(validRun, true, ' { "code": "complete-parcel", "amount": 1.25e-1 } ');
+		const [report, extra] = reports;
+		requireCheck(report?.work === started.id && !extra);
+		const rejected = failures.map(({ task }) => ({ task, state: "failed", result: rejection }));
+		const accepted = { task: "Valid", state: "completed", result: valid };
+		requireCheck(report.prompt.split("\n\n").at(-1) === JSON.stringify([...rejected, accepted]));
+		requireCheck(!failures.some(({ marker }) => report.prompt.includes(marker)));
+		requireCheck(!report.prompt.includes("late-parcel"));
+		const stored = storage.sql
+			.exec("SELECT task, state, result FROM delegations WHERE work = ? ORDER BY rowid", started.id)
+			.toArray();
+		requireCheck(
+			JSON.stringify(stored) ===
+				JSON.stringify([...rejected, { ...accepted, result: JSON.stringify(valid) }]),
+		);
+		await parent.drop(CONVERSATION);
+		await parent.finished(validRun, true, late);
+		requireCheck(parent.status(CONVERSATION, started.id).length === 0 && reports.length === 1);
+	}
+}
+
+function delegatedBinding(storage: DurableObjectStorage, skills: Skills, approvals: Approvals) {
+	const host = syntheticDelegationsHost(storage, skills, approvals);
+	const { grants } = host;
+	const allowed = "https://owner.invalid/parcels";
 	grants.allow([allowed]);
 	let launches = 0;
 	let run = "";
 	let beforeDispatch: (() => void | Promise<void>) | undefined;
 	const delegations = new Delegations(storage.sql, {
-		grants,
-		skills,
+		...host,
 		prepare: async () => beforeDispatch?.(),
-		ownerAllowed: (conversation, run) =>
-			conversation === CONVERSATION && approvals.turnAccess(conversation, run) === "owner",
-		selectModel: async () => ({ primary: "synthetic", warnings: [] }),
 		start: async (child, parent, input) => {
 			requireCheck(parent === OWNER && input.attachedSkill === true);
 			requireCheck(input.urls.length === 1 && input.urls[0] === allowed);
@@ -547,8 +665,6 @@ function delegatedBinding(storage: DurableObjectStorage, skills: Skills, approva
 			launches++;
 			return {};
 		},
-		cancel: unsupported,
-		evidence: async () => null,
 		combine: async () => {},
 	});
 	delegations.setUp();
@@ -616,6 +732,7 @@ async function exerciseBindings(
 	edit: () => Promise<string>,
 ) {
 	const approvals = new Approvals(storage, "", unsupported, unsupported, unsupported);
+	await exerciseStructuredResults(storage, skills, approvals);
 	const scheduled = scheduledBinding(storage, skills, approvals);
 	const delegated = delegatedBinding(storage, skills, approvals);
 	const id = await scheduled.schedule(initial);

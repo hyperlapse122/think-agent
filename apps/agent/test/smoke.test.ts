@@ -9,11 +9,13 @@ import { Approvals } from "../src/approvals.ts";
 import { Checkpoints } from "../src/checkpoints.ts";
 import { ConversationSmokeFacet } from "../src/conversation-smoke.ts";
 import { Conversations } from "../src/conversations.ts";
+import { Delegations } from "../src/delegate.ts";
 import { Deliveries } from "../src/deliveries.ts";
 import { EventSmoke } from "../src/event-smoke.ts";
 import { MCP_GRANT_SMOKE } from "../src/mcp-grant-smoke.ts";
 import { McpOAuthProvider } from "../src/mcp-oauth.ts";
 import { createModel } from "../src/model.ts";
+import { ModelSettings, modelOptions } from "../src/model-settings.ts";
 import { BudgetError, Runs } from "../src/runs.ts";
 import { Skills } from "../src/skills.ts";
 import { smokeCheck } from "../src/smoke.ts";
@@ -260,6 +262,198 @@ it("attributes successful primary and fallback steps within one tool turn", asyn
 		},
 	);
 });
+
+const orderedClaude = "claude-test-fallback";
+const orderedPrice = { input: 2, cached: 1, output: 5 };
+const orderedModelEnv = {
+	...smokeModelEnv,
+	ASSISTANT_FALLBACK_ROUTES: [
+		{ provider: "workers-ai" as const, id: smokeModel, tools: true },
+		{ provider: "anthropic" as const, id: orderedClaude, tools: true },
+	],
+	MODEL_PRICES: { ...smokePrices, [orderedClaude]: orderedPrice },
+};
+
+function overloadedStream() {
+	return new Response(
+		'event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"synthetic overload"}}\n\n',
+		{ headers: { "content-type": "text/event-stream" } },
+	);
+}
+
+it("restores deployment routes, honors saved selections and keeps old background snapshots", async () => {
+	const primary = spyOnGateway().mockImplementation(async () =>
+		Response.json({
+			data: [{ id: orderedClaude, display_name: "Fixture" }],
+			has_more: false,
+		}),
+	);
+	const workers = vi.spyOn(env.AI, "models").mockResolvedValue([
+		{
+			id: "fixture",
+			source: 0,
+			name: smokeModel,
+			description: "",
+			task: { id: "text", name: "Text Generation", description: "" },
+			tags: [],
+			properties: [{ property_id: "function_calling", value: "true" }],
+		},
+	]);
+	await runInDurableObject(
+		exports.CheckpointSmoke.getByName("model-selection-snapshots"),
+		async (_, { storage }) => {
+			const settings = new ModelSettings(storage.kv, orderedModelEnv);
+			const selection = await settings.resolve();
+			expect(selection).toMatchObject({ fallbacks: orderedModelEnv.ASSISTANT_FALLBACK_ROUTES });
+			expect(selection.fallback).toBeUndefined();
+			expect(modelOptions(selection).maxRetries).toBe(0);
+			expect(settings.describe(selection)).toContain(`${smokeModel} → ${orderedClaude}`);
+			const runs = new Runs(storage, { run: 1000, day: 1000 }, {}, "UTC");
+			runs.setUp();
+			runs.start("old", "monitor");
+			runs.start("new", "monitor");
+			const old = {
+				primary: env.ASSISTANT_MODEL,
+				fallback: { id: smokeModel, tools: false },
+				warnings: [],
+			};
+			runs.saveBackgroundModel("old", "monitor", old);
+			runs.saveBackgroundModel("new", "monitor", selection);
+			expect(
+				await settings.changeOverride("delegation", orderedClaude, "primary", ""),
+			).toBeUndefined();
+			const delegation = await settings.resolveDelegation();
+			expect(delegation.primary).toBe(orderedClaude);
+			expect(settings.describe(delegation)).not.toContain(`→ ${orderedClaude}`);
+			expect(await settings.change("fallback", smokeModel)).toBeUndefined();
+			expect(await settings.resolveDelegation()).toMatchObject({
+				fallback: { id: smokeModel, tools: true },
+				fallbacks: undefined,
+			});
+			await settings.change("fallback", "off");
+			expect((await settings.resolve()).fallbacks).toBeUndefined();
+			const turn = await settings.resolveTurn({
+				origin: "monitor",
+				snapshot: runs.backgroundModel("old", "monitor"),
+			});
+			expect(turn.background).toEqual(old);
+			expect(runs.backgroundModel("new", "monitor")?.fallbacks).toEqual(selection.fallbacks);
+			await settings.change("fallback", "default");
+			expect((await settings.resolve()).fallbacks).toEqual(selection.fallbacks);
+			expect(primary).toHaveBeenCalledTimes(1);
+			expect(workers).toHaveBeenCalledTimes(1);
+		},
+	);
+});
+
+it.each(["complete", "budget", "daily budget", "abort", "exhausted", "skip incompatible"] as const)(
+	"runs the ordered configuration through both gateway adapters (%s)",
+	async (outcome) => {
+		const controller = new AbortController();
+		const requests: Array<string> = [];
+		const efforts: Array<string | undefined> = [];
+		const finishes = outcome === "complete" || outcome === "skip incompatible";
+		const budget = outcome === "budget" || outcome === "daily budget";
+		spyOnGateway().mockImplementation(async (_url, init) => {
+			const { model, output_config } = JSON.parse(String(init?.body));
+			requests.push(model);
+			efforts.push(output_config?.effort);
+			if (model === orderedClaude && outcome !== "exhausted") {
+				return fixtureResponse("", { name: "lookup", input: {} });
+			}
+			if (efforts.length > 2) {
+				return fixtureResponse("OK");
+			}
+			return overloadedStream();
+		});
+		const workersAI: {
+			run(
+				model: typeof smokeModel,
+				input: AiModels[typeof smokeModel]["inputs"],
+			): Promise<Response>;
+		} = env.AI;
+		vi.spyOn(workersAI, "run").mockImplementation(async (model) => {
+			requests.push(model);
+			if (outcome === "abort") {
+				controller.abort();
+			}
+			return new Response("Synthetic failure", { status: 503 });
+		});
+		await runInDurableObject(
+			exports.CheckpointSmoke.getByName(`ordered-routing-${outcome}`),
+			async (_, { storage }) => {
+				const modelEnv = {
+					...orderedModelEnv,
+					ASSISTANT_FALLBACK_ROUTES: orderedModelEnv.ASSISTANT_FALLBACK_ROUTES.map((route) =>
+						route.provider === "workers-ai" && outcome === "skip incompatible"
+							? { ...route, tools: false }
+							: route,
+					),
+					MODEL_PRICES: {
+						...orderedModelEnv.MODEL_PRICES,
+						[orderedModelEnv.ASSISTANT_MODEL]: { input: 4, cached: 2, output: 10 },
+					},
+				};
+				const runs = new Runs(
+					storage,
+					{ run: outcome === "budget" ? 150 : 1000, day: outcome === "daily budget" ? 150 : 1000 },
+					modelEnv.MODEL_PRICES,
+					"UTC",
+				);
+				runs.setUp();
+				runs.start("fixture", "chat");
+				const selection = await new ModelSettings(storage.kv, modelEnv).resolve();
+				const lookup = vi.fn(() => "fixture");
+				const errors: Array<unknown> = [];
+				const result = streamText({
+					model: createModel(modelEnv, runs.meter("fixture"), selection),
+					prompt: "Run lookup.",
+					tools: { lookup: tool({ inputSchema: z.object({}), execute: lookup }) },
+					stopWhen: stepCountIs(2),
+					abortSignal: controller.signal,
+					onError: ({ error }) => {
+						errors.push(error);
+					},
+					...modelOptions(selection),
+				});
+				const partTypes = new Set<string>();
+				for await (const { type } of result.fullStream) {
+					partTypes.add(type);
+				}
+				expect(requests).toEqual([
+					modelEnv.ASSISTANT_MODEL,
+					...(outcome === "skip incompatible" ? [] : [smokeModel]),
+					...(outcome === "abort" ? [] : [orderedClaude]),
+					...(finishes ? [modelEnv.ASSISTANT_MODEL] : []),
+				]);
+				expect(efforts).toEqual([
+					selection.effort,
+					...(outcome === "abort" ? [] : [undefined]),
+					...(finishes ? [selection.effort] : []),
+				]);
+				expect(lookup).toHaveBeenCalledTimes(finishes || budget ? 1 : 0);
+				if (finishes) {
+					expect(errors).toEqual([]);
+					expect(await result.text).toBe("OK");
+					expect(runs.get("fixture")).toMatchObject({ input: 240, output: 32, unpriced: 0 });
+					expect(runs.get("fixture")?.cost).toBeCloseTo(0.00096, 10);
+				} else if (budget) {
+					expect(errors[0]).toBeInstanceOf(BudgetError);
+					expect(runs.get("fixture")).toMatchObject({
+						status: "budget",
+						model: orderedClaude,
+						input: 120,
+						output: 16,
+						unpriced: 0,
+					});
+				} else {
+					expect(partTypes.has(outcome === "abort" ? "abort" : "error")).toBe(true);
+					expect(runs.get("fixture")).toMatchObject({ model: null, input: 0, output: 0 });
+				}
+			},
+		);
+	},
+);
 
 it("checks deployed doctor metadata and the status release without reading owner data", async () => {
 	const provider = spyOnGateway().mockImplementation(async () =>
@@ -596,7 +790,56 @@ it("verifies the isolated skills lifecycle and publishes only its release verdic
 	await runInDurableObject(scratch, async (_, { storage }) => {
 		expect(await storage.list()).toEqual(new Map());
 		expect(await storage.getAlarm()).toBeNull();
+		expect(
+			storage.sql.exec("SELECT name FROM sqlite_master WHERE name = 'delegations'").toArray(),
+		).toEqual([]);
 	});
+});
+
+it.each([
+	"missing result",
+	"accepted malformed result",
+	"skipped resume",
+	"private failure",
+] as const)("fails the skills probe for a structured delegation with %s", async (fault) => {
+	const finished = Delegations.prototype.finished;
+	const regression =
+		fault === "skipped resume"
+			? vi.spyOn(Delegations.prototype, "resume").mockResolvedValue(undefined)
+			: vi.spyOn(Delegations.prototype, "finished").mockImplementation(function (
+					this: Delegations,
+					run,
+					completed,
+					text,
+				) {
+					if (fault === "private failure") {
+						throw new Error("Private structured completion details");
+					}
+					if (fault === "missing result" && text.includes("complete-parcel")) {
+						return Promise.resolve();
+					}
+					return finished.call(
+						this,
+						run,
+						completed,
+						fault === "accepted malformed result" && text.includes("malformed-parcel")
+							? '{"code":"malformed-parcel"}'
+							: text,
+					);
+				});
+	const response = await smoke("client-secret", env.RELEASE_SHA, "skills");
+	expect(response.status).toBe(503);
+	expect(response.headers.get("cache-control")).toBe("no-store");
+	expect(await response.json()).toEqual({ release: env.RELEASE_SHA, checks: { skills: "failed" } });
+	await runInDurableObject(exports.SkillSmoke.getByName("skills-smoke"), async (_, { storage }) => {
+		expect(await storage.list()).toEqual(new Map());
+		expect(await storage.getAlarm()).toBeNull();
+		expect(
+			storage.sql.exec("SELECT name FROM sqlite_master WHERE name = 'delegations'").toArray(),
+		).toEqual([]);
+	});
+	regression.mockRestore();
+	expect((await smoke("client-secret", env.RELEASE_SHA, "skills")).status).toBe(200);
 });
 
 it("rejects unauthorized and stale skills probes before touching scratch storage", async () => {

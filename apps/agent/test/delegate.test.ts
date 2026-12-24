@@ -4,6 +4,9 @@ import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import { readResultSchema, validatedResult } from "../src/delegate-schema.ts";
+import { Delegations } from "../src/delegate.ts";
+import { Skills } from "../src/skills.ts";
+import { UrlGrants } from "../src/web.ts";
 import {
 	ask,
 	command,
@@ -526,6 +529,207 @@ it("drops late results after a cancel", async () => {
 	);
 	const dropped = { state: "cancelled", result: null, id: null };
 	expect(rows).toEqual([dropped, dropped]);
+});
+
+it("stops one reported task and delivers surviving results once after a restart", async () => {
+	const sent = fakeTelegram();
+	const url = "https://example.org/cancel-one";
+	const cancelled = `Cancel this lookup at ${url}`;
+	const survivor = "Keep this lookup";
+	const gate = Promise.withResolvers<void>();
+	const combined = "Only the surviving lookup finished.";
+	vi.spyOn(env.BROWSER, "quickAction").mockResolvedValue(
+		Response.json({
+			success: true,
+			result: "Source fixture",
+			meta: { headers: { "content-type": "text/html" }, status: 200, finalUrl: url },
+		}),
+	);
+	model.toolCalls.push(start(cancelled, survivor));
+	model.hold = (prompt) =>
+		prompt.includes("You do one task") &&
+		(prompt.includes(survivor) || prompt.includes('"role":"tool"'))
+			? gate.promise
+			: undefined;
+	model.respond = (prompt) => {
+		if (prompt.includes("You do one task")) {
+			if (prompt.includes(survivor)) {
+				return "Surviving result.";
+			}
+			return { toolName: "web_fetch", input: { url } };
+		}
+		if (latestUserMessage(prompt).includes("Combine these results")) {
+			return combined;
+		}
+	};
+	try {
+		await ask(1016, `Compare two sources including ${url}`, sent);
+		await vi.waitFor(
+			() => expect(childPrompts().some((prompt) => prompt.includes('"role":"tool"'))).toBe(true),
+			{ timeout: 10_000 },
+		);
+		const [{ work, run }] = await runInDurableObject(await main(), (_, { storage }) =>
+			storage.sql
+				.exec<{ work: string; run: string }>(
+					"SELECT work, run FROM delegations WHERE task = ?",
+					cancelled,
+				)
+				.toArray(),
+		);
+		const stop = `/stop delegate ${work} 1`;
+		const report = `/status delegates ${work}`;
+		expect(await command(report)).toContain(`Work ${work}, task 1 (running)`);
+		expect((await deliver(update(1017, stop), "wrong-secret")).status).toBe(401);
+		expect(await (await deliver(update(1018, stop, 43))).text()).toBe("");
+		expect(await (await deliver(update(1019, stop, 42, "group"))).text()).toBe("");
+		expect(await command("/new cancel-other")).toContain("which is new");
+		expect(await command(stop)).toContain("No delegated task matches");
+		await command("/resume main");
+		expect(await command(stop + " extra")).toContain("Use /stop delegate");
+		expect(await command(report)).toContain(`Work ${work}, task 1 (running)`);
+		expect(await command(stop)).toBe(`Stopped task 1 in work ${work}.`);
+		expect(await command(stop)).toContain("already cancelled");
+		expect(await command(report)).toContain("web_fetch succeeded");
+		expect(await command(report)).toContain(`Work ${work}, task 2 (running)`);
+
+		await abortAllDurableObjects();
+		model.hold = undefined;
+		await (
+			await main()
+		).delegateFinished({ runId: run }, { status: "completed", summary: "LATE_CANCELLED_RESULT" });
+		await vi.waitFor(() => expect(sent.join()).toContain(combined), { timeout: 35_000 });
+		expect(await command(report)).toContain(`Work ${work}, task 1 (cancelled)`);
+		expect(await command(`/stop delegate ${work} 2`)).toContain("already completed");
+		const combines = model.prompts.filter((prompt) =>
+			latestUserMessage(prompt).includes("Combine these results"),
+		);
+		expect(combines).toHaveLength(1);
+		expect(combines[0]).toContain("Surviving result.");
+		expect(latestUserMessage(combines[0])).not.toContain(cancelled);
+		expect(latestUserMessage(combines[0])).not.toContain("LATE_CANCELLED_RESULT");
+		expect(sent.filter((message) => message.includes(combined))).toHaveLength(1);
+		const usage = await runInDurableObject(await main(), (_, { storage }) =>
+			storage.sql.exec("SELECT status, input FROM runs WHERE id = ?", run).one(),
+		);
+		expect(usage).toEqual({ status: "aborted", input: 1 });
+	} finally {
+		gate.resolve();
+	}
+}, 50_000);
+
+it("suppresses combination when every task is cancelled and rejects stale targets", async () => {
+	const sent = fakeTelegram();
+	const gate = Promise.withResolvers<void>();
+	const tasks = ["Stop first task", "Stop second task"];
+	model.hold = (prompt) => (prompt.includes("You do one task") ? gate.promise : undefined);
+	model.toolCalls.push(start(...tasks));
+	try {
+		await ask(1020, "Start two tasks to cancel", sent);
+		await vi.waitFor(() => expect(childPrompts()).toHaveLength(2), { timeout: 10_000 });
+		const assistant = await main();
+		const [{ work, run: first }, { run: second }] = await runInDurableObject(
+			assistant,
+			(_, { storage }) =>
+				storage.sql
+					.exec<{ work: string; run: string }>(
+						"SELECT work, run FROM delegations WHERE task IN (?, ?) ORDER BY rowid",
+						...tasks,
+					)
+					.toArray(),
+		);
+		expect(await command(`/stop delegate ${work} 1`)).toBe(`Stopped task 1 in work ${work}.`);
+		expect(await command(`/stop delegate ${work} 2`)).toBe(`Stopped task 2 in work ${work}.`);
+		for (const runId of [first, second]) {
+			await assistant.delegateFinished({ runId }, { status: "completed", summary: "Late result" });
+		}
+		expect(await command(`/status delegates ${work}`)).toContain(
+			`Work ${work}, task 2 (cancelled)`,
+		);
+		expect(
+			model.prompts.some((prompt) => latestUserMessage(prompt).includes("Combine these results")),
+		).toBe(false);
+		await runInDurableObject(assistant, (_, { storage }) => {
+			storage.sql.exec("UPDATE delegations SET created = 0 WHERE work = ?", work);
+		});
+		expect(await command(`/stop delegate ${work} 2`)).toContain("No delegated task matches");
+	} finally {
+		gate.resolve();
+	}
+});
+
+it("recovers a pending stop when completion was waiting on tool evidence", async () => {
+	await runInDurableObject(await migrationAgent(), async (_, { storage }) => {
+		const conversation = "cancel-race";
+		const evidenceRead = Promise.withResolvers<void>();
+		const releaseEvidence = Promise.withResolvers<void>();
+		const runs: Array<string> = [];
+		const submissions: Array<string> = [];
+		const cancel = vi
+			.fn<(run: string) => Promise<void>>()
+			.mockRejectedValueOnce(new Error("Cancellation interrupted"))
+			.mockResolvedValue(undefined);
+		const finish = vi.fn();
+		const host: ConstructorParameters<typeof Delegations>[1] = {
+			grants: new UrlGrants(storage.sql),
+			skills: new Skills(storage.kv),
+			prepare: async () => {},
+			ownerAllowed: () => true,
+			selectModel: async () => ({ primary: "synthetic", warnings: [] }),
+			start: async (run) => {
+				runs.push(run);
+				return {};
+			},
+			cancel,
+			finish,
+			evidence: async (run) => {
+				if (run === runs[0]) {
+					evidenceRead.resolve();
+					await releaseEvidence.promise;
+				}
+				return { calls: [], truncated: false };
+			},
+			combine: async (_conversation, _work, prompt) => {
+				submissions.push(prompt);
+			},
+		};
+		const delegations = new Delegations(storage.sql, host);
+		try {
+			const { id } = await delegations.start(
+				"Compare",
+				["Stop this task", "Keep this task"],
+				{ conversation, run: () => "parent" },
+				undefined,
+			);
+			if (!id) {
+				throw new Error("Expected delegated work to start");
+			}
+			await delegations.finished(runs[1], true, "Completed sibling result.");
+			const late = delegations.finished(runs[0], true, "Late cancelled result.");
+			await evidenceRead.promise;
+			await expect(delegations.cancelTask(conversation, id, 1)).rejects.toThrow(
+				"Cancellation interrupted",
+			);
+			releaseEvidence.resolve();
+			await late;
+
+			const recovered = new Delegations(storage.sql, host);
+			await recovered.resume(() => true);
+			expect(cancel.mock.calls).toEqual([[runs[0]], [runs[0]]]);
+			expect(finish.mock.calls).toEqual([
+				[runs[1], "completed", undefined],
+				[runs[0], "aborted"],
+			]);
+			expect(recovered.ownerReport(conversation, id)).toContain("No tools ran.");
+			expect(submissions.length).toBeGreaterThan(0);
+			for (const prompt of submissions) {
+				expect(prompt).toContain("Completed sibling result.");
+				expect(prompt).not.toContain("Late cancelled result.");
+			}
+		} finally {
+			releaseEvidence.resolve();
+			await delegations.drop(conversation);
+		}
+	});
 });
 
 it("stops the children at the budget of the run that started them", async () => {

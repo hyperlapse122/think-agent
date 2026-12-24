@@ -177,6 +177,7 @@ export class Assistant extends Chat implements Hub {
 			return status === "error" ? { error: error ?? "The agent did not start." } : {};
 		},
 		cancel: (run) => this.cancelAgentTool(run),
+		finish: (run, state, stop) => this.runs.finish(run, state, stop),
 		evidence: async (run) => {
 			if (!this.hasSubAgent(Delegate, run)) {
 				return null;
@@ -187,8 +188,16 @@ export class Assistant extends Chat implements Hub {
 				return null;
 			}
 		},
-		combine: (conversation, work, prompt) =>
-			this.startTurnIn(conversation, `delegate:${work}`, prompt),
+		combine: async (conversation, work, prompt) => {
+			const epoch = this.approvals.mcpEpoch(conversation);
+			if (epoch === undefined || !this.conversations.has(conversation)) {
+				return;
+			}
+			const chat = await this.open(conversation);
+			if (this.conversations.has(conversation) && epoch === this.approvals.mcpEpoch(conversation)) {
+				await chat.startTurn(`delegate:${work}`, prompt);
+			}
+		},
 	});
 	private readonly monitors = new Monitors(this.ctx.storage.sql, {
 		grants: this.grants,
@@ -607,7 +616,7 @@ export class Assistant extends Chat implements Hub {
 		return this.menus.press(data, origin);
 	}
 	async ownerCommand(text: string, origin: string, message?: string): Promise<Reply> {
-		const [name, action, id] = text.trim().split(/\s+/u);
+		const [name, action, id, position, extra] = text.trim().split(/\s+/u);
 		switch (name) {
 			case "/help":
 				return [
@@ -620,6 +629,16 @@ export class Assistant extends Chat implements Hub {
 					"doctor.md",
 				);
 			case "/stop": {
+				if (action) {
+					if (action !== "delegate" || !id || !position || !/^[1-9]\d*$/u.test(position) || extra) {
+						return "Use /stop delegate WORK TASK with the work ID and task number from /status delegates.";
+					}
+					const conversation = this.conversations.active();
+					if (this.approvals.resetInProgress(conversation)) {
+						return "This conversation is being reset. Check /status delegates when it finishes.";
+					}
+					return this.delegations.cancelTask(conversation, id, Number(position));
+				}
 				this.learning?.controller.abort();
 				this.cancelSkillReview();
 				this.cancelAllChats();
@@ -839,7 +858,7 @@ export class Assistant extends Chat implements Hub {
 			const model = createModel(
 				this.env,
 				this.runs.meter(run),
-				{ ...selection, fallback: undefined },
+				{ ...selection, fallback: undefined, fallbacks: undefined },
 				"skill learning",
 			);
 			const proposal = await draftLearnedSkill(model, text, signal);
@@ -961,16 +980,14 @@ export class Assistant extends Chat implements Hub {
 		},
 	) {
 		const completed = status === "completed";
-		this.runs.finish(
-			runId,
-			completed ? "completed" : "error",
-			completed ? undefined : this.safeRunError(reason ?? error),
-		);
-		const refused = this.runs.get(runId)?.stop;
+		const stop = completed
+			? undefined
+			: (this.runs.get(runId)?.stop ?? this.safeRunError(reason ?? error));
 		await this.delegations.finished(
 			runId,
 			completed,
-			completed ? (summary ?? "") : (refused ?? error ?? reason ?? status),
+			completed ? (summary ?? "") : (stop ?? status),
+			stop,
 		);
 	}
 
