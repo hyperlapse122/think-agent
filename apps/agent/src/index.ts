@@ -17,6 +17,7 @@ export { Assistant } from "./assistant.ts";
 export { CheckpointSmoke } from "./checkpoint-smoke.ts";
 export { Conversation } from "./conversation.ts";
 export { Delegate } from "./delegate.ts";
+export { TranscriptSmoke } from "./transcript-smoke.ts";
 
 export default {
 	async fetch(request, env, ctx) {
@@ -33,9 +34,12 @@ export default {
 			});
 		}
 		if (request.method === "POST" && pathname === SMOKE_PATH) {
-			return smokeCheck(request, env, (release) =>
-				ctx.exports.CheckpointSmoke.getByName("checkpoints-smoke").run(release),
-			);
+			return smokeCheck(request, env, {
+				checkpoints: (release) =>
+					ctx.exports.CheckpointSmoke.getByName("checkpoints-smoke").run(release),
+				transcript: (release) =>
+					ctx.exports.TranscriptSmoke.getByName("transcript-smoke").run(release),
+			});
 		}
 		if (request.method === "GET" && pathname === "/healthz") {
 			return Response.json(
