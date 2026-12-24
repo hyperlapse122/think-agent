@@ -4,7 +4,15 @@ import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { createHash } from "node:crypto";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
-import { command, fakeTelegram, mcpResponse, resetFakes, toolResult } from "./harness.ts";
+import {
+	ask,
+	command,
+	fakeTelegram,
+	mcpResponse,
+	model,
+	resetFakes,
+	toolResult,
+} from "./harness.ts";
 
 vi.mock("../src/model.ts", async () => ({
 	createModel: (await import("./harness.ts")).createModel,
@@ -157,6 +165,48 @@ it("registers itself where it must, stays signed in, and refreshes an expired to
 	expect(recovered).toContain("/mcp reconnect dcr");
 	expect(recovered).not.toContain("auth-dcr.test");
 	expect(alerts()).toHaveLength(1);
+});
+
+it.each(["reauth", "renew"])("checks a pending approval after %s and restart", async (server) => {
+	let calls = 0;
+	const sent = fakeTelegram(async (url, request) => {
+		if (url.pathname === "/mcp" && (await request.clone().text()).includes("tools/call")) {
+			calls++;
+		}
+		return serve(url, request);
+	});
+	await signIn(linkIn(await command(`/mcp add ${server} https://${server}.test/mcp`)));
+	expect(await command(`/mcp allow ${server} whoami`)).toContain("whoami [ask]");
+	model.toolCalls.push({ toolName: "mcp_ask", input: { server, tool: "whoami", input: {} } });
+	await ask(server === "reauth" ? 8101 : 8102, "Who am I?", sent);
+	await vi.waitFor(() => expect(sent.join()).toContain("Approval needed"), { timeout: 8000 });
+	const id = /approve:([\da-f]{8})/u.exec(sent.join())?.[1];
+	expect(id).toBeDefined();
+
+	const before = sent.length;
+	issued.refreshRefused = server === "reauth";
+	const agent = await getAgentByName(exports.Assistant, "main");
+	await runInDurableObject(agent, async (instance, ctx) => {
+		const { due } = ctx.storage.kv.get<{ due: number }>("mcp-refresh:" + server)!;
+		await instance.refreshMcp({ server, due });
+	});
+	expect(issued.tokenRequests.at(-1)?.params.get("grant_type")).toBe("refresh_token");
+	if (issued.refreshRefused) {
+		issued.refreshRefused = false;
+		await vi.waitFor(() =>
+			expect(sent.slice(before).join()).toContain("https://auth-reauth.test/authorize"),
+		);
+		await signIn(linkIn(sent.slice(before).join(" ")));
+	} else {
+		expect(await command(`/mcp reconnect ${server}`)).toContain("whoami [ask]");
+	}
+
+	await abortAllDurableObjects();
+	expect(await command(`/mcp tools ${server}`)).toContain("whoami [ask]");
+	model.answer = "Decision processed";
+	await command(`/approvals approve ${id}`);
+	await vi.waitFor(() => expect(sent.join()).toContain("Decision processed"), { timeout: 8000 });
+	expect(calls).toBe(server === "reauth" ? 0 : 1);
 });
 
 it("names its metadata document as the client where the server takes one", async () => {
