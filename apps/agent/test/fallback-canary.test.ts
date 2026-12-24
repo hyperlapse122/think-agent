@@ -79,16 +79,19 @@ function post(body: ReadableStream<Uint8Array> | Uint8Array) {
 
 it("accepts zero bytes even when the POST has a body stream", async () => {
 	const run = spyOnWorkersAI().mockImplementation(async () => result());
-	const claim = (release: string) => exports.FallbackCanary.getByName(name).run(release);
+	const canary = exports.FallbackCanary.getByName(name);
+	const claim = (release: string) => canary.run(release);
 	const request = post(new Uint8Array());
 	expect(request.body).not.toBeNull();
 	expect((await fallbackCanaryCheck(request, env, claim)).status).toBe(200);
 	const empty = new ReadableStream<Uint8Array>({
 		start(controller) {
+			controller.enqueue(new Uint8Array());
 			controller.close();
 		},
 	});
 	expect((await fallbackCanaryCheck(post(empty), env, claim)).status).toBe(409);
+	expect((await invoke({ body: "" })).status).toBe(409);
 	expect(run).toHaveBeenCalledTimes(1);
 });
 
@@ -96,6 +99,7 @@ it("rejects the first byte without waiting for EOF or claiming", async () => {
 	const cancel = vi.fn();
 	const body = new ReadableStream<Uint8Array>({
 		start(controller) {
+			controller.enqueue(new Uint8Array());
 			controller.enqueue(new Uint8Array([0]));
 		},
 		cancel,
@@ -115,7 +119,15 @@ it("fails closed if the POST stream errors or stalls", async () => {
 			controller.error(new Error("read failed"));
 		},
 	});
-	for (const body of [broken, new ReadableStream<Uint8Array>()]) {
+	const noProgress = new ReadableStream<Uint8Array>({
+		start(controller) {
+			for (let i = 0; i < 16; i++) {
+				controller.enqueue(new Uint8Array());
+			}
+			controller.close();
+		},
+	});
+	for (const body of [broken, noProgress, new ReadableStream<Uint8Array>()]) {
 		expect((await fallbackCanaryCheck(post(body), env, run)).status).toBe(400);
 	}
 	expect(run).not.toHaveBeenCalled();
