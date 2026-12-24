@@ -169,6 +169,7 @@ export class Assistant extends Chat implements Hub {
 			this.conversations.has(conversation) &&
 			this.approvals.turnAccess(conversation, run) === "owner",
 		selectModel: () => this.models.resolveDelegation(),
+		selectTaskModel: (base, pick) => this.models.resolveDelegatedTask(base, pick),
 		start: async (run, parent, input) => {
 			this.runs.start(run, "delegate", parent);
 			const { status, error } = await this.runAgentTool(Delegate, {

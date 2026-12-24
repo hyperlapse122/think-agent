@@ -501,6 +501,7 @@ function syntheticDelegationsHost(
 		ownerAllowed: (conversation: string, run: string) =>
 			conversation === CONVERSATION && approvals.turnAccess(conversation, run) === "owner",
 		selectModel: async () => ({ primary: "synthetic", warnings: [] }),
+		selectTaskModel: async () => undefined,
 		cancel: unsupported,
 		finish: () => {},
 		evidence: async () => null,

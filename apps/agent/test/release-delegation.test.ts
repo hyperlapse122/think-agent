@@ -34,6 +34,7 @@ type Fault =
 	| "wrong-child-result"
 	| "out-of-scope"
 	| "fetch-only"
+	| "selected-provider-error"
 	| "owner-leak"
 	| "duplicate";
 type Run = { status: string; model: string; tools: string };
@@ -55,12 +56,19 @@ const ownerInstruction = prompt.split("\n")[0];
 
 resetFakes();
 
-async function evaluate(id: number, fault?: Fault, dedicated?: string, structured = false) {
+async function evaluate(
+	id: number,
+	fault?: Fault,
+	dedicated?: string,
+	structured = false,
+	taskEffort?: string,
+) {
 	const conversation = `dispatch-${id}`;
 	const parent = `messenger:telegram:message:telegram:42:42:${id}`;
 	const code = "DISPATCH-" + crypto.randomUUID().slice(0, 13).toUpperCase();
 	const label = `[${conversation}]`;
 	const expected = `${label} ${code}`;
+	const providerFailed = fault === "selected-provider-error";
 	const resultSchema = JSON.stringify({
 		type: "object",
 		properties: { code: { type: "string" } },
@@ -135,6 +143,7 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 									task,
 									tools: fault === "fetch-only" ? ["web_fetch"] : ["web_fetch", "web_search"],
 									...(structured && { resultSchema }),
+									...(taskEffort && { model: dedicated, effort: taskEffort }),
 								},
 							],
 						},
@@ -177,7 +186,16 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 			method === "GET" &&
 			String(input).endsWith("/anthropic/v1/models?limit=100")
 		) {
-			return Response.json({ data: [{ id: dedicated, display_name: dedicated }], has_more: false });
+			return Response.json({
+				data: [
+					{
+						id: dedicated,
+						display_name: dedicated,
+						capabilities: { effort: { supported: true, high: { supported: true } } },
+					},
+				],
+				has_more: false,
+			});
 		}
 		requests++;
 		let check = "transport";
@@ -203,6 +221,9 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 					"You do one task for a personal assistant",
 				);
 				expect(overrideRequest.model).toBe(child ? dedicated : choiceModel);
+				if (child && taskEffort) {
+					expect(overrideRequest.output_config).toMatchObject({ effort: taskEffort });
+				}
 			}
 			const payload = parseChoiceRequest(
 				overrideRequest ? JSON.stringify({ ...overrideRequest, model: choiceModel }) : body,
@@ -259,8 +280,12 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 			} else if (recent.includes("Combine these results into one answer for the owner")) {
 				phase = "completion";
 				check = "child-result";
-				expect(seen.has("child-reply")).toBe(true);
-				expect(recent).toContain(code);
+				if (providerFailed) {
+					expect(recent).toContain("did not pass its JSON Schema contract");
+				} else {
+					expect(seen.has("child-reply")).toBe(true);
+					expect(recent).toContain(code);
+				}
 				evidence.childResult = true;
 			} else {
 				phase = seen.has("owner-start") ? "owner-reply" : "owner-start";
@@ -282,6 +307,9 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 			seen.add(phase);
 			check = "transport";
 			if (!live) {
+				if (providerFailed && phase === "child-read") {
+					return Response.json({ error: { message: "Synthetic rejection" } }, { status: 400 });
+				}
 				if (!fault) {
 					expect
 						.soft(body.length, "offline release request characters")
@@ -315,7 +343,7 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 	});
 
 	try {
-		if (!live && dedicated) {
+		if (!live && dedicated && !taskEffort) {
 			vi.spyOn(env.AI, "models").mockResolvedValue([]);
 			const menu = await assistant.ownerInput(
 				"/model delegation",
@@ -393,6 +421,15 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 			expect(run).toBeDefined();
 			return run;
 		});
+		if (providerFailed) {
+			expect(finished.state).toBe("failed");
+			expect(await getRun(child.run)).toMatchObject({ status: "error" });
+			expect(completion).toMatchObject({ status: "completed", model: choiceModel });
+			expect(opened).toEqual([]);
+			expect([...seen].sort()).toEqual(phases.filter((phase) => phase !== "child-reply").sort());
+			expect(rejection).toBeUndefined();
+			return null;
+		}
 		expect(finished.state).toBe("completed");
 		if (structured) {
 			expect(JSON.parse(finished.result)).toEqual({ code });
@@ -456,7 +493,13 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 		assertion = "requests";
 		expect([...seen].sort()).toEqual([...phases].sort());
 		expect(requests).toBe(phases.length);
-		expect(gateway).toHaveBeenCalledTimes(phases.length + (dedicated ? 1 : 0));
+		const catalogRequests = gateway.mock.calls.filter(([, init]) => init?.method === "GET");
+		if (taskEffort) {
+			expect(catalogRequests.length).toBeLessThanOrEqual(1);
+		} else {
+			expect(catalogRequests).toHaveLength(dedicated ? 1 : 0);
+		}
+		expect(gateway).toHaveBeenCalledTimes(phases.length + catalogRequests.length);
 		expect(opened).toEqual([url]);
 		expect(search).not.toHaveBeenCalled();
 		expect(browser).not.toHaveBeenCalled();
@@ -466,7 +509,7 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 		assertion = rejection ?? assertion;
 	} finally {
 		switched.resolve();
-		if (!live && dedicated) {
+		if (!live && dedicated && !taskEffort) {
 			const menu = await assistant.ownerInput("/model delegation", "https://agent.test", "clear");
 			if (typeof menu === "object") {
 				const clear = menu.buttons
@@ -508,7 +551,7 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 			{
 				...start,
 				tasks: [
-					{ task, skill, resultSchema, tools: ["web_fetch"] },
+					{ task, skill, resultSchema, tools: ["web_fetch"], model: choiceModel, effort: "high" },
 					{ task, tools: [] },
 				],
 			},
@@ -525,6 +568,8 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 			{ operation: "other" },
 			{ ...start, tasks: [{ task, skill: { name: "museum" } }] },
 			{ ...start, tasks: [{ task, tools: "web_fetch" }] },
+			{ ...start, tasks: [{ task, model: { id: choiceModel } }] },
+			{ ...start, tasks: [{ task, effort: 3 }] },
 		]) {
 			expect
 				.soft(validate({ request }, schema, "7", {}).valid, JSON.stringify(request))
@@ -542,6 +587,14 @@ it("delivers one scoped delegate result to the originating owner conversation", 
 if (!live) {
 	it("accounts for a dedicated model on a scoped delegated task", async () => {
 		expect(await evaluate(1507, undefined, "claude-delegation-fixture")).toBeNull();
+	}, 65_000);
+	it("routes a structured task with its own model and effort and records actual usage", async () => {
+		expect(await evaluate(1513, undefined, "claude-delegation-fixture", true, "high")).toBeNull();
+	}, 65_000);
+	it("reports a selected provider's generation failure in the combining turn", async () => {
+		expect(
+			await evaluate(1514, "selected-provider-error", "claude-delegation-fixture", true, "high"),
+		).toBeNull();
 	}, 65_000);
 	it("delivers a structured result within the existing release request and evidence gates", async () => {
 		expect(await evaluate(1508, undefined, undefined, true)).toBeNull();

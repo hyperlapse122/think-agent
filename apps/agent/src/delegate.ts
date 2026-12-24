@@ -1,5 +1,5 @@
 import { Think } from "@cloudflare/think";
-import { tool } from "ai";
+import { asSchema, jsonSchema, tool } from "ai";
 import type { ToolSet } from "ai";
 import { z } from "zod";
 import { Assistant } from "./assistant.ts";
@@ -8,7 +8,7 @@ import { filterCredentialText } from "./credential-filter.ts";
 import { readResultSchema, validatedResult } from "./delegate-schema.ts";
 import { createModel } from "./model.ts";
 import { modelOptions, modelSelectionSchema } from "./model-settings.ts";
-import type { ModelSelection } from "./model-settings.ts";
+import type { DelegatedModelPick, ModelSelection } from "./model-settings.ts";
 import type { Meter, RunStatus } from "./runs.ts";
 import { skillRevisionSchema, skillReferencePath } from "./skills.ts";
 import type { SkillRevision, Skills } from "./skills.ts";
@@ -26,6 +26,8 @@ const SKILL_KEY = "delegated-skill";
 export const SKILL_REJECTED =
 	"The attached skill revision is unavailable. Use an active, approved local revision in an owner-started turn.";
 const RESULT_REJECTED = "The delegated result did not pass its JSON Schema contract.";
+const MODEL_REJECTED =
+	"The requested model or effort is unavailable for this delegated task. Choose a tool-capable model and supported effort in an owner-started turn.";
 const TOOL_UNAVAILABLE = "This tool is unavailable to this delegated task.";
 const toolNames = z.array(z.string().regex(/^[a-z_]{1,64}$/u)).max(32);
 const SKILL_REFERENCE = "skill_reference";
@@ -86,6 +88,11 @@ const inputSchema = z.object({
 	attachedSkill: z.boolean().optional(),
 });
 const taskText = z.string().trim().min(1).max(4000);
+const modelPickFields = {
+	// Advertise strings to the model. Validate each pick separately so malformed picks fail one task.
+	model: z.unknown().meta({ type: "string" }).optional(),
+	effort: z.unknown().meta({ type: "string" }).optional(),
+};
 const taskInput = z.union([
 	taskText,
 	z.strictObject({
@@ -93,6 +100,7 @@ const taskInput = z.union([
 		resultSchema: z.string().optional(),
 		skill: z.strictObject({ name: z.string().max(64), revision: z.string().max(36) }).optional(),
 		tools: toolNames.optional(),
+		...modelPickFields,
 	}),
 ]);
 type TaskInput = z.infer<typeof taskInput>;
@@ -343,6 +351,10 @@ export class Delegations {
 			prepare: () => Promise<void>;
 			ownerAllowed: (conversation: string, run: string) => boolean;
 			selectModel: () => Promise<ModelSelection>;
+			selectTaskModel: (
+				base: ModelSelection,
+				pick: DelegatedModelPick,
+			) => Promise<ModelSelection | undefined>;
 			start: (run: string, parent: string, input: DelegateInput) => Promise<{ error?: string }>;
 			cancel: (run: string) => Promise<void>;
 			finish: (run: string, state: RunStatus, stop?: string) => void;
@@ -553,6 +565,7 @@ export class Delegations {
 			schema: string | null;
 			skill?: SkillRevision | null;
 			tools?: Array<string>;
+			pick?: DelegatedModelPick;
 		}> = [];
 		for (const input of tasks) {
 			if (typeof input === "string") {
@@ -567,6 +580,7 @@ export class Delegations {
 					schema: input.resultSchema ?? null,
 					skill: binding.success ? binding.data : null,
 					tools: input.tools,
+					pick: input.model === undefined && input.effort === undefined ? undefined : input,
 				});
 			}
 		}
@@ -587,7 +601,18 @@ export class Delegations {
 				return { error: `Unavailable tool for task ${index + 1}.` };
 			}
 		}
-		const selection = JSON.stringify(await this.host.selectModel());
+		const parent = run();
+		const base = await this.host.selectModel();
+		const selections = await Promise.all(
+			contracts.map(({ pick }) => {
+				if (!pick) {
+					return base;
+				}
+				return this.host.ownerAllowed(conversation, parent)
+					? this.host.selectTaskModel(base, pick)
+					: undefined;
+			}),
+		);
 		signal?.throwIfAborted();
 		if (this.rows("state = 'running'").length + tasks.length > MAX_ACTIVE) {
 			return { error: `At most ${MAX_ACTIVE} delegated tasks can run at once.` };
@@ -598,8 +623,9 @@ export class Delegations {
 		);
 		const work = crypto.randomUUID();
 		const created = Date.now();
-		contracts.forEach(({ task, schema, skill, tools }, index) => {
+		contracts.forEach(({ task, schema, skill, tools, pick }, index) => {
 			const child = `delegate-${work}-${index}`;
+			const selection = selections[index];
 			this.sql.exec(
 				`INSERT INTO delegations (run, work, conversation, goal, parent, task, urls, result_schema, created, model_selection, skill_name, skill_revision, tools)
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -607,18 +633,20 @@ export class Delegations {
 				work,
 				conversation,
 				goal,
-				run(),
+				parent,
 				task,
 				JSON.stringify(this.host.grants.within(`${goal}\n${task}`)),
 				schema,
 				created,
-				selection,
+				selection ? JSON.stringify(selection) : null,
 				skill?.name ?? null,
 				skill?.revision ?? null,
 				tools === undefined ? null : JSON.stringify(tools),
 			);
 			if (skill === null) {
 				this.settle(child, "failed", SKILL_REJECTED);
+			} else if (!selection || (pick && !this.host.ownerAllowed(conversation, parent))) {
+				this.settle(child, "failed", MODEL_REJECTED);
 			}
 		});
 		for (const row of this.rows("work = ? AND state = 'running'", work)) {
@@ -804,7 +832,7 @@ export class Delegations {
 				const position = (positions.get(id) ?? 0) + 1;
 				positions.set(id, position);
 				const lines = [`Work ${id}, task ${position} (${state})`];
-				if (result === SKILL_REJECTED) {
+				if (result === SKILL_REJECTED || result === MODEL_REJECTED) {
 					lines.push(result);
 				}
 				if (!toolEvidence) {
@@ -833,9 +861,8 @@ export class Delegations {
 	}
 
 	tool(caller: Caller) {
-		return tool({
-			description: "Start background tasks. Results arrive later.",
-			inputSchema: z
+		const inputSchema = asSchema(
+			z
 				.object({
 					request: z
 						.object({
@@ -850,6 +877,7 @@ export class Delegations {
 											resultSchema: z.string().optional(),
 											skill: z.strictObject({ name: z.string(), revision: z.string() }).optional(),
 											tools: z.array(z.string()).optional(),
+											...modelPickFields,
 										}),
 									]),
 								)
@@ -876,6 +904,21 @@ export class Delegations {
 						),
 				})
 				.meta({ $schema: undefined }),
+		);
+		return tool({
+			description: "Start background tasks.",
+			inputSchema: jsonSchema(
+				async () => {
+					const schema = await inputSchema.jsonSchema;
+					const request = schema.properties?.request;
+					if (typeof request === "object") {
+						// Zod already strips unknown request fields. Omit the redundant wire constraint.
+						delete request.additionalProperties;
+					}
+					return schema;
+				},
+				{ validate: inputSchema.validate },
+			),
 			execute: async ({ request }, { abortSignal }) => {
 				if (request.operation === "start") {
 					return this.start(request.goal, request.tasks, caller, abortSignal);
