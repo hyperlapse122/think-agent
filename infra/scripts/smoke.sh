@@ -96,21 +96,41 @@ fi
 
 check_fixture() {
 	local fixture=$1 label=$2 result verdict evidence
-	if ! result=$(
-		printf 'Authorization: Bearer %s\n' "$OWNER_CLIENT_SECRET" |
-			curl -qs --proto '=https' --max-time 35 --header @- \
-				--header "If-Match: \"$expected\"" \
-				--header "Accept: application/vnd.think-agent.$fixture-smoke+json" \
-				-X POST -w '\n%{http_code}' "$origin/owner/smoke"
-	); then
-		echo "$label could not reach the Worker" >&2
-		return 1
-	fi
+	local deadline=$((SECONDS + 35)) attempt remaining status
+	for attempt in {1..3}; do
+		remaining=$((deadline - SECONDS))
+		if ((remaining <= 0)); then
+			echo "$label release mismatch (HTTP 412)" >&2
+			return 1
+		fi
+		# Bash drops NUL bytes, which could make a nonempty rejection look empty.
+		if ! result=$(
+			printf 'Authorization: Bearer %s\n' "$OWNER_CLIENT_SECRET" |
+				curl -qs --proto '=https' --max-time "$remaining" --header @- \
+					--header "If-Match: \"$expected\"" \
+					--header "Accept: application/vnd.think-agent.$fixture-smoke+json" \
+					-X POST -w '\n%{http_code}' "$origin/owner/smoke" |
+				tr '\000' '\001'
+		); then
+			echo "$label could not reach the Worker" >&2
+			return 1
+		fi
+		if [[ $result != $'\n412' ]]; then
+			break
+		fi
+		if ((attempt == 3 || SECONDS + 1 >= deadline)); then
+			echo "$label release mismatch (HTTP 412)" >&2
+			return 1
+		fi
+		sleep 1
+	done
 
-	case ${result##*$'\n'} in
+	status=${result##*$'\n'}
+	case $status in
 		200) verdict=ok ;;
 		503) verdict=failed ;;
-		*) echo "$label received an unexpected HTTP status" >&2; return 1 ;;
+		[1-5][0-9][0-9]) echo "$label received an unexpected HTTP status (HTTP $status)" >&2; return 1 ;;
+		*) echo "$label received an invalid HTTP status" >&2; return 1 ;;
 	esac
 
 	if ! evidence=$(jq -ces --arg release "$expected" --arg fixture "$fixture" --arg verdict "$verdict" \
@@ -136,7 +156,7 @@ check_fixture() {
 			| select(. == {release: $release, checks: {events: "failed"}, stage: $stage})
 		  else select(. == {release: $release, checks: {($fixture): $verdict}}) end
 	' <<<"${result%$'\n'*}" 2>/dev/null); then
-		echo "$label received an invalid release or response" >&2
+		echo "$label received an invalid release or response (HTTP $status)" >&2
 		return 1
 	fi
 
