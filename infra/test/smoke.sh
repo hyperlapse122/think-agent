@@ -27,6 +27,7 @@ case "$*" in
 	IFS= read -r authorization
 	[[ $authorization == 'Authorization: Bearer test-secret' && $* == *'If-Match: "test-sha"'* ]]
 	echo probe >>"$attempts"
+	release=test-sha
 	case ${PROBE:-ok} in
 	transient)
 		if [[ $(wc -l <"$attempts") == 1 ]]; then
@@ -38,9 +39,10 @@ case "$*" in
 	auth) printf '\n401'; exit 0 ;;
 	unexpected) printf 'unknown\n412'; exit 0 ;;
 	timeout) exit 28 ;;
-	wrong-release) printf '{"release":"old"}\n200'; exit 0 ;;
+	wrong-release) release=old ;;
+	provider-error) printf '{"release":"test-sha","checks":{"memory":"ok","gateway":"failed","search":"ok"}}\n503'; exit 0 ;;
 	esac
-	printf '{"release":"test-sha","checks":{"memory":"%s","gateway":"ok","search":"ok"}}\n200' "${MOCK_MEMORY:-ok}"
+	printf '{"release":"%s","checks":{"memory":"%s","gateway":"ok","search":"ok"}}\n200' "$release" "${MOCK_MEMORY:-ok}"
 	;;
 *)
 	exit 91
@@ -99,7 +101,7 @@ PROBE=transient expect_success 'Release propagation' "$healthy"
 [[ $(wc -l <"$attempts") == 2 ]]
 PROBE=stale expect_failure 'Persistent release mismatch' "$healthy" 'HTTP 412'
 [[ $(wc -l <"$attempts") == 6 ]]
-for probe in auth unexpected timeout wrong-release; do
+for probe in auth unexpected timeout wrong-release provider-error; do
 	PROBE=$probe expect_failure "$probe" "$healthy" 'Worker'
 	[[ $(wc -l <"$attempts") == 1 ]]
 done
