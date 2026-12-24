@@ -9,7 +9,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/model` | Choose models for conversations, compaction, delegation, monitors, scheduled reports, and background skill review. Set fallback and effort or restore deployment defaults. |
 | `/status` | Release, deliveries, approvals, monitors, recent runs, and today's model costs and cache hits |
 | `/status jobs ID` | Shows recent automatic occurrences, manual runs, and delivery evidence for one job |
-| `/reminders [run ID\|reschedule ID WHEN\|edit ID TEXT\|pause ID\|resume ID\|cancel ID]` | Lists reminders and scheduled reports, or acts on a job by ID |
+| `/reminders [run ID\|budget ID [TOKENS\|clear]\|reschedule ID WHEN\|edit ID TEXT\|pause ID\|resume ID\|cancel ID]` | Lists reminders and scheduled reports, or acts on a job by ID |
 | `/status delegates [ID]` | Shows tool history for delegated tasks in the open conversation |
 | `/stop` | Stops the running answers and the delegated tasks of all conversations |
 | `/stop delegate WORK TASK` | Stops one delegated task in the open conversation |
@@ -135,6 +135,14 @@ The request uses the text, report conversation, and skill revision saved when th
 Each new command message queues a separate run. Telegram redelivery of the same message cannot queue another one. If a command arrives out of order after a newer owner message, send a fresh command. Queued requests survive a Worker restart and expire if dispatch is more than 24 hours late.
 
 Use `/status jobs ID` to check execution and delivery before sending another command. An uncertain Telegram delivery may have arrived. Use `/deliveries` to inspect, dismiss, or explicitly retry an uncertain or failed delivery.
+
+### Cap tokens for a scheduled report
+
+In your private Telegram chat, use `/reminders` to find the report ID. Send `/reminders budget ID` to view its cap, `/reminders budget ID 32000` to set it to 32,000 tokens per run, or `/reminders budget ID clear` to use the deployment limits alone. Use a positive whole number up to `RUN_TOKEN_BUDGET`. Literal reminders send text without a model call and have no token cap.
+
+Each automatic occurrence takes its cap at first dispatch. Each manual run takes its cap when it is queued. Pausing, editing, and rescheduling keep the report's cap. A retry or approval continuation uses the original run's cap and spending. Setting or clearing a cap applies to future runs. If a report stops at its cap, adjust the cap or the report text and queue a new run with `/reminders run ID`.
+
+The agent reserves an estimate of the prompt and the allowed output before each model attempt. It replaces that estimate with reported input and output usage, counting cached input at one tenth. Fallback attempts share the cap. The estimate stays charged when usage is unavailable, including after an interrupted attempt. A call already admitted can exceed its estimate because exact usage arrives from the provider after generation. The agent records the overage and stops further model calls for that run. The deployment's run, daily, and model limits also apply.
 
 ### Check reminder and report history
 
@@ -383,7 +391,7 @@ For a calendar, give the agent its secret iCalendar address and say what to watc
 
 | What you see | What to do |
 |---|---|
-| A run has the status `budget` | It reached `RUN_TOKEN_BUDGET` or `DAILY_TOKEN_BUDGET`. The day resets at midnight in `OWNER_TIME_ZONE`. |
+| A run has the status `budget` | It reached its report token cap, `RUN_TOKEN_BUDGET`, or `DAILY_TOKEN_BUDGET`. The day resets at midnight in `OWNER_TIME_ZONE`. |
 | A run has the status `error` | `/status` shows the provider's reason. Check the AI Gateway's keys and the model name. |
 | A delivery is `uncertain` | A restart interrupted the send. Look in the chat, then resend or dismiss it. |
 | A delivery is `failed` | Telegram refused it. Resend it when the cause is gone. |

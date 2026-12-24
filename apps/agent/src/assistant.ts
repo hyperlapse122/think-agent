@@ -88,6 +88,7 @@ import {
 	cancelReminder,
 	editReminderText,
 	listReminders,
+	manualReminderOccurrence,
 	ReminderState,
 	REMINDER_ID,
 	reminderTools,
@@ -114,6 +115,8 @@ const MAX_REPLY_CHARS = 4000;
 const NO_UPDATE = "NO_UPDATE";
 const LAST_OWNER_MESSAGE = "last-owner-message";
 const REMINDER_RETRY = { maxAttempts: 3, baseDelayMs: 1000, maxDelayMs: 5000 };
+const REPORT_BUDGET_USAGE =
+	"Use /reminders budget ID to view a report's cap, add TOKENS to set it, or add clear to remove it.";
 
 // A background turn's ID names what started it, and Think keeps the ID across restarts.
 const ORIGINS = ["schedule", "event", "monitor", "delegate", "client"] as const;
@@ -570,6 +573,11 @@ export class Assistant extends Chat implements Hub {
 		if (run && this.runs.get(run)) {
 			return run;
 		}
+		// Think can compact the transcript before beforeTurn creates the run.
+		if (run.startsWith("schedule:") && this.runs.hasReportTokenCap(run)) {
+			this.runs.start(run, "schedule");
+			return run;
+		}
 		const id = `other:${new Date().toISOString().slice(0, 13)}`;
 		if (!this.runs.get(id)) {
 			this.runs.start(id, "other");
@@ -611,7 +619,10 @@ export class Assistant extends Chat implements Hub {
 		this.conversations.touch(conversation);
 		if (run) {
 			const origin = originOf(run);
-			this.runs.start(run, origin);
+			const reportRun = run.startsWith("decision-continue:")
+				? this.approvals.scheduleRun(conversation, run)
+				: undefined;
+			this.runs.start(run, origin, undefined, reportRun);
 			if (origin === "schedule") {
 				this.jobs.startReport(run, conversation);
 			}
@@ -764,6 +775,11 @@ export class Assistant extends Chat implements Hub {
 				return "Use /reminders run ID. Find the ID in /reminders.";
 			}
 			return this.queueManualReminder(id, messageId);
+		}
+		if (text && /^\/reminders\s+budget(?:\s|$)/u.test(text)) {
+			return direct && validId && chatId === this.env.TELEGRAM_OWNER_ID
+				? this.reportBudgetCommand(text, messageId)
+				: "Type /reminders budget ID in your private chat.";
 		}
 		if (validId && messageId > last) {
 			kv.put(LAST_OWNER_MESSAGE, messageId);
@@ -1582,6 +1598,57 @@ export class Assistant extends Chat implements Hub {
 		);
 	}
 
+	private reportBudgetCommand(text: string, messageId: number) {
+		const [, , id, value, extra] = text.trim().split(/\s+/u);
+		const limit = value && /^\d+$/u.test(value) ? Number(value) : undefined;
+		const ceiling = Number(this.env.RUN_TOKEN_BUDGET);
+		if (!id || !REMINDER_ID.test(id) || extra) {
+			return REPORT_BUDGET_USAGE;
+		}
+		if (
+			value !== undefined &&
+			value !== "clear" &&
+			(limit === undefined || !Number.isSafeInteger(limit) || limit < 1 || limit > ceiling)
+		) {
+			return `${REPORT_BUDGET_USAGE} Enter a whole number from 1 to ${ceiling}.`;
+		}
+		return this.recurring.mutate(async () => {
+			const local = this.recurring.get(id);
+			const schedule = local
+				? undefined
+				: await this.recurring.findSchedule(this.reminderScheduler, id);
+			const job = local ?? schedule?.payload;
+			if (!job) {
+				return "No reminder or scheduled report matches that ID. Check /reminders.";
+			}
+			if (job.mode !== "report") {
+				return "Token caps apply to scheduled reports. Find a report ID in /reminders.";
+			}
+			const { kv } = this.ctx.storage;
+			if (value !== undefined) {
+				if (messageId <= (kv.get<number>(LAST_OWNER_MESSAGE) ?? 0)) {
+					return "This budget change has expired. Send a new /reminders budget command.";
+				}
+				if (schedule && schedule.type !== "cron" && schedule.time * 1000 <= Date.now()) {
+					return `${id} is already due. Check /status jobs ${id}.`;
+				}
+				this.ctx.storage.transactionSync(() => {
+					this.recurring.setTokenCap(id, limit);
+					kv.put(LAST_OWNER_MESSAGE, messageId);
+				});
+				if (value === "clear") {
+					return `Cleared the report token cap for ${id}. Future runs use the deployment limits.`;
+				}
+			} else if (messageId > (kv.get<number>(LAST_OWNER_MESSAGE) ?? 0)) {
+				kv.put(LAST_OWNER_MESSAGE, messageId);
+			}
+			const saved = this.recurring.tokenCap(id);
+			return saved === undefined
+				? `No report token cap for ${id}. Deployment limits apply.`
+				: `${id} has a cap of ${saved} ${saved === 1 ? "token" : "tokens"} per run.`;
+		});
+	}
+
 	private async reminderCommand(
 		action: string | undefined,
 		id: string | undefined,
@@ -1598,6 +1665,7 @@ export class Assistant extends Chat implements Hub {
 				const kind = entry.mode === "report" ? "scheduled report" : "reminder";
 				const text = filterCredentialText(entry.text).replaceAll(/\s+/gu, " ");
 				const preview = text.length > 120 ? `${text.slice(0, 119).toWellFormed()}…` : text;
+				const cap = entry.mode === "report" ? this.recurring.tokenCap(entry.id) : undefined;
 				const timing =
 					"schedule" in entry
 						? `${entry.schedule} · ${entry.timeZone}`
@@ -1609,6 +1677,7 @@ export class Assistant extends Chat implements Hub {
 					preview,
 					timing,
 					entry.skill && `Skill ${entry.skill.name} · ${entry.skill.revision}`,
+					cap !== undefined && `Token cap: ${cap} per run`,
 				]
 					.filter(Boolean)
 					.join("\n");
@@ -1617,6 +1686,7 @@ export class Assistant extends Chat implements Hub {
 				[
 					...rows,
 					"Use /reminders run ID to run a job now, even when paused. Use /reminders reschedule ID WHEN to change timing or /reminders edit ID TEXT to change text. Use /reminders pause ID, /reminders resume ID, or /reminders cancel ID to manage delivery.",
+					REPORT_BUDGET_USAGE,
 				].join("\n\n"),
 				"reminders.txt",
 			);
@@ -1628,7 +1698,7 @@ export class Assistant extends Chat implements Hub {
 			action !== "edit" &&
 			action !== "reschedule"
 		) {
-			return "Use /reminders to list jobs, or add run ID, reschedule ID WHEN, edit ID TEXT, pause ID, resume ID, or cancel ID.";
+			return `Use /reminders to list jobs, or add run ID, reschedule ID WHEN, edit ID TEXT, pause ID, resume ID, or cancel ID. ${REPORT_BUDGET_USAGE}`;
 		}
 		const argument = action === "edit" ? " TEXT" : action === "reschedule" ? " WHEN" : "";
 		const usage = `/reminders ${action} ID${argument}`;
@@ -1858,6 +1928,12 @@ export class Assistant extends Chat implements Hub {
 			});
 			this.ctx.storage.transactionSync(() => {
 				this.jobs.queueManual(id, request, requested, reminder);
+				if (mode === "report") {
+					this.runs.snapshotReportBudget(
+						`schedule:${manualReminderOccurrence(id, request)}`,
+						this.recurring.tokenCap(id),
+					);
+				}
 				if (request > (kv.get<number>(LAST_OWNER_MESSAGE) ?? 0)) {
 					kv.put(LAST_OWNER_MESSAGE, request);
 				}
@@ -1885,8 +1961,10 @@ export class Assistant extends Chat implements Hub {
 
 	private remind(id: string, reminder: Reminder, at: number, timing: Timing) {
 		return this.jobs.dispatchScheduled(id, reminder, at, timing, this.recurring, {
-			report: (conversation, run, text, metadata) =>
-				this.startTurnIn(conversation ?? MAIN, run, text, metadata),
+			report: (conversation, run, text, metadata) => {
+				this.runs.snapshotReportBudget(run, this.recurring.tokenCap(id));
+				return this.startTurnIn(conversation ?? MAIN, run, text, metadata);
+			},
 			message: (message) => this.tell(message),
 		});
 	}
