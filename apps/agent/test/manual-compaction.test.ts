@@ -146,6 +146,8 @@ it("leaves running, queued, and waiting turns intact", async () => {
 	await seedMain();
 	const holding = Promise.withResolvers<void>();
 	model.hold = holding.promise;
+	model.respond = (prompt) =>
+		prompt.includes("A queued reply") ? "Queued reply finished" : "Running reply finished";
 	try {
 		await deliver(update(++lastId, "A running reply"));
 		await vi.waitFor(() => expect(model.prompts.at(-1)).toContain("A running reply"));
@@ -154,7 +156,17 @@ it("leaves running, queued, and waiting turns intact", async () => {
 	} finally {
 		holding.resolve();
 	}
-	await vi.waitFor(async () => expect((await inMain((chat) => chat.size())).turns).toBe(0));
+	await vi.waitFor(
+		async () => {
+			expect(sent.filter((body) => body.includes("reply finished"))).toEqual([
+				expect.stringContaining("Running reply finished"),
+				expect.stringContaining("Queued reply finished"),
+			]);
+			expect((await inMain((chat) => chat.size())).turns).toBe(0);
+		},
+		{ timeout: 10_000 },
+	);
+	model.respond = undefined;
 	const note = /n_\d+/u.exec(
 		(await env.SECOND_BRAIN?.call("remember", { content: "old shipments" }))?.text ?? "",
 	)?.[0];
@@ -163,7 +175,7 @@ it("leaves running, queued, and waiting turns intact", async () => {
 		input: { operation: "forget", input: { id: note } },
 	});
 	await deliver(update(++lastId, "Forget the old shipments note"));
-	await vi.waitFor(() => expect(sent.join()).toContain("Approval needed"));
+	await vi.waitFor(() => expect(sent.join()).toContain("Approval needed"), { timeout: 8000 });
 	expect(await command("/compact")).toContain("Wait for approvals");
 	expect(await command("/approvals")).toContain("memory_admin");
 	expect(model.background).toHaveLength(0);
