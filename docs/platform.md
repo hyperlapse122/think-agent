@@ -252,7 +252,7 @@ A failed probe or invalid response stops Deploy without a retry. Older failures 
 
 ### Diagnostics smoke check
 
-Deploy runs the diagnostics probe after the transcript probe. It uses the same binding, secret, and metadata checks as `/doctor` with the deployment's model settings. It checks Second Brain through its tool catalog. The probe reads no notes, owner settings, chats, or MCP state and makes no model generations.
+Deploy runs the diagnostics probe after the transcript probe. It shares the binding, secret, and metadata checks used by `/doctor`. Deploy checks the deployment primary and the legacy Workers AI fallback setting. Use `/doctor` to check the owner's selected fallback routes. The deployment probe checks Second Brain through its tool catalog. It reads no notes, owner settings, chats, or MCP state and makes no model generations.
 
 The authenticated request uses the diagnostics media type and requires the full release SHA in `If-Match`. Deploy checks the response against the SHA already confirmed by health, the release line format used by `/status`, and the expected memory and fallback settings. A failed check or invalid response fails the Deploy step. The job log and step summary record the full release SHA and a single diagnostics verdict.
 
