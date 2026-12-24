@@ -1,3 +1,4 @@
+import type { WebFetchSource } from "agents/webfetch";
 import { webFetchTool } from "agents/webfetch/ai-sdk";
 import { webSearchTool } from "agents/websearch/ai-sdk";
 import { checkToolOutput } from "./tool-output.ts";
@@ -52,35 +53,53 @@ export function primarySearch(env: Env) {
 }
 
 export function webTools(env: Env, grants: UrlGrants, allowed: () => boolean | Promise<boolean>) {
+	const provider = env.WEB_SEARCH_FALLBACK;
+	const fallback =
+		provider === "ceramic" || provider === "linkup"
+			? webSearchTool({ binding: env.AI, gateway: env.AI_GATEWAY_ID, provider })
+			: undefined;
+	return bindWebTools(
+		{ search: primarySearch(env), page: pageSource(env), fallback },
+		grants,
+		allowed,
+	);
+}
+
+export function bindWebTools(
+	{
+		search,
+		page,
+		fallback,
+	}: {
+		search: ReturnType<typeof webSearchTool>;
+		page: WebFetchSource;
+		fallback?: ReturnType<typeof webSearchTool>;
+	},
+	grants: UrlGrants,
+	allowed: () => boolean | Promise<boolean>,
+) {
 	async function authorize(signal?: AbortSignal) {
 		if (!(await allowed())) {
 			throw new Error(WEB_TOOLS_DISABLED);
 		}
 		signal?.throwIfAborted();
 	}
-	const source = pageSource(env);
 	const fetchPage = webFetchTool({
 		source: {
 			async fetch(request, options) {
-				return checkToolOutput(await source.fetch(request, options));
+				return checkToolOutput(await page.fetch(request, options));
 			},
 		},
 	});
-	const search = primarySearch(env);
-	const provider = env.WEB_SEARCH_FALLBACK;
-	const second =
-		provider === "ceramic" || provider === "linkup"
-			? webSearchTool({ binding: env.AI, gateway: env.AI_GATEWAY_ID, provider })
-			: undefined;
 	const find = async (...args: Parameters<typeof search.execute>) => {
 		try {
 			return await search.execute(...args);
 		} catch (error) {
-			if (!second) {
+			if (!fallback) {
 				throw error;
 			}
 			console.warn("The first search provider failed");
-			return second.execute(...args);
+			return fallback.execute(...args);
 		}
 	};
 	return {

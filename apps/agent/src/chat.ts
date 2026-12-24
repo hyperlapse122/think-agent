@@ -38,7 +38,7 @@ import type { SkillRevision, Skills } from "./skills.ts";
 import { Soul, soulBlock } from "./soul.ts";
 import { requestsTaskList, TaskList } from "./task-list.ts";
 import { guardWorkspaceOutputs, scanModelToolOutputs } from "./tool-output.ts";
-import { isWebTool } from "./web-tool-policy.ts";
+import { webToolVisible } from "./web-tool-policy.ts";
 import type { ChatWebContext } from "./web-tool-policy.ts";
 import { Transcript } from "./transcript.ts";
 
@@ -642,7 +642,7 @@ export abstract class Chat extends Think<Env> {
 			activeTools: deliveryOnly
 				? []
 				: [...new Set([...Object.keys(tools), ...Object.keys(turnTools)])].filter(
-						(name) => name !== FILE_EDIT_ACTION && (webAllowed || !isWebTool(name)),
+						(name) => name !== FILE_EDIT_ACTION && webToolVisible(name, webAllowed),
 					),
 			model: createModel(this.env, this.meter(requestId, true), selection),
 			maxOutputTokens: 16_000,

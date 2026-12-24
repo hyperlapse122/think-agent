@@ -24,7 +24,7 @@ import type {
 	SharedTools,
 } from "./chat.ts";
 import { bindDelegateTools, bindSharedTools } from "./capabilities.ts";
-import { isWebTool, WEB_TOOLS_DISABLED, WebToolPolicy } from "./web-tool-policy.ts";
+import { isWebTool, WEB_TOOLS_DISABLED, WebToolPolicy, webToolVisible } from "./web-tool-policy.ts";
 import type { ChatWebContext } from "./web-tool-policy.ts";
 import { namespaceSection } from "./codemode.ts";
 import type { Namespace } from "./codemode.ts";
@@ -255,7 +255,7 @@ export class Assistant extends Chat implements Hub {
 					},
 					names,
 				),
-			).filter((name) => !isWebTool(name) || this.delegationWebToolsEnabled()),
+			).filter((name) => webToolVisible(name, this.delegationWebToolsEnabled())),
 		prepare: async () => {
 			await this.clearAgentToolRuns({ olderThan: Date.now() - KEEP_DELEGATES_MS });
 		},

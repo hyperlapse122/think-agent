@@ -12,6 +12,7 @@ import { statusRelease } from "./release.ts";
 import { secretsMatch } from "./telegram.ts";
 import { transcriptStages } from "./transcript-smoke.ts";
 import type { TranscriptResult } from "./transcript-smoke.ts";
+import { WEB_POLICY_MEDIA } from "./web-policy-smoke.ts";
 import { primarySearch } from "./web.ts";
 
 export const SMOKE_PATH = "/owner/smoke";
@@ -73,6 +74,7 @@ export async function smokeCheck(
 		(release: string) => Promise<boolean>
 	> & {
 		releases: () => Promise<Array<string>>;
+		webPolicy: (release: string) => Promise<boolean>;
 		textAttachments: (release: string) => Promise<boolean>;
 		checkpoints: (release: string) => Promise<boolean | string>;
 		approvals: (release: string) => Promise<boolean | string>;
@@ -153,6 +155,13 @@ export async function smokeCheck(
 		const verdict = await probe(() => runFixture.textAttachments(release));
 		return Response.json(
 			{ release, checks: { "text-attachments": verdict } },
+			{ status: verdict === "ok" ? 200 : 503, headers },
+		);
+	}
+	if (accept === WEB_POLICY_MEDIA) {
+		const verdict = await probe(() => runFixture.webPolicy(release));
+		return Response.json(
+			{ release, checks: { "web-policy": verdict } },
 			{ status: verdict === "ok" ? 200 : 503, headers },
 		);
 	}

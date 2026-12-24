@@ -76,6 +76,8 @@ export default {
 				},
 				checkpoints: (release) => checkpoints().run(release, true),
 				skills: (release) => skills().run(release),
+				webPolicy: (release) =>
+					ctx.exports.ConversationSmoke.getByName(conversationName).runWebPolicy(release),
 				textAttachments: (release) => skills().textAttachments(release),
 				transcript: (release) => transcript().check(release),
 				conversations: async (release) =>
