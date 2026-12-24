@@ -36,10 +36,36 @@ index b707b84cc3a5fab428bfe18d239d7b1eca12576c242bda6f7514da093061f521..34857cc0
  		const capabilitySeed = this.ctx.store.options(id)?.capabilities;
  		const conn = new MCPClientConnection(new URL(url), {
  			name: this.ctx.name,
+diff --git a/dist/core-DMxcsLAH.js b/dist/core-DMxcsLAH.js
+index 82cb23d9fe58679df2aa1dfc3262ff0f9f3ce767240294a829d6d0b2e235e53e..179be1be39b57f233e6f942f62903e8468a7bb90d0dccf5cb4577bc2e0687445 100644
+--- a/dist/core-DMxcsLAH.js
++++ b/dist/core-DMxcsLAH.js
+@@ -1399,16 +1399,18 @@ var SessionsCore = class {
+ 	* Ids and stamped numbers only; it gates cheap triggers, and
+ 	* model-reported usage stays authoritative.
+ 	*/
+-	tokenEstimate(sessionId) {
++	tokenEstimate(sessionId, maxSteps = Infinity) {
+ 		const leafId = this.latestLeafId(sessionId);
+ 		const memo = _classPrivateFieldGet2(_pathTokens, this).get(sessionId);
+ 		if (memo && memo.leafId === leafId) return Math.max(0, Math.ceil(memo.total));
+ 		let tokens = 0;
++		let steps = 0;
+ 		for (const batch of _assertClassBrand(_SessionsCore_brand, this, _walkBatches).call(this, sessionId, leafId, false)) for (const step of batch) {
++			if (++steps > maxSteps) return null;
+ 			if (step.hidden) continue;
+ 			tokens += step.overlaySeq === null ? step.tokenEstimate : estimateStringTokens(_assertClassBrand(_SessionsCore_brand, this, _overlayAt).call(this, sessionId, step).summary);
+ 		}
+-		_classPrivateFieldGet2(_pathTokens, this).set(sessionId, {
++		if (maxSteps === Infinity) _classPrivateFieldGet2(_pathTokens, this).set(sessionId, {
+ 			leafId,
+ 			total: tokens
+ 		});
 diff --git a/dist/internal/index.js b/dist/internal/index.js
+index fb65e2f2dfc298bd347cc5fc4f6f818401916480df6223552dfc6a5c8e93381e..b5fba8fe3c1d9e49ae0a739d719205e34583e458580b82724d691e1db20d66e5 100644
 --- a/dist/internal/index.js
 +++ b/dist/internal/index.js
-@@ -375,13 +375,18 @@
+@@ -375,13 +375,18 @@ function deliverToSurfaces(channel, options) {
  				attemptTimeoutMs: RESPONSE_TIMEOUT_MS,
  				deliver: async (delivery, attempt) => {
  					if (attempt.checkpoint.get(POSTING) === true) throw new NonRetryableError("An earlier attempt may have posted part of this response");
@@ -61,3 +87,31 @@ diff --git a/dist/internal/index.js b/dist/internal/index.js
  					throw new NonRetryableError(result.status === "uncertain" && result.reference ? `${failure} (reference ${result.reference})` : failure);
  				},
  				onGiveUp: (error, delivery, checkpoint) => {
+diff --git a/dist/sessions-CCwt6q86.d.ts b/dist/sessions-CCwt6q86.d.ts
+index 44ed9e9d2c7c22c2a0f367f9086a50726ea68eb3c294152b37fe1d332f376e14..dda315d5e1636bf4b0ac2e517adc2a5b7ebc1f5bf075c5cc3412aac69c8b6126 100644
+--- a/dist/sessions-CCwt6q86.d.ts
++++ b/dist/sessions-CCwt6q86.d.ts
+@@ -492,6 +492,8 @@ declare class Session {
+     maxContentBytes: number,
+     options?: Pick<HistoryReadOptions, "leafId">
+   ): Promise<RecentHistoryResult>;
++  /** Read the compaction trigger's token estimate, or null if the walk exceeds maxSteps. */
++  getContextTokenEstimate(maxSteps: number): Promise<number | null>;
+   /**
+    * Per-row stored sizes (row plus continuation rows and attachments) and
+    * stamped token estimates for the active branch path (root → leaf)
+diff --git a/dist/sessions-DQb7bNB7.js b/dist/sessions-DQb7bNB7.js
+index 78bfdf42c7ce9fe756c6ec6f6967b27036efac02b811149cd5188c4984a38248..2fdfe2cc076a8b0f8a8423bb8ae3789634a6c4f56d5730ad1a08857f512fcec9 100644
+--- a/dist/sessions-DQb7bNB7.js
++++ b/dist/sessions-DQb7bNB7.js
+@@ -143,6 +143,10 @@ var Session = class {
+ 		await _classPrivateFieldGet2(_ready, this).call(this);
+ 		return _classPrivateFieldGet2(_core$1, this).getRecentHistory(this.sessionId, maxContentBytes, options.leafId);
+ 	}
++	async getContextTokenEstimate(maxSteps) {
++		await _classPrivateFieldGet2(_ready, this).call(this);
++		return _classPrivateFieldGet2(_core$1, this).tokenEstimate(this.sessionId, maxSteps);
++	}
+ 	/**
+ 	* Per-row stored sizes (row plus continuation rows and attachments) and
+ 	* stamped token estimates for the active branch path (root → leaf)

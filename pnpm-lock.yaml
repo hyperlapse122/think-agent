@@ -187,7 +187,7 @@ overrides:
 
 patchedDependencies:
   '@modelcontextprotocol/client@2.4.0': c526eb33174e0f9bd255740036ef4f0cbdbe2ed5a385e324ceebc2cdbb23123a
-  agents@0.37.1: 0cdd68887de03579f58f86ef86bbdcfba426c9e3fa245dee69a3b79a4f570472
+  agents@0.37.1: 538040b9dcec6eb936db559d589d3be734a67509484747bab3c5280ee91b5b92
 
 importers:
 
@@ -225,7 +225,7 @@ importers:
         version: 0.10.0(@cloudflare/workers-types@5.20261216.1)(@platformatic/vfs@0.4.1)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(zod@4.6.7)
       '@cloudflare/think':
         specifier: 0.26.0
-        version: 0.26.0(9e4ec59aad78ef6dc7c8b803510cf59e)
+        version: 0.26.0(357ce3bf93967dca1317ed8b50881b4c)
       '@earendil-works/pi-codemode':
         specifier: 1.11.0
         version: 1.11.0
@@ -243,7 +243,7 @@ importers:
         version: 0.4.1
       agents:
         specifier: 0.37.1
-        version: 0.37.1(patch_hash=0cdd68887de03579f58f86ef86bbdcfba426c9e3fa245dee69a3b79a4f570472)(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@cloudflare/codemode@0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/client@2.4.0(patch_hash=c526eb33174e0f9bd255740036ef4f0cbdbe2ed5a385e324ceebc2cdbb23123a))(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(rolldown@1.5.1)(zod@4.6.7)
+        version: 0.37.1(patch_hash=538040b9dcec6eb936db559d589d3be734a67509484747bab3c5280ee91b5b92)(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@cloudflare/codemode@0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/client@2.4.0(patch_hash=c526eb33174e0f9bd255740036ef4f0cbdbe2ed5a385e324ceebc2cdbb23123a))(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(rolldown@1.5.1)(zod@4.6.7)
       ai:
         specifier: 7.1.16
         version: 7.1.16(zod@4.6.7)
@@ -3307,13 +3307,13 @@ snapshots:
       - kerberos
       - utf-8-validate
 
-  '@cloudflare/think@0.26.0(9e4ec59aad78ef6dc7c8b803510cf59e)':
+  '@cloudflare/think@0.26.0(357ce3bf93967dca1317ed8b50881b4c)':
     dependencies:
       '@ai-sdk/anthropic': 4.0.127(zod@4.6.7)
       '@ai-sdk/openai': 4.0.142(zod@4.6.7)
       '@cloudflare/codemode': 0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7)
       '@cloudflare/computer': 0.10.0(@cloudflare/workers-types@5.20261216.1)(@platformatic/vfs@0.4.1)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(zod@4.6.7)
-      agents: 0.37.1(patch_hash=0cdd68887de03579f58f86ef86bbdcfba426c9e3fa245dee69a3b79a4f570472)(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@cloudflare/codemode@0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/client@2.4.0(patch_hash=c526eb33174e0f9bd255740036ef4f0cbdbe2ed5a385e324ceebc2cdbb23123a))(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(rolldown@1.5.1)(zod@4.6.7)
+      agents: 0.37.1(patch_hash=538040b9dcec6eb936db559d589d3be734a67509484747bab3c5280ee91b5b92)(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@cloudflare/codemode@0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/client@2.4.0(patch_hash=c526eb33174e0f9bd255740036ef4f0cbdbe2ed5a385e324ceebc2cdbb23123a))(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(rolldown@1.5.1)(zod@4.6.7)
       ai: 7.1.16(zod@4.6.7)
       chat: 4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       workers-ai-provider: 4.0.1(@ai-sdk/anthropic@4.0.127(zod@4.6.7))(@ai-sdk/openai@4.0.142(zod@4.6.7))(@ai-sdk/provider@4.0.43)(ai@7.1.16(zod@4.6.7))
@@ -4146,7 +4146,7 @@ snapshots:
 
   acorn@8.19.2: {}
 
-  agents@0.37.1(patch_hash=0cdd68887de03579f58f86ef86bbdcfba426c9e3fa245dee69a3b79a4f570472)(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@cloudflare/codemode@0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/client@2.4.0(patch_hash=c526eb33174e0f9bd255740036ef4f0cbdbe2ed5a385e324ceebc2cdbb23123a))(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(rolldown@1.5.1)(zod@4.6.7):
+  agents@0.37.1(patch_hash=538040b9dcec6eb936db559d589d3be734a67509484747bab3c5280ee91b5b92)(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@cloudflare/codemode@0.5.10(ai@7.1.16(zod@4.6.7))(zod@4.6.7))(@modelcontextprotocol/client@2.4.0(patch_hash=c526eb33174e0f9bd255740036ef4f0cbdbe2ed5a385e324ceebc2cdbb23123a))(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(typescript@7.1.2)(yaml@2.9.1))(ai@7.1.16(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.10.0)(ai@7.1.16(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(rolldown@1.5.1)(zod@4.6.7):
     dependencies:
       '@babel/plugin-proposal-decorators': 8.1.7(@babel/core@8.1.9)
       '@cfworker/json-schema': 4.1.9

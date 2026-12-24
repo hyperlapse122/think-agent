@@ -38,7 +38,9 @@ import { requestsTaskList, TaskList } from "./task-list.ts";
 import { guardWorkspaceOutputs, scanModelToolOutputs } from "./tool-output.ts";
 import { Transcript } from "./transcript.ts";
 
-const COMPACT_AFTER_TOKENS = 60_000;
+export const COMPACT_AFTER_TOKENS = 60_000;
+const CONTEXT_ESTIMATE_MAX_STEPS = 4096;
+const LAST_MODEL_INPUT = "last-model-input-tokens";
 const MAX_STEPS = 30;
 // Compaction doesn't count what the blocks added to the messages.
 const MAX_REMINDER_CHARS = 40_000;
@@ -284,9 +286,11 @@ export abstract class Chat extends Think<Env> {
 	});
 	private readonly transcript = new Transcript(this.ctx.storage.sql);
 	private readonly taskList = new TaskList(this.ctx.storage.kv);
+	private contextEpoch = 0;
 
 	/** Charges each model call to the turn it runs for. */
-	private meter(run?: string): Meter {
+	private meter(run?: string, recordContext = false): Meter {
+		const epoch = this.contextEpoch;
 		return {
 			admit: async (estimate) => {
 				const payer = run ?? this.currentRun();
@@ -296,6 +300,13 @@ export abstract class Chat extends Think<Env> {
 				const payer = run ?? this.currentRun();
 				await (await this.hub()).settleRun(payer, estimate, usage);
 			},
+			recordInput: recordContext
+				? (tokens) => {
+						if (this.contextEpoch === epoch && Number.isSafeInteger(tokens) && tokens >= 0) {
+							this.ctx.storage.kv.put(LAST_MODEL_INPUT, tokens);
+						}
+					}
+				: undefined,
 		};
 	}
 
@@ -537,7 +548,7 @@ export abstract class Chat extends Think<Env> {
 				: [...new Set([...Object.keys(tools), ...Object.keys(turnTools)])].filter(
 						(name) => name !== FILE_EDIT_ACTION,
 					),
-			model: createModel(this.env, this.meter(), selection),
+			model: createModel(this.env, this.meter(requestId, true), selection),
 			maxOutputTokens: 16_000,
 			maxSteps: MAX_STEPS,
 			...modelOptions(selection),
@@ -733,13 +744,26 @@ export abstract class Chat extends Think<Env> {
 	}
 
 	override async clearMessages() {
+		this.contextEpoch++;
 		await super.clearMessages();
+		this.ctx.storage.kv.delete(LAST_MODEL_INPUT);
 		this.taskList.clear();
 		this.memory?.forgetShown();
 	}
 
 	taskProgress() {
 		return this.taskList.progress();
+	}
+
+	async contextUsage() {
+		const retained = await this.sessions
+			.session(this.session.sessionId)
+			.getContextTokenEstimate(CONTEXT_ESTIMATE_MAX_STEPS);
+		return {
+			retained,
+			lastInput: this.ctx.storage.kv.get<number>(LAST_MODEL_INPUT),
+			active: this.activeTurn !== undefined,
+		};
 	}
 
 	/** The actions that wait for the owner. */

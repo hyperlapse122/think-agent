@@ -16,6 +16,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/delegate_files revoke WORK` | Revokes this work’s workspace file selection and inherited selections |
 | `/continue WORK TASK FOLLOW-UP` | Approves a follow-up to a completed delegated task in the open conversation |
 | `/resume`, `/new`, `/reset`, `/export` | See [Conversations](#conversations) |
+| `/context` | Shows retained context usage for the open conversation |
 | `/tasks` | See [Task lists](#task-lists) |
 | `/deliveries` | Lists failed and uncertain messages. Add `resend ID` or `dismiss ID` |
 | `/approvals` | Lists open approvals. Add `approve ID` or `reject ID` |
@@ -152,6 +153,16 @@ A scheduled report, a monitor or a delegated task answers in the conversation th
 Set `CONVERSATION_RETENTION_DAYS` to delete named conversations that nobody used for so many days. The agent tells you which ones it deleted. It keeps `main`, the open conversation, and one with unfinished work.
 
 A restart can interrupt an answer in a named conversation after its first words arrived. Telegram then shows an apology, and the full answer is only in the conversation. Ask for it again, or use `/export`.
+
+### Context usage
+
+Send `/context` in your private Telegram chat. To check another conversation, switch with `/resume NAME` first.
+
+- **Retained history estimate** counts the active branch in estimated tokens, including summaries that replace compacted messages. It uses the same estimate as automatic compaction. The estimate excludes the system prompt, tool definitions, and context added at request time. While a reply runs, the estimate covers saved history.
+- **Automatic compaction threshold** is 60,000 estimated history tokens. The report gives no model capacity or remaining context window.
+- **Last reported model input** is the provider's input token count for the most recent conversation model call that reported it. It can include prompt and tool overhead. It can predate a compaction, and it survives a restart. It is unknown until a call reports input under this release and becomes unknown again after a reset.
+
+The command reads the session without starting generation or compaction. Empty history shows 0 tokens. If an uncached history exceeds the read limit, its estimate is unknown. The reply contains counts and status only.
 
 ### Task lists
 

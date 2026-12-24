@@ -13,7 +13,7 @@ import { BrowserSessions } from "./browser.ts";
 import type { BrowserRequest } from "./browser.ts";
 import { classifyCapabilityGap } from "./capability-gap.ts";
 import { fileCapabilityIssue } from "./capability-issues.ts";
-import { Chat, MAIN } from "./chat.ts";
+import { Chat, COMPACT_AFTER_TOKENS, MAIN } from "./chat.ts";
 import type { BackgroundTurn, Blocks, EndedTurn, Hub, SharedCall, SharedTools } from "./chat.ts";
 import { bindDelegateTools, bindSharedTools } from "./capabilities.ts";
 import { namespaceSection } from "./codemode.ts";
@@ -703,6 +703,27 @@ export class Assistant extends Chat implements Hub {
 	async menuPress(data: string, origin: string) {
 		return this.menus.press(data, origin);
 	}
+
+	private async ownerContext() {
+		const conversation = this.conversations.active();
+		if (this.approvals.resetInProgress(conversation)) {
+			return "This conversation is being reset. Try /context when it finishes.";
+		}
+		const usage =
+			conversation === MAIN || this.dynamicAgents.has(Conversation, conversation)
+				? await (await this.open(conversation)).contextUsage()
+				: { retained: 0, lastInput: undefined, active: false };
+		const { retained, lastInput, active } = usage;
+		const format = new Intl.NumberFormat("en-US");
+		return [
+			`Retained history estimate: ${retained === null ? "unknown (history exceeds the read limit)" : `${format.format(retained)} tokens`}`,
+			`Automatic compaction threshold: ${format.format(COMPACT_AFTER_TOKENS)} estimated tokens`,
+			`Last reported model input: ${lastInput === undefined ? "unknown" : `${format.format(lastInput)} tokens`}`,
+			"The estimate excludes the system prompt, tool definitions and context added at request time. Model capacity is unknown.",
+			...(active ? ["A reply is in progress. The estimate covers saved history."] : []),
+		].join("\n");
+	}
+
 	async ownerCommand(text: string, origin: string, message?: string): Promise<Reply> {
 		const [name, action, id, position, extra] = text.trim().split(/\s+/u);
 		switch (name) {
@@ -780,6 +801,10 @@ export class Assistant extends Chat implements Hub {
 				return action
 					? "Use /tasks to see the task list for the open conversation."
 					: (await this.open(this.conversations.active())).taskProgress();
+			case "/context":
+				return action
+					? "Use /context to see usage for the open conversation."
+					: this.ownerContext();
 			case "/browser":
 				return this.browsers.ownerCommand(text);
 			case "/learn":

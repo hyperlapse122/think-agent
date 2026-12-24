@@ -24,6 +24,7 @@
 	{ "command": "resume", "description": "Choose a conversation or open NAME" },
 	{ "command": "new", "description": "Start a conversation, optionally with NAME" },
 	{ "command": "tasks", "description": "Show progress on the open conversation's task list" },
+	{ "command": "context", "description": "Show context usage for the open conversation" },
 	{
 		"command": "reset",
 		"description": "Clears the open conversation and its task list after you confirm. Add NAME for another one"
