@@ -41,6 +41,16 @@ To rerun the checks, provide the deployed `OWNER_CLIENT_SECRET` and `TELEGRAM_BO
 
 To inspect the recorded Deploy checks and match them to the current release without calling providers, use the [parity acceptance reader](parity-acceptance.md).
 
+## One-time Workers AI fallback canary
+
+After Deploy succeeds for the current `main` commit, the repository owner can run **One-time Workers AI fallback canary** from GitHub Actions on `main`. The workflow sends one authenticated POST to `https://think.h82.dev/owner/fallback-canary`, with the workflow commit as the required deployed SHA. It refuses redirects and has no dispatch inputs or automatic trigger. Confirm the deployed Workers AI fallback and its configured token prices before dispatch.
+
+The Worker writes one permanent claim to a dedicated SQLite Durable Object before any provider execution. It uses an isolated ledger and a fixed synthetic prompt to exercise the existing router, simulate a transient primary failure, and request a short response from the configured Workers AI fallback. A zero-budget control must reject before either model runs. The step summary reports the SHA, fallback model and token counts, configured cost, the values from the status formatter, and zero calls for the denial control. The prompt, response, credentials, and upstream errors stay out of the evidence. GLM-5.3 uses low reasoning effort with a 512-token completion cap because the model requires reasoning. [GLM-5.3 parameters](https://developers.cloudflare.com/workers-ai/models/glm-5.3/#parameters)
+
+The workflow skips the gateway cache and sets one gateway attempt and zero AI SDK retries. [Cloudflare AI SDK gateway options](https://developers.cloudflare.com/agents/models/ai-sdk/#gateway-options) · [Cloudflare request handling](https://developers.cloudflare.com/ai-gateway/configuration/request-handling/#request-retries)
+
+A stale SHA returns HTTP 412 before claiming. An existing claim returns HTTP 409, including across releases. If the request times out or reports an ambiguous failure, treat the invocation as consumed and stop. After recording the outcome in #201 and #197, track removal of the workflow and route as follow-up. Preserve the claim through cleanup and any rollback.
+
 ## Model settings
 
 Send `/model` to see the current settings. Choose an Anthropic model, a Workers AI fallback or an effort level. The buttons show the effort levels the primary model supports. Changes apply to all conversations from the next turn and survive deployments.

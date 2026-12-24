@@ -1,6 +1,7 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite-plus";
+import type { Prices } from "./src/runs.ts";
 import type { ReleaseProfile } from "./test/tool-choice-provider.ts";
 import {
 	choiceModel,
@@ -24,7 +25,7 @@ function worker(
 	config: boolean | string,
 	workers: Array<typeof secondBrain> = [],
 	ownerMedia = "false",
-	extraBindings: Record<string, string> = {},
+	extraBindings: Record<string, string | Prices> = {},
 	serviceBindings: Record<string, (request: Request) => Promise<Response>> = {},
 ) {
 	return cloudflareTest({
@@ -136,6 +137,16 @@ export default defineConfig({
 					],
 					testTimeout,
 				},
+			},
+			{
+				plugins: [
+					worker(true, [secondBrain], "false", {
+						RELEASE_SHA: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+						ASSISTANT_FALLBACK_MODEL: "@cf/zai-org/glm-5.3",
+						MODEL_PRICES: { "@cf/zai-org/glm-5.3": { input: 10, cached: 1, output: 10 } },
+					}),
+				],
+				test: { name: "fallback-canary", include: ["test/fallback-canary.test.ts"], testTimeout },
 			},
 			{
 				plugins: [worker(true, [secondBrain], "true")],
