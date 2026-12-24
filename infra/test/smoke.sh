@@ -99,6 +99,9 @@ case "$*" in
 			failed) printf '{"release":"test-sha","checks":{"%s":"failed"}}\n503' "$fixture" ;;
 			staged) printf '{"release":"test-sha","checks":{"events":"failed"},"stage":"replay"}\n503' ;;
 			private-stage) printf '{"release":"test-sha","checks":{"events":"failed"},"stage":"private detail"}\n503' ;;
+			transcript-staged) printf '{"release":"test-sha","checks":{"transcript":"failed"},"stage":"korean"}\n503' ;;
+			invalid-stage) printf '{"release":"test-sha","checks":{"transcript":"failed"},"stage":"private detail"}\n503' ;;
+			stage-on-pass) printf '{"release":"test-sha","checks":{"transcript":"ok"},"stage":"korean"}\n200' ;;
 			stale) printf '\n412' ;;
 			wrong-release) printf '{"release":"old","checks":{"%s":"ok"}}\n200' "$fixture" ;;
 			unexpected-status) printf '{"release":"test-sha","checks":{"%s":"ok"}}\n503' "$fixture" ;;
@@ -269,7 +272,11 @@ checkpoint_summary="Checkpoint smoke: \`$checkpoint_evidence\`"
 transcript_failure='{"release":"test-sha","checks":{"transcript":"failed"}}'
 TRANSCRIPT_PROBE=failed expect_failure 'Transcript match failed' "$healthy" "Transcript smoke: $transcript_failure"
 [[ $(cat "$GITHUB_STEP_SUMMARY") == "$checkpoint_summary"$'\n'"Transcript smoke: \`$transcript_failure\`" ]]
-for probe in stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
+staged_failure='{"release":"test-sha","checks":{"transcript":"failed"},"stage":"korean"}'
+TRANSCRIPT_PROBE=transcript-staged expect_failure 'Transcript stage' "$healthy" "Transcript smoke: $staged_failure"
+[[ $(cat "$GITHUB_STEP_SUMMARY") == "$checkpoint_summary"$'\n'"Transcript smoke: \`$staged_failure\`" ]]
+[[ $(wc -l <"$transcript_attempts") == 1 ]]
+for probe in invalid-stage stage-on-pass stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
 	TRANSCRIPT_PROBE=$probe expect_failure "$probe" "$healthy" 'Transcript smoke'
 	expect_fixture_attempts "$probe" "$transcript_attempts"
 	[[ $(cat "$GITHUB_STEP_SUMMARY") == "$checkpoint_summary" ]]

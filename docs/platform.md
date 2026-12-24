@@ -195,7 +195,17 @@ Deploy runs the transcript probe after the checkpoint probe. The probe writes tw
 
 The probe uses one fixed `TranscriptSmoke` Durable Object in its own SQLite namespace. It takes no fixture input from requests and uses no owner conversations or external services. The object serializes runs and clears storage after each one. It arms a 60-second cleanup alarm before writing so interrupted runs can be cleared.
 
-To rerun this probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.transcript-smoke+json`. A pass returns HTTP 200 and `{"release":"<release-sha>","checks":{"transcript":"ok"}}`. HTTP 503 reports `transcript: "failed"`. Deploy fails on a failed probe or an invalid response. The job log and step summary record only the verified release and status.
+To rerun this probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.transcript-smoke+json`. A pass returns HTTP 200 and `{"release":"<release-sha>","checks":{"transcript":"ok"}}`. HTTP 503 reports `{"release":"<release-sha>","checks":{"transcript":"failed"},"stage":"korean"}` when the Korean search throws or its result fails validation.
+
+Deploy records the verified release, verdict and failure stage in the job log and step summary. The stage identifies the operation that failed. It excludes message text, search terms and exception details.
+
+- `release` means the fixture rejected the Worker release. `rpc` means the Worker received no recognized fixture result.
+- `reset` and `alarm` cover clearing previous storage and scheduling cleanup.
+- `sessions` covers SDK startup. `append` covers writing both turns.
+- `english`, `korean` and `absent` identify the search and its assertions.
+- `cleanup` means the final storage reset failed. It takes precedence over any earlier failure.
+
+A failed probe or invalid response stops Deploy without a retry. Older failures without a stage cannot identify the failed operation.
 
 ### Diagnostics smoke check
 
