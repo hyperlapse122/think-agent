@@ -1742,6 +1742,55 @@ it.each(["incorrect totals", "formatter failure"])(
 	},
 );
 
+it.each([
+	["sibling admission bypass", "parent-budget"],
+	["daily admission bypass", "daily-budget"],
+	["unreleased reservation", "budget-recovery"],
+	["duplicate child settlement", "delegated-usage"],
+] as const)("fails closed and reruns after %s", async (fault, stage) => {
+	if (fault === "unreleased reservation") {
+		const finish = Runs.prototype.finish;
+		vi.spyOn(Runs.prototype, "finish").mockImplementation(function (this: Runs, id, status, stop) {
+			if (status !== "aborted") {
+				finish.call(this, id, status, stop);
+			}
+		});
+	} else if (fault === "duplicate child settlement") {
+		const meter = Runs.prototype.meter;
+		vi.spyOn(Runs.prototype, "meter").mockImplementation(function (this: Runs, id) {
+			const call = meter.call(this, id);
+			return {
+				admit: call.admit,
+				settle: async (estimate, usage) => {
+					await call.settle(estimate, usage);
+					if (id === "replacement-child") {
+						await call.settle(estimate, usage);
+					}
+				},
+			};
+		});
+	} else {
+		const refusal = Runs.prototype.refusal;
+		const prefix = fault === "sibling admission bypass" ? "This run" : "Today";
+		vi.spyOn(Runs.prototype, "refusal").mockImplementation(function (this: Runs, id, estimate) {
+			const reason = refusal.call(this, id, estimate);
+			return reason?.startsWith(prefix) ? undefined : reason;
+		});
+	}
+	const response = await transcriptSmoke();
+	vi.restoreAllMocks();
+	expect(response.status).toBe(503);
+	expect(response.headers.get("cache-control")).toBe("no-store");
+	expect(await response.json()).toEqual({
+		release: env.RELEASE_SHA,
+		checks: { transcript: "failed" },
+		stage,
+	});
+	await expectTranscriptCleared();
+	expect((await transcriptSmoke()).status).toBe(200);
+	await expectTranscriptCleared();
+});
+
 it.each(["missing", "wrong-role", "extra", "false-positive", "error"])(
 	"fails closed and clears transcript storage on %s",
 	async (failure) => {
