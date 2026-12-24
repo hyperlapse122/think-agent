@@ -7,6 +7,7 @@ import { Approvals } from "../src/approvals.ts";
 import { Checkpoints } from "../src/checkpoints.ts";
 import { ConversationSmokeFacet } from "../src/conversation-smoke.ts";
 import { Conversations } from "../src/conversations.ts";
+import { Deliveries } from "../src/deliveries.ts";
 import { MCP_GRANT_SMOKE } from "../src/mcp-grant-smoke.ts";
 import { McpOAuthProvider } from "../src/mcp-oauth.ts";
 import { smokeCheck } from "../src/smoke.ts";
@@ -28,7 +29,8 @@ function smoke(
 		| "diagnostics"
 		| "conversations"
 		| "approvals"
-		| "mcp-grants",
+		| "mcp-grants"
+		| "events",
 ) {
 	const headers = new Headers({ "if-match": `"${release}"` });
 	if (fixture) {
@@ -153,6 +155,7 @@ it.each([
 		conversations: unexpectedFixture,
 		approvals: unexpectedFixture,
 		"mcp-grants": unexpectedFixture,
+		events: unexpectedFixture,
 	});
 	expect(response.status).toBe(test.code);
 	expect(await response.json()).toEqual({
@@ -767,4 +770,108 @@ it("cleans interrupted grant storage through the scheduled callback", async () =
 	});
 	await runDurableObjectAlarm(fixture);
 	await expectMcpGrantFixtureClean();
+});
+
+function eventSmoke(secret = "client-secret", release = env.RELEASE_SHA) {
+	return smoke(secret, release, "events");
+}
+
+const eventFixture = () => exports.EventSmoke.getByName("events-smoke");
+
+function expectEventFixtureClean() {
+	return runInDurableObject(eventFixture(), async (_, { storage }) => {
+		expect(
+			storage.sql
+				.exec(
+					"SELECT name FROM sqlite_master WHERE name IN ('owner_events', 'owner_event_starts', 'deliveries')",
+				)
+				.toArray(),
+		).toEqual([]);
+		expect(await storage.getAlarm()).toBeNull();
+	});
+}
+
+it("rejects unauthenticated and stale event smoke before queueing", async () => {
+	const enqueue = vi.spyOn(Deliveries.prototype, "enqueue");
+	const responses = await Promise.all([
+		smoke(undefined, env.RELEASE_SHA, "events"),
+		eventSmoke("wrong-secret"),
+		eventSmoke("client-secret", "stale"),
+	]);
+	expect(responses.map(({ status }) => status)).toEqual([401, 401, 412]);
+	expect(await Promise.all(responses.map((response) => response.text()))).toEqual(["", "", ""]);
+	expect(enqueue).not.toHaveBeenCalled();
+});
+
+it("returns a release-matched event verdict on concurrent and repeated runs without outbound calls", async () => {
+	const gateway = spyOnGateway().mockRejectedValue(new Error("Unexpected gateway call"));
+	const outbound = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected fetch"));
+	for (const response of [
+		...(await Promise.all([eventSmoke(), eventSmoke()])),
+		await eventSmoke(),
+	]) {
+		expect(response.status).toBe(200);
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(await response.json()).toEqual({ release: env.RELEASE_SHA, checks: { events: "ok" } });
+	}
+	expect(gateway).not.toHaveBeenCalled();
+	expect(outbound).not.toHaveBeenCalled();
+	await expectEventFixtureClean();
+});
+
+it("fails the event smoke if a queue insertion loses the admitted payload, then recovers", async () => {
+	const enqueue = Deliveries.prototype.enqueue;
+	const corrupt = vi.spyOn(Deliveries.prototype, "enqueue").mockImplementationOnce(function (
+		this: Deliveries,
+		message,
+		initial,
+	) {
+		return enqueue.call(this, { ...message, text: "private detail" }, initial);
+	});
+	const response = await eventSmoke();
+	expect(response.status).toBe(503);
+	expect(response.headers.get("cache-control")).toBe("no-store");
+	expect(await response.json()).toEqual({ release: env.RELEASE_SHA, checks: { events: "failed" } });
+	expect(corrupt).toHaveBeenCalled();
+	await expectEventFixtureClean();
+	corrupt.mockRestore();
+	expect((await eventSmoke()).status).toBe(200);
+});
+
+it("fails the event smoke if a pending row is returned without retrying its launch", async () => {
+	const enqueue = Deliveries.prototype.enqueue;
+	let attempts = 0;
+	const omitRelaunch = vi.spyOn(Deliveries.prototype, "enqueue").mockImplementation(function (
+		this: Deliveries,
+		message,
+		initial,
+	) {
+		if (message.key === "event:launcher-rejected" && ++attempts === 2) {
+			return Promise.resolve(false);
+		}
+		return enqueue.call(this, message, initial);
+	});
+	const response = await eventSmoke();
+	expect(attempts).toBe(2);
+	expect(response.status).toBe(503);
+	expect(await response.json()).toEqual({ release: env.RELEASE_SHA, checks: { events: "failed" } });
+	await expectEventFixtureClean();
+	omitRelaunch.mockRestore();
+	expect((await eventSmoke()).status).toBe(200);
+});
+
+it("clears interrupted event smoke storage through its alarm", async () => {
+	const fixture = eventFixture();
+	await runInDurableObject(fixture, async (_, { storage }) => {
+		storage.sql.exec(
+			"CREATE TABLE owner_events (id TEXT); INSERT INTO owner_events VALUES ('synthetic')",
+		);
+		await storage.setAlarm(Date.now() + 60_000);
+	});
+	expect(await fixture.run("stale")).toBe(false);
+	await runInDurableObject(fixture, (_, { storage }) => {
+		expect(storage.sql.exec("SELECT id FROM owner_events").one()).toEqual({ id: "synthetic" });
+	});
+	expect(await runDurableObjectAlarm(fixture)).toBe(true);
+	await expectEventFixtureClean();
 });

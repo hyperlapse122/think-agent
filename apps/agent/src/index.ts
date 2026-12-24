@@ -17,6 +17,7 @@ export { ThinkMessengerStateAgent } from "@cloudflare/think/messengers";
 export { ApprovalSmoke, ApprovalSmokeFacet } from "./approval-smoke.ts";
 export { Assistant } from "./assistant.ts";
 export { CheckpointSmoke } from "./checkpoint-smoke.ts";
+export { EventSmoke } from "./event-smoke.ts";
 export { ConversationSmoke, ConversationSmokeFacet } from "./conversation-smoke.ts";
 export { Conversation } from "./conversation.ts";
 export { Delegate } from "./delegate.ts";
@@ -38,6 +39,7 @@ export default {
 		}
 		if (request.method === "POST" && pathname === SMOKE_PATH) {
 			return smokeCheck(request, env, {
+				events: (release) => ctx.exports.EventSmoke.getByName("events-smoke").run(release),
 				approvals: async (release) =>
 					(await getAgentByName(ctx.exports.ApprovalSmoke, "approval-smoke")).run(release),
 				"mcp-grants": async (release) =>

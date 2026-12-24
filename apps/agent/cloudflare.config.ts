@@ -29,6 +29,7 @@ export default defineConfig({
 			ApprovalSmoke: exports.durableObject({ storage: "sqlite" }),
 			Assistant: exports.durableObject({ storage: "sqlite" }),
 			CheckpointSmoke: exports.durableObject({ storage: "sqlite" }),
+			EventSmoke: exports.durableObject({ storage: "sqlite" }),
 			TranscriptSmoke: exports.durableObject({ storage: "sqlite" }),
 			ConversationSmoke: exports.durableObject({ storage: "sqlite" }),
 		},
