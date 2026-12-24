@@ -60,6 +60,11 @@ case "$*" in
 			verdict=${CONVERSATIONS_PROBE:-ok}
 			[[ $(cat "$GITHUB_STEP_SUMMARY") == *'Diagnostics smoke:'* ]]
 			;;
+		*'Accept: application/vnd.think-agent.approvals-smoke+json'*)
+			fixture=approvals
+			verdict=${APPROVALS_PROBE:-ok}
+			[[ -s $conversation_attempts ]]
+			;;
 		*'Accept: application/vnd.think-agent.transcript-smoke+json'*)
 			fixture=transcript
 			verdict=${TRANSCRIPT_PROBE:-ok}
@@ -113,6 +118,7 @@ export MOCK_DIR="$mock_dir"
 export checkpoint_attempts="$mock_dir/checkpoints-attempts"
 export transcript_attempts="$mock_dir/transcript-attempts"
 export conversation_attempts="$mock_dir/conversations-attempts"
+export approval_attempts="$mock_dir/approvals-attempts"
 export GITHUB_STEP_SUMMARY="$mock_dir/step-summary"
 
 origin=https://worker.test
@@ -132,6 +138,7 @@ run_smoke() {
 	: >"$checkpoint_attempts"
 	: >"$transcript_attempts"
 	: >"$conversation_attempts"
+	: >"$approval_attempts"
 	: >"$GITHUB_STEP_SUMMARY"
 	WEBHOOK_INFO=$1 bash "$smoke" "$origin" test-sha
 }
@@ -163,9 +170,14 @@ expect_success() {
 		echo "$label should record a release-matched conversations pass" >&2
 		exit 1
 	fi
-	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`" ]]
+	local approvals='{"release":"test-sha","checks":{"approvals":"ok"}}'
+	if [[ $output != *"Approval smoke: $approvals"* ]]; then
+		echo "$label should record a release-matched approval pass" >&2
+		exit 1
+	fi
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`"$'\n'"Approval smoke: \`$approvals\`" ]]
 	[[ $(wc -l <"$checkpoint_attempts") == 1 && $(wc -l <"$transcript_attempts") == 1 ]]
-	[[ $(wc -l <"$conversation_attempts") == 1 ]]
+	[[ $(wc -l <"$conversation_attempts") == 1 && $(wc -l <"$approval_attempts") == 1 ]]
 }
 
 expect_failure() {
@@ -226,5 +238,12 @@ for probe in stale wrong-release unexpected-status false-pass extra-fields extra
 	CONVERSATIONS_PROBE=$probe expect_failure "$probe" "$healthy" 'Conversations smoke'
 	[[ $(wc -l <"$conversation_attempts") == 1 ]]
 	[[ $(cat "$GITHUB_STEP_SUMMARY") != *'Conversations smoke'* ]]
+done
+approval_failure='{"release":"test-sha","checks":{"approvals":"failed"}}'
+APPROVALS_PROBE=failed expect_failure 'Approval lifecycle failed' "$healthy" "Approval smoke: $approval_failure"
+[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "Approval smoke: \`$approval_failure\`" ]]
+for probe in stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
+	APPROVALS_PROBE=$probe expect_failure "$probe" "$healthy" 'Approval smoke'
+	[[ $(cat "$GITHUB_STEP_SUMMARY") != *'Approval smoke'* ]]
 done
 echo 'Deploy smoke checks passed.'

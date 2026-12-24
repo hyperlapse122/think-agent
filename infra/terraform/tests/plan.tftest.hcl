@@ -48,14 +48,14 @@ run "without_optional_secrets" {
 
   assert {
     condition = cloudflare_worker_version.agent.deploy && cloudflare_worker_version.agent.migrations == null && alltrue([
-      for name in ["Assistant", "CheckpointSmoke", "TranscriptSmoke", "ConversationSmoke"] : try(
+      for name in ["Assistant", "CheckpointSmoke", "TranscriptSmoke", "ConversationSmoke", "ApprovalSmoke"] : try(
         cloudflare_worker_version.agent.exports[name].type == "durable-object" &&
         cloudflare_worker_version.agent.exports[name].storage == "sqlite" &&
         cloudflare_worker_version.agent.exports[name].state == "created",
         false,
       )
     ])
-    error_message = "The deployed version must declare Assistant, CheckpointSmoke, TranscriptSmoke, and ConversationSmoke as live SQLite exports on the same Worker."
+    error_message = "The deployed version must declare Assistant, CheckpointSmoke, TranscriptSmoke, ConversationSmoke, and ApprovalSmoke as live SQLite exports on the same Worker."
   }
 }
 

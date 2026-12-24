@@ -1,3 +1,4 @@
+import type { Think } from "@cloudflare/think";
 import { createHmac } from "node:crypto";
 import type { Outgoing } from "./deliveries.ts";
 import type { TurnAccess } from "./dispatch-policy.ts";
@@ -16,6 +17,12 @@ export function approvalChoice(value: string | undefined): value is ApprovalChoi
 const OWNER_STARTED = 2;
 
 type State = "pending" | "approved" | "rejected" | "expired";
+export type ApprovalDecision = {
+	execution: string;
+	conversation: string;
+	decision: Exclude<State, "pending">;
+};
+type ApprovalTarget = Pick<Think<Env>, "approveExecution" | "rejectExecution">;
 type Row = {
 	id: string;
 	execution: string;
@@ -62,6 +69,8 @@ export class Approvals {
 		private storage: DurableObjectStorage,
 		private owner: string,
 		private send: (conversation: string, message: Outgoing) => Promise<boolean>,
+		private schedule: (decision: ApprovalDecision) => Promise<void>,
+		private open: (conversation: string) => Promise<ApprovalTarget>,
 	) {}
 
 	setUp() {
@@ -102,6 +111,59 @@ export class Approvals {
 		return createHmac("sha256", key)
 			.update(JSON.stringify([this.owner, target]))
 			.digest("hex");
+	}
+
+	queue() {
+		return (
+			this.pending()
+				.map(({ id, action }) => `${id} ${action}`)
+				.join("\n") || "Nothing is waiting for approval."
+		);
+	}
+
+	async press(data: string) {
+		const [action, id] = data.split(":");
+		return id && approvalChoice(action) ? this.record(id, action) : "Unknown button.";
+	}
+
+	async record(id: string, choice: ApprovalChoice) {
+		const { text, row } = this.decide(id, choice);
+		if (row) {
+			const { execution, conversation } = row;
+			await this.schedule({
+				execution,
+				conversation,
+				decision: choice === "reject" ? "rejected" : "approved",
+			});
+		}
+		return text;
+	}
+
+	async apply({ execution, conversation, decision }: ApprovalDecision) {
+		if (!this.matchesDecision(conversation, execution, decision)) {
+			return;
+		}
+		const chat = await this.open(conversation);
+		if (decision === "approved") {
+			await chat.approveExecution(execution);
+		} else if (decision === "rejected") {
+			await chat.rejectExecution(execution, "The owner rejected this action.");
+		} else {
+			await chat.rejectExecution(execution, "Nobody approved this in 24 hours.", {
+				autoContinue: false,
+			});
+		}
+	}
+
+	async askFor(
+		conversation: string,
+		waiting: Array<Waiting>,
+		isAttended: (run: string) => boolean,
+	) {
+		for (const expired of this.expire()) {
+			await this.schedule({ ...expired, decision: "expired" });
+		}
+		await this.ask(conversation, waiting, isAttended);
 	}
 
 	/** Asks the owner about each paused action, once. */

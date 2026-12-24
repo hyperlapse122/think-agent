@@ -213,6 +213,16 @@ The fixture runs one probe at a time. It takes no input from the request body or
 
 To rerun this probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.conversations-smoke+json`. A pass returns HTTP 200 and `{"release":"<release-sha>","checks":{"conversations":"ok"}}`. HTTP 503 returns `conversations: "failed"`. Deploy fails if the check fails or the response does not match the expected release and format. The Deploy log and step summary record only the release and verdict.
 
+### Action approval smoke check
+
+Deploy runs the approval probe after the named-conversation probe. The probe parks a Think `action()` in a dedicated SQLite Durable Object facet. A local model adapter supplies the same synthetic tool call on each turn. The action increments a counter in the facet. The probe runs the same callback identity check, approval queue, and decision dispatch as the Telegram flow.
+
+The probe requires rejection and expiry to leave the counter at zero. Approval must increment it once. Callbacks from a different sender or a group chat, duplicate callbacks, and decision retries must leave the effect count unchanged. Concurrent requests share a run. The probe deletes the facet and its approval records after each run. A scheduled cleanup clears interrupted runs.
+
+To rerun the probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.approvals-smoke+json`. HTTP 200 returns `{"release":"<release-sha>","checks":{"approvals":"ok"}}`. HTTP 503 reports `approvals: "failed"`. Deploy requires the expected release and response format. The log and step summary record only the release and verdict.
+
+The probe supplies its own callback events and runs queued decisions locally. Use the live acceptance procedure to verify owner Telegram delivery and interaction, and verify saved approval reuse and revocation for #99. [Live acceptance procedure](parity-acceptance.md)
+
 ### Releases
 
 Before publishing, the live tool-choice check runs two page lookups and two controls with Claude Sonnet 5.6. Each lookup gets two model calls and each control gets one. The check counts the full prompt before each call and rejects estimates over 11,600 input tokens. It caps each response at 512 tokens and permits only five-minute cache writes.

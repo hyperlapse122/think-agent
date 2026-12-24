@@ -13,6 +13,7 @@ import {
 } from "./telegram.ts";
 
 export { ThinkMessengerStateAgent } from "@cloudflare/think/messengers";
+export { ApprovalSmoke, ApprovalSmokeFacet } from "./approval-smoke.ts";
 export { Assistant } from "./assistant.ts";
 export { CheckpointSmoke } from "./checkpoint-smoke.ts";
 export { ConversationSmoke, ConversationSmokeFacet } from "./conversation-smoke.ts";
@@ -36,6 +37,8 @@ export default {
 		}
 		if (request.method === "POST" && pathname === SMOKE_PATH) {
 			return smokeCheck(request, env, {
+				approvals: async (release) =>
+					(await getAgentByName(ctx.exports.ApprovalSmoke, "approval-smoke")).run(release),
 				checkpoints: (release) =>
 					ctx.exports.CheckpointSmoke.getByName("checkpoints-smoke").run(release),
 				transcript: (release) =>
