@@ -478,3 +478,82 @@ it("rejects unsafe or oversized skill packages without creating proposals", asyn
 		).toEqual({ error: "Content blocked by the instruction scan." });
 	});
 });
+
+it("can undo every approved replacement when large packages fill the store", async () => {
+	const assistant = await getAgentByName(exports.Assistant, "skill-undo-capacity");
+	await runInDurableObject(assistant, async (_, state) => {
+		const skills = new Skills(state.storage.kv);
+		const execute = skills.tool().execute;
+		const options = { toolCallId: crypto.randomUUID(), messages: [], context: {} };
+		const name = "dispatch";
+		const path = "references/0.txt";
+		const approved: Array<string> = [];
+		const proposal = z.object({ pending: z.string() });
+		for (let version = 0; version < 64; version++) {
+			const result = await execute?.(
+				{
+					request: {
+						operation: "propose",
+						name,
+						description: "Dispatch the parcels",
+						reason: "Update the dispatch notes",
+						body: "a".repeat(20_000),
+						references: Array.from({ length: 4 }, (_, file) => ({
+							path: `references/${file}.txt`,
+							content: String(version).padEnd(4000, "x"),
+						})),
+					},
+				},
+				options,
+			);
+			const parsed = proposal.safeParse(result);
+			if (!parsed.success) {
+				expect(result).toEqual({ error: "Skill proposal or revision capacity reached." });
+				break;
+			}
+			const { pending } = parsed.data;
+			expect(skills.ownerCommand(`/skills approve ${pending}`)).toContain("Activated dispatch");
+			approved.push(pending);
+		}
+		expect(approved.length).toBeGreaterThan(10);
+		expect(approved.length).toBeLessThan(64);
+		for (let size = 20_000; size >= 1; size = Math.floor(size / 2)) {
+			const filler = proposal.safeParse(
+				await execute?.(
+					{
+						request: {
+							operation: "propose",
+							name: "labels",
+							description: "Label the parcels",
+							reason: "Update the label notes",
+							body: "b".repeat(size),
+						},
+					},
+					options,
+				),
+			);
+			if (filler.success) {
+				expect(skills.ownerCommand(`/skills approve ${filler.data.pending}`)).toContain(
+					"Activated labels",
+				);
+			}
+		}
+		let active = approved.at(-1);
+		for (let version = approved.length - 2; version >= 0; version--) {
+			const result = new Skills(state.storage.kv).ownerCommand(`/skills undo ${active}`);
+			expect(result).toContain("Restored dispatch");
+			active = result.match(/as revision ([a-f\d-]{36})\./u)?.[1];
+			expect(active).toMatch(/^[a-f\d-]{36}$/u);
+			expect(active).not.toBe(approved[version]);
+			expect(
+				await execute?.(
+					{ request: { operation: "read_reference", name, revision: active ?? "", path } },
+					options,
+				),
+			).toEqual({ revision: active, path, content: String(version).padEnd(4000, "x") });
+		}
+		expect(skills.ownerCommand(`/skills undo ${active}`)).toBe("Deactivated dispatch.");
+		expect(skills.catalog()).not.toContain("Dispatch the parcels");
+		expect(JSON.stringify(state.storage.kv.get("skills:v1")).length).toBeLessThanOrEqual(600_000);
+	});
+});

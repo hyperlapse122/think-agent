@@ -14,10 +14,17 @@ import {
 import { boundedBody } from "./owner-media.ts";
 
 const KEY = "skills:v1";
-const skillName = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
 const MAX_FILE_CHARS = 20_000;
 // All skills share one stored value, which must stay below 2 MB.
 const MAX_STATE_CHARS = 600_000;
+const MAX_APPROVAL_RECORDS = 64;
+const MAX_REVISION_RECORDS = 128;
+const UUID_LENGTH = 36;
+const MAX_SKILL_NAME_LENGTH = 64;
+const skillName = z
+	.string()
+	.max(MAX_SKILL_NAME_LENGTH)
+	.regex(/^[a-z][a-z0-9-]*$/u);
 const referencePath = z
 	.string()
 	.max(120)
@@ -45,9 +52,18 @@ const draftSchema = z.object({
 	references: referencesSchema.optional(),
 });
 type Draft = z.infer<typeof draftSchema>;
-type Revision = { id: string; name: string; parent?: string; draft?: Draft };
+type Revision = { id: string; name: string; parent?: string; draft?: Draft; restoredFrom?: string };
 type Pending = { id: string; base?: string; draft: Draft };
 type State = { revisions: Array<Revision>; pending: Array<Pending> };
+
+// Reserve one serialized record and its array separator per remaining undo.
+const MAX_UNDO_RECORD_CHARS =
+	JSON.stringify({
+		id: "a".repeat(UUID_LENGTH),
+		name: "a".repeat(MAX_SKILL_NAME_LENGTH),
+		parent: "a".repeat(UUID_LENGTH),
+		restoredFrom: "a".repeat(UUID_LENGTH),
+	} satisfies Revision).length + 1;
 
 function draftRefusal(draft: Draft) {
 	if (
@@ -73,6 +89,15 @@ function current(state: State, name: string) {
 	return state.revisions.findLast((revision) => revision.name === name);
 }
 
+function contentRevision(state: State, revision?: Revision) {
+	if (!revision?.restoredFrom) {
+		return revision;
+	}
+	return state.revisions.find(
+		(entry) => entry.id === revision.restoredFrom && entry.name === revision.name,
+	);
+}
+
 export class Skills {
 	constructor(private kv: SyncKvStorage) {}
 
@@ -90,10 +115,12 @@ export class Skills {
 		};
 	}
 	private active() {
-		const latest = new Map(this.state().revisions.map((revision) => [revision.name, revision]));
-		return Array.from(latest.values()).flatMap(({ draft, id }) =>
-			draft ? [{ ...draft, id }] : [],
-		);
+		const state = this.state();
+		const latest = new Map(state.revisions.map((revision) => [revision.name, revision]));
+		return Array.from(latest.values()).flatMap((revision) => {
+			const draft = contentRevision(state, revision)?.draft;
+			return draft ? [{ ...draft, id: revision.id }] : [];
+		});
 	}
 
 	/** Names the active skills in the prompt, so that the model reads one when a task fits. */
@@ -139,8 +166,8 @@ export class Skills {
 				}
 				if (request.operation === "read" || request.operation === "read_reference") {
 					const revision = current(state, request.name);
-					const draft = revision?.draft;
-					if (!draft) {
+					const draft = contentRevision(state, revision)?.draft;
+					if (!revision || !draft) {
 						return { error: "No active skill by that name." };
 					}
 					const refusal = draftRefusal(draft);
@@ -230,8 +257,11 @@ export class Skills {
 			: "Skill proposal or revision capacity reached.";
 	}
 
-	private save(state: State) {
-		if (JSON.stringify(state).length > MAX_STATE_CHARS) {
+	private save(state: State, reserveUndo = true) {
+		const reserve = reserveUndo
+			? (MAX_REVISION_RECORDS - state.revisions.length) * MAX_UNDO_RECORD_CHARS
+			: 0;
+		if (JSON.stringify(state).length + reserve > MAX_STATE_CHARS) {
 			return false;
 		}
 		this.kv.put(KEY, state);
@@ -239,7 +269,7 @@ export class Skills {
 	}
 
 	private propose(state: State, draft: Draft) {
-		if (state.pending.length >= 10 || state.revisions.length >= 64) {
+		if (state.pending.length >= 10 || state.revisions.length >= MAX_APPROVAL_RECORDS) {
 			return;
 		}
 		const id = crypto.randomUUID();
@@ -263,14 +293,19 @@ export class Skills {
 
 		if (action === "undo") {
 			const revision = state.revisions.find((revision) => revision.id === id);
-			if (!revision || current(state, revision.name)?.id !== id || !revision.draft) {
+			if (
+				!revision ||
+				current(state, revision.name)?.id !== id ||
+				!contentRevision(state, revision)?.draft
+			) {
 				return "Use the active revision ID to undo that skill.";
 			}
-			if (state.revisions.length >= 128) {
+			if (state.revisions.length >= MAX_REVISION_RECORDS) {
 				return "Skill revision capacity reached.";
 			}
 			const previous = state.revisions.find((entry) => entry.id === revision.parent);
-			const refusal = previous?.draft && draftRefusal(previous.draft);
+			const source = contentRevision(state, previous);
+			const refusal = source?.draft && draftRefusal(source.draft);
 			if (refusal) {
 				return refusal;
 			}
@@ -278,13 +313,13 @@ export class Skills {
 				id: crypto.randomUUID(),
 				name: revision.name,
 				parent: previous?.parent,
-				draft: previous?.draft,
+				restoredFrom: source?.draft ? source.id : undefined,
 			};
 			state.revisions.push(restored);
-			if (!this.save(state)) {
+			if (!this.save(state, false)) {
 				return "Skill revision capacity reached.";
 			}
-			return restored.draft
+			return restored.restoredFrom
 				? `Restored ${credentialFreeName(revision.name)} as revision ${restored.id}.`
 				: `Deactivated ${credentialFreeName(revision.name)}.`;
 		}
@@ -316,7 +351,7 @@ export class Skills {
 			if (current(state, draft.name)?.id !== base) {
 				return "The skill changed since this proposal. Reject it and request a new proposal.";
 			}
-			if (state.revisions.length >= 64) {
+			if (state.revisions.length >= MAX_APPROVAL_RECORDS) {
 				return "Skill revision capacity reached.";
 			}
 			state.revisions.push({ id, name: draft.name, parent: base, draft });

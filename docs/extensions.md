@@ -129,6 +129,9 @@ to the model can remain in conversation history. Skills supply text only,
 and change neither host grants nor executable code. The store accepts up to
 10 pending proposals and 64 revision records, with an additional 64 records
 for undo. All records share a 600,000-character limit on serialized storage.
+Proposals and approvals reserve space for undo. Each undo records a new
+revision ID and reuses the stored instructions and references, so you can
+undo successive replacements even when the store cannot accept new proposals.
 
 ## When the credential scan blocks a skill
 
