@@ -1,5 +1,7 @@
 import type { Meter as CallMeter } from "@h82/models";
 import { z } from "zod";
+import { modelSelectionSchema } from "./model-settings.ts";
+import type { ModelSelection } from "./model-settings.ts";
 
 const toolCounts = z.record(z.string(), z.number());
 
@@ -44,6 +46,7 @@ type Row = {
 	origin: RunOrigin;
 	status: RunStatus;
 	model: string | null;
+	monitor_model: string | null;
 	input: number;
 	cached: number;
 	output: number;
@@ -116,6 +119,7 @@ export class Runs {
 			origin TEXT NOT NULL,
 			status TEXT NOT NULL DEFAULT 'running',
 			model TEXT,
+			monitor_model TEXT,
 			input INTEGER NOT NULL DEFAULT 0,
 			cached INTEGER NOT NULL DEFAULT 0,
 			output INTEGER NOT NULL DEFAULT 0,
@@ -133,6 +137,13 @@ export class Runs {
 				.toArray().length
 		) {
 			this.sql.exec("ALTER TABLE runs ADD COLUMN has_legacy_usage INTEGER");
+		}
+		if (
+			!this.sql
+				.exec("SELECT 1 FROM pragma_table_info('runs') WHERE name = 'monitor_model'")
+				.toArray()
+		) {
+			this.sql.exec("ALTER TABLE runs ADD COLUMN monitor_model TEXT");
 		}
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS run_model_usage (
 			run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -176,6 +187,23 @@ export class Runs {
 
 	get(id: string): Row | undefined {
 		return this.sql.exec<Row>("SELECT * FROM runs WHERE id = ?", id).toArray()[0];
+	}
+
+	monitorModel(id: string) {
+		const stored = this.get(id)?.monitor_model;
+		return stored ? modelSelectionSchema.parse(JSON.parse(stored)) : undefined;
+	}
+
+	saveMonitorModel(id: string, selection: ModelSelection) {
+		const { monitor_model } = this.sql
+			.exec<{ monitor_model: string }>(
+				`UPDATE runs SET monitor_model = COALESCE(monitor_model, ?)
+			 WHERE id = ? AND origin = 'monitor' RETURNING monitor_model`,
+				JSON.stringify(selection),
+				id,
+			)
+			.one();
+		return modelSelectionSchema.parse(JSON.parse(monitor_model));
 	}
 
 	countTool(id: string, name: string) {

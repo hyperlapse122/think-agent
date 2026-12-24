@@ -1,21 +1,45 @@
 import "../src/index.ts";
 import { getAgentByName } from "agents";
-import { runInDurableObject } from "cloudflare:test";
+import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
+import type { ModelSelection } from "../src/model-settings.ts";
+import { Runs } from "../src/runs.ts";
+import type { AuxiliaryPurpose, Meter } from "../src/runs.ts";
+import type { Reply } from "../src/telegram.ts";
 import { quietUntil } from "../src/monitors.ts";
-import { deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
+import { deliver, fakeTelegram, model, resetFakes, spyOnGateway, update } from "./harness.ts";
 
-vi.mock("../src/model.ts", async () => ({
-	createModel: (await import("./harness.ts")).createModel,
-}));
+const selected = vi.hoisted(() => new Array<{ id?: string; provider?: string }>());
+vi.mock("../src/model.ts", async () => {
+	const { createModel } = await import("./harness.ts");
+	return {
+		createModel: (
+			env: Env,
+			meter: Meter,
+			selection?: ModelSelection,
+			purpose?: AuxiliaryPurpose,
+		) => {
+			const fake = createModel(env, meter, selection, purpose);
+			return {
+				...fake,
+				doStream(options: Parameters<typeof fake.doStream>[0]) {
+					selected.push({ id: selection?.primary, provider: selection?.provider });
+					return fake.doStream(options);
+				},
+			};
+		},
+	};
+});
 
 resetFakes();
+const assistant = () => getAgentByName(exports.Assistant, "main");
 // A monitor of an earlier test would start turns whose answers reach a later one.
 beforeEach(async () => {
-	const assistant = await getAgentByName(exports.Assistant, "main");
-	await vi.waitFor(async () => expect((await assistant.size()).turns).toBe(0), { timeout: 10_000 });
-	await runInDurableObject(assistant, (_, { storage }) => {
+	selected.length = 0;
+	const agent = await assistant();
+	await vi.waitFor(async () => expect((await agent.size()).turns).toBe(0), { timeout: 10_000 });
+	await runInDurableObject(agent, (_, { storage }) => {
 		storage.sql.exec("DELETE FROM monitors");
 	});
 });
@@ -36,8 +60,8 @@ const far = (price: number) => `${"Unchanged line.\n".repeat(600)}Price: ${price
 
 /** Runs the check as the scheduler does. */
 async function tick() {
-	const assistant = await getAgentByName(exports.Assistant, "main");
-	return runInDurableObject(assistant, async (instance) => {
+	const agent = await assistant();
+	return runInDurableObject(agent, async (instance) => {
 		const tasks = Object.entries(instance.getScheduledTasks());
 		for (const [taskId, task] of tasks) {
 			await task.handler?.({
@@ -242,3 +266,180 @@ it("lets a named monitor turn list watches but refuses every change before fetch
 	expect(listed).toContain('"paused":false');
 	expect(read).toHaveBeenCalledTimes(2);
 });
+
+it("uses the monitor choice for changed content and keeps it through tools and a settings change", async () => {
+	const sent = fakeTelegram();
+	const first = "claude-monitor-first";
+	const next = "@cf/test/monitor-next";
+	spyOnGateway().mockImplementation(async () =>
+		Response.json({ data: [{ id: first, display_name: first }], has_more: false }),
+	);
+	const workers = vi.spyOn(env.AI, "models").mockResolvedValue([
+		{
+			name: next,
+			task: { id: "1", name: "Text Generation", description: "" },
+			id: next,
+			description: "",
+			source: 1,
+			tags: [],
+			properties: [{ property_id: "function_calling", value: "true" }],
+		},
+	]);
+	let price = "Price: 20";
+	page(() => price);
+	const origin = "https://agent.test";
+	const input = async (command: string) =>
+		(await assistant()).ownerInput(command, origin, crypto.randomUUID());
+	const press = async (label: string) => {
+		const reply: Reply | undefined = await input("/model monitor");
+		const button =
+			typeof reply === "object" && reply.buttons.flat().find(({ text }) => text.includes(label));
+		expect(button).toBeTruthy();
+		if (button) {
+			return (await assistant()).menuPress(button.callback_data, origin);
+		}
+	};
+	const create = { operation: "create", url, instruction: "Tell me the price", everyMinutes: 60 };
+
+	await input("/resume main");
+	await press(first);
+	const main = await monitorTool(9910, create, sent);
+	const id = /"id":"([0-9a-f]{8})"/u.exec(main)?.[1];
+	expect(id).toBeTruthy();
+	expect(selected.splice(0).map(({ id }) => id)).toEqual([
+		env.ASSISTANT_MODEL,
+		env.ASSISTANT_MODEL,
+	]);
+	expect(await tick()).toBe(1);
+	expect(selected).toHaveLength(0);
+
+	price = "Price: 21";
+	model.toolCalls.push({ toolName: "monitor", input: { request: { operation: "list" } } });
+	model.answer = "Monitored in main";
+	const { promise, resolve } = Promise.withResolvers<void>();
+	model.hold = promise;
+	try {
+		await tick();
+		await vi.waitFor(() => expect(selected.map(({ id }) => id)).toEqual([first]));
+		await press(next);
+	} finally {
+		model.hold = undefined;
+		resolve();
+	}
+	await vi.waitFor(() => expect(sent.join()).toContain("Monitored in main"), { timeout: 8000 });
+	expect(selected.splice(0).map(({ id }) => id)).toEqual([first, first]);
+	expect(model.prompts.at(-1)).toContain(`"id":"${id}"`);
+	expect(await input("/status")).toEqual(expect.stringContaining("monitor · mock-model-id"));
+
+	model.answer = "Scheduled report";
+	await (await assistant()).startTurn("schedule:monitor-model-test", "Write the scheduled report");
+	await vi.waitFor(() => expect(sent.join()).toContain("Scheduled report"), { timeout: 8000 });
+	expect(selected.splice(0)).toEqual([{ id: env.ASSISTANT_MODEL, provider: undefined }]);
+
+	const { webSocket } = await exports.default.fetch(`${origin}/owner/chat`, {
+		headers: { upgrade: "websocket", authorization: "Bearer client-secret" },
+	});
+	if (!webSocket) {
+		throw new Error("No owner chat socket");
+	}
+	const frames: Array<string> = [];
+	webSocket.accept();
+	webSocket.addEventListener("message", ({ data }) => {
+		frames.push(String(data));
+	});
+	model.answer = "Client answer";
+	try {
+		webSocket.send(
+			JSON.stringify({
+				type: "cf_agent_use_chat_request",
+				id: "monitor:fake:1",
+				init: {
+					method: "POST",
+					body: JSON.stringify({
+						metadata: { origin: "monitor" },
+						messages: [
+							{
+								id: "monitor:fake:1:input",
+								role: "user",
+								metadata: { origin: "monitor" },
+								parts: [{ type: "text", text: "Monitor fake saw a change." }],
+							},
+						],
+					}),
+				},
+			}),
+		);
+		await vi.waitFor(() => expect(frames.join()).toContain("Client answer"), { timeout: 8000 });
+		expect(selected.splice(0)).toEqual([{ id: env.ASSISTANT_MODEL, provider: undefined }]);
+	} finally {
+		webSocket.close();
+	}
+
+	await runInDurableObject(await assistant(), (_, { storage }) => {
+		storage.sql.exec("DELETE FROM monitors");
+	});
+	await input("/new monitor-model-check");
+	await monitorTool(9912, create, sent);
+	await input("/resume main");
+	selected.length = 0;
+	price = "Price: 22";
+	model.answer = "Monitored in named chat";
+	const interrupted = Promise.withResolvers<void>();
+	model.hold = interrupted.promise;
+	try {
+		await tick();
+		await vi.waitFor(() => expect(selected).toEqual([{ id: next, provider: "workers-ai" }]));
+		await press(first);
+		await abortAllDurableObjects();
+	} finally {
+		model.hold = undefined;
+		interrupted.resolve();
+	}
+	expect(await input("/model")).toMatchObject({
+		text: expect.stringContaining(`Monitor: ${first}`),
+	});
+	await vi.waitFor(
+		() => expect(sent.join()).toContain("[monitor-model-check] Monitored in named chat"),
+		{ timeout: 15_000 },
+	);
+	expect(selected.splice(0)).toEqual([
+		{ id: next, provider: "workers-ai" },
+		{ id: next, provider: "workers-ai" },
+	]);
+
+	await press(next);
+	workers.mockResolvedValue([]);
+	await abortAllDurableObjects();
+	price = "Price: 23";
+	model.answer = "Monitored while unavailable";
+	await tick();
+	await vi.waitFor(() => expect(sent.join()).toContain("Monitored while unavailable"), {
+		timeout: 8000,
+	});
+	expect(selected.splice(0)).toEqual([{ id: env.ASSISTANT_MODEL, provider: undefined }]);
+	expect(await input("/model")).toMatchObject({
+		text: expect.stringContaining(`Monitor: ${next} (unavailable, using the conversation model)`),
+	});
+
+	const refusal = "monitor-budget-fixture";
+	await runInDurableObject(await assistant(), async (_, { storage }) => {
+		const runs = new Runs(storage, { run: 0, day: 0 }, env.MODEL_PRICES, env.OWNER_TIME_ZONE);
+		runs.start(refusal, "other");
+		await runs.meter(refusal).settle(0, {
+			model: next,
+			input: Number(env.DAILY_TOKEN_BUDGET),
+			cached: 0,
+			output: 0,
+		});
+	});
+	try {
+		price = "Price: 24";
+		await tick();
+		await vi.waitFor(() => expect(sent.join()).toContain("I stopped a monitor run."));
+		expect(selected).toHaveLength(0);
+	} finally {
+		await runInDurableObject(await assistant(), (_, { storage }) => {
+			storage.sql.exec("DELETE FROM runs WHERE id = ?", refusal);
+		});
+	}
+}, 45_000);

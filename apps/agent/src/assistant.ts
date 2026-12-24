@@ -189,7 +189,7 @@ export class Assistant extends Chat implements Hub {
 			}
 			return page.content;
 		},
-		run: (conversation, id, prompt) => this.startTurnIn(conversation, id, prompt),
+		run: (conversation, id, prompt) => this.startTurnIn(conversation, id, prompt, "monitor"),
 		alert: async (key, text) => {
 			await this.tell({ key, kind: "alert", text });
 		},
@@ -388,9 +388,9 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	/** Starts a background turn. If its conversation is gone, the main one does the work. */
-	private async startTurnIn(conversation: string, id: string, text: string) {
+	private async startTurnIn(conversation: string, id: string, text: string, origin?: "monitor") {
 		const chat = await this.open(this.conversations.has(conversation) ? conversation : MAIN);
-		await chat.startTurn(id, text);
+		await chat.startTurn(id, text, origin);
 	}
 
 	override workspace = new Workspace({
@@ -780,8 +780,16 @@ export class Assistant extends Chat implements Hub {
 		return this.delegations.modelFor(run, () => this.resolveModels());
 	}
 
-	async resolveTurnModels() {
-		return this.models.resolveTurn();
+	async resolveTurnModels(monitorRun?: string) {
+		if (!monitorRun) {
+			return this.models.resolveTurn();
+		}
+		const snapshot = this.runs.monitorModel(monitorRun);
+		const models = await this.models.resolveTurn({ snapshot });
+		if (!snapshot && models.monitor) {
+			models.monitor = this.runs.saveMonitorModel(monitorRun, models.monitor);
+		}
+		return models;
 	}
 
 	private async ownerStatus() {

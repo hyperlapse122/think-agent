@@ -219,87 +219,91 @@ it("keeps the active turn's compaction model and applies the new choice in a nam
 	});
 });
 
-const modelLabel = (label: string) => ({ text: expect.stringContaining(`Delegation: ${label}`) });
 const start = (task: string) => ({
 	toolName: "delegate",
 	input: { request: { operation: "start", goal: "Research the fixture", tasks: [task] } },
 });
 const combines = (task: string) => `Combined ${task}`;
 
-it("shows, stores and clears the owner’s tool-compatible delegation choice", async () => {
-	await abortAllDurableObjects();
-	const sent = fakeTelegram();
-	const delegate = "@cf/test/delegation-tool-model";
-	const text = "@cf/test/delegation-text-only";
-	const summary = "claude-separate-summary";
-	spyOnGateway().mockImplementation(async () =>
-		Response.json({ data: [claude(summary, summary, { supported: false })], has_more: false }),
-	);
-	const workers = vi.spyOn(env.AI, "models").mockResolvedValue(
-		[delegate, text].map((name) => ({
-			name,
-			task: { id: "1", name: "Text Generation", description: "" },
-			id: name,
-			description: "",
-			source: 1,
-			tags: [],
-			properties: [{ property_id: "function_calling", value: String(name === delegate) }],
-		})),
-	);
-	const menu = () => input("/model delegation");
-	expect(await input("/model")).toMatchObject(modelLabel("Follow the conversation model"));
-	await press(button(await input("/model compaction"), summary));
-	const page = await menu();
-	expect(page).toMatchObject({ text: expect.stringContaining("tool calling") });
-	expect(JSON.stringify(page)).not.toContain(text);
-	const first = button(page, delegate);
-	const second = button(await menu(), summary);
-	await deliver({
-		callback_query: {
-			id: "delegation-select",
-			from: { id: 43 },
-			message: update(10, "x", 43).message,
-			data: first,
-		},
-	});
-	expect(sent).toHaveLength(0);
-	expect(await input(`/model set delegation ${delegate} fallback`)).toMatchObject(
-		modelLabel("Follow the conversation model"),
-	);
-	const results = await Promise.all([press(first), press(second)]);
-	expect(
-		results.filter(
-			(result) =>
-				typeof result === "object" && result.text.includes("The delegation setting has changed"),
-		),
-	).toHaveLength(1);
-	await press(button(await menu(), delegate));
-	await abortAllDurableObjects();
-	expect(await input("/model")).toMatchObject(modelLabel(delegate));
-	expect(await input("/model")).toMatchObject({
-		text: expect.stringContaining(`Compaction: ${summary}`),
-	});
-	expect((await (await main()).resolveModels()).primary).toBe(env.ASSISTANT_MODEL);
+it.each(["delegation", "monitor"] as const)(
+	"shows, stores and clears the owner’s tool-compatible %s choice",
+	async (purpose) => {
+		const label = purpose === "monitor" ? "Monitor" : "Delegation";
+		const modelLabel = (value: string) => ({ text: expect.stringContaining(`${label}: ${value}`) });
+		await abortAllDurableObjects();
+		const sent = fakeTelegram();
+		const delegate = "@cf/test/delegation-tool-model";
+		const text = "@cf/test/delegation-text-only";
+		const summary = "claude-separate-summary";
+		spyOnGateway().mockImplementation(async () =>
+			Response.json({ data: [claude(summary, summary, { supported: false })], has_more: false }),
+		);
+		const workers = vi.spyOn(env.AI, "models").mockResolvedValue(
+			[delegate, text].map((name) => ({
+				name,
+				task: { id: "1", name: "Text Generation", description: "" },
+				id: name,
+				description: "",
+				source: 1,
+				tags: [],
+				properties: [{ property_id: "function_calling", value: String(name === delegate) }],
+			})),
+		);
+		const menu = () => input(`/model ${purpose}`);
+		expect(await input("/model")).toMatchObject(modelLabel("Follow the conversation model"));
+		await press(button(await input("/model compaction"), summary));
+		const page = await menu();
+		expect(page).toMatchObject({ text: expect.stringContaining("tool calling") });
+		expect(JSON.stringify(page)).not.toContain(text);
+		const first = button(page, delegate);
+		const second = button(await menu(), summary);
+		await deliver({
+			callback_query: {
+				id: `${purpose}-select`,
+				from: { id: 43 },
+				message: update(10, "x", 43).message,
+				data: first,
+			},
+		});
+		expect(sent).toHaveLength(0);
+		expect(await input(`/model set ${purpose} ${delegate} fallback`)).toMatchObject(
+			modelLabel("Follow the conversation model"),
+		);
+		const results = await Promise.all([press(first), press(second)]);
+		expect(
+			results.filter(
+				(result) =>
+					typeof result === "object" && result.text.includes(`The ${purpose} setting has changed`),
+			),
+		).toHaveLength(1);
+		await press(button(await menu(), delegate));
+		await abortAllDurableObjects();
+		expect(await input("/model")).toMatchObject(modelLabel(delegate));
+		expect(await input("/model")).toMatchObject({
+			text: expect.stringContaining(`Compaction: ${summary}`),
+		});
+		expect((await (await main()).resolveModels()).primary).toBe(env.ASSISTANT_MODEL);
 
-	const obsolete = button(await menu(), delegate);
-	workers.mockRejectedValue(new Error("Workers catalog unavailable"));
-	await abortAllDurableObjects();
-	expect(await press(obsolete)).toMatchObject({
-		text: expect.stringContaining("That delegation model is unavailable"),
-	});
-	expect(await input("/model")).toMatchObject(
-		modelLabel(`${delegate} (unavailable, using the conversation model)`),
-	);
-	await press(button(await menu(), "Follow the conversation model"));
-	expect(await input("/model")).toMatchObject(modelLabel("Follow the conversation model"));
+		const obsolete = button(await menu(), delegate);
+		workers.mockRejectedValue(new Error("Workers catalog unavailable"));
+		await abortAllDurableObjects();
+		expect(await press(obsolete)).toMatchObject({
+			text: expect.stringContaining(`That ${purpose} model is unavailable`),
+		});
+		expect(await input("/model")).toMatchObject(
+			modelLabel(`${delegate} (unavailable, using the conversation model)`),
+		);
+		await press(button(await menu(), "Follow the conversation model"));
+		expect(await input("/model")).toMatchObject(modelLabel("Follow the conversation model"));
 
-	const stale = button(await menu(), summary);
-	await press(button(await input("/model"), "Restore deployment defaults"));
-	expect(await press(stale)).toMatchObject({
-		text: expect.stringContaining("The delegation setting has changed"),
-	});
-	expect(await input("/model")).toMatchObject(modelLabel("Follow the conversation model"));
-});
+		const stale = button(await menu(), summary);
+		await press(button(await input("/model"), "Restore deployment defaults"));
+		expect(await press(stale)).toMatchObject({
+			text: expect.stringContaining(`The ${purpose} setting has changed`),
+		});
+		expect(await input("/model")).toMatchObject(modelLabel("Follow the conversation model"));
+	},
+);
 
 it("uses the saved task model after settings change and a restart, then follows the conversation for new work", async () => {
 	await abortAllDurableObjects();

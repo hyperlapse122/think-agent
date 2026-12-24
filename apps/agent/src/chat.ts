@@ -169,7 +169,7 @@ export interface SharedCall {
 
 /** What a conversation needs from the object that owns everything the conversations share. */
 export interface Hub {
-	resolveTurnModels(): Promise<TurnModels>;
+	resolveTurnModels(monitorRun?: string): Promise<TurnModels>;
 	/** Records the turn. Resolves with the reason if its budget is spent. */
 	beginRun(conversation: string, run?: string): Promise<string | undefined>;
 	admitRun(run: string, estimate: number): Promise<void>;
@@ -283,11 +283,18 @@ export abstract class Chat extends Think<Env> {
 		if (run && this.turnModels?.id === run) {
 			return this.turnModels.models;
 		}
-		const models = hub.resolveTurnModels();
+		const models = this.resolveModelsForRun(hub, run);
 		if (run) {
 			this.turnModels = { id: run, models };
 		}
 		return models;
+	}
+
+	private async resolveModelsForRun(hub: Hub, run?: string) {
+		const monitor =
+			run?.startsWith("monitor:") &&
+			(await this.inspectSubmission(run))?.metadata?.origin === "monitor";
+		return hub.resolveTurnModels(monitor ? run : undefined);
 	}
 
 	override async onStart() {
@@ -422,10 +429,11 @@ export abstract class Chat extends Think<Env> {
 			throw new Error("Second Brain is unavailable");
 		}
 		const models = await this.modelsForTurn(hub, requestId);
-		const { foreground: selection, compaction } = models;
+		const { foreground, compaction, monitor } = models;
+		const selection = monitor ?? foreground;
 		const warnings = compaction.warning
-			? [...selection.warnings, compaction.warning]
-			: selection.warnings;
+			? [...foreground.warnings, compaction.warning]
+			: foreground.warnings;
 		if (warnings.length) {
 			this.ctx.waitUntil(
 				hub
@@ -656,7 +664,7 @@ export abstract class Chat extends Think<Env> {
 	}
 
 	/** Starts a turn with all tools. A second call with the same ID is a no-op. */
-	async startTurn(id: string, text: string) {
+	async startTurn(id: string, text: string, origin?: "monitor") {
 		await this.submitMessages(
 			[
 				{
@@ -670,7 +678,7 @@ export abstract class Chat extends Think<Env> {
 					],
 				},
 			],
-			{ submissionId: id },
+			{ submissionId: id, ...(origin && { metadata: { origin } }) },
 		);
 	}
 

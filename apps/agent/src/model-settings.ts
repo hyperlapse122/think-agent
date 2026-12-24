@@ -14,6 +14,8 @@ const preferencesSchema = z.object({
 	compactionRevision: z.string().optional(),
 	delegation: overrideModel.optional(),
 	delegationRevision: z.string().optional(),
+	monitor: overrideModel.optional(),
+	monitorRevision: z.string().optional(),
 });
 type Preferences = z.infer<typeof preferencesSchema>;
 export const modelSelectionSchema = z.object({
@@ -25,18 +27,31 @@ export const modelSelectionSchema = z.object({
 });
 export type ModelSelection = z.infer<typeof modelSelectionSchema>;
 type Provider = z.infer<typeof catalogProvider>;
-export type ModelPurpose = "compaction" | "delegation";
+export const modelPurposes = {
+	compaction: { label: "Compaction", requiresTools: false },
+	delegation: { label: "Delegation", requiresTools: true },
+	monitor: { label: "Monitor", requiresTools: true },
+} as const;
+export type ModelPurpose = keyof typeof modelPurposes;
+
+export function isModelPurpose(value: string | undefined): value is ModelPurpose {
+	return value !== undefined && Object.hasOwn(modelPurposes, value);
+}
 type ModelOverride = {
 	selection: ModelSelection;
 	revision: string;
 	saved?: z.infer<typeof overrideModel>;
 	warning?: string;
 };
-export type TurnModels = { foreground: ModelSelection; compaction: ModelOverride };
+export type TurnModels = {
+	foreground: ModelSelection;
+	compaction: ModelOverride;
+	monitor?: ModelSelection;
+};
 type CatalogModel = { id: string; label: string; efforts?: Array<Effort>; tools?: boolean };
 
 export function eligibleModels(models: Array<CatalogModel>, purpose: ModelPurpose) {
-	return purpose === "delegation" ? models.filter(({ tools }) => tools) : models;
+	return modelPurposes[purpose].requiresTools ? models.filter(({ tools }) => tools) : models;
 }
 
 type Catalog = { models: Array<CatalogModel>; unavailable: boolean };
@@ -282,22 +297,31 @@ export class ModelSettings {
 		return selection;
 	}
 
-	async resolveTurn(): Promise<TurnModels> {
+	async resolveTurn(monitor?: { snapshot: ModelSelection | undefined }): Promise<TurnModels> {
 		const prefs = this.preferences();
 		const foreground = this.resolve(prefs);
-		const compaction = await this.resolveOverride("compaction", prefs, foreground);
-		return { foreground: await foreground, compaction };
+		const [selection, compaction, monitorOverride] = await Promise.all([
+			foreground,
+			this.resolveOverride("compaction", prefs, foreground),
+			monitor && !monitor.snapshot ? this.resolveOverride("monitor", prefs, foreground) : undefined,
+		]);
+		return {
+			foreground: selection,
+			compaction,
+			monitor: monitor?.snapshot ?? monitorOverride?.selection,
+		};
 	}
 
 	async resolveMenu() {
 		const prefs = this.preferences();
 		const foreground = this.resolve(prefs);
-		const [selection, compaction, delegation] = await Promise.all([
+		const [selection, compaction, delegation, monitor] = await Promise.all([
 			foreground,
 			this.resolveOverride("compaction", prefs, foreground),
 			this.resolveOverride("delegation", prefs, foreground),
+			this.resolveOverride("monitor", prefs, foreground),
 		]);
-		return { selection, compaction, delegation };
+		return { selection, compaction, delegation, monitor };
 	}
 
 	async resolveDelegation() {
@@ -331,7 +355,7 @@ export class ModelSettings {
 				},
 			};
 		}
-		const label = purpose === "compaction" ? "Compaction" : "Delegation";
+		const { label } = modelPurposes[purpose];
 		return {
 			selection,
 			revision,
@@ -395,6 +419,7 @@ export class ModelSettings {
 			this.kv.put(storageKey, {
 				compactionRevision: crypto.randomUUID(),
 				delegationRevision: crypto.randomUUID(),
+				monitorRevision: crypto.randomUUID(),
 			});
 			return;
 		}

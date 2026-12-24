@@ -7,7 +7,7 @@ import type { Skills } from "./skills.ts";
 import type { Approvals } from "./approvals.ts";
 import type { BrowserSessions } from "./browser.ts";
 import type { Soul } from "./soul.ts";
-import { eligibleModels } from "./model-settings.ts";
+import { eligibleModels, isModelPurpose } from "./model-settings.ts";
 import type { ModelSettings } from "./model-settings.ts";
 
 const actionSchema = z.object({
@@ -146,17 +146,16 @@ export class Menus {
 		const [, sub, field, value = "", modelOrProvider] = action.command.split(/\s+/u);
 		const { models } = this.host;
 		if (sub === "set" && pressed && field) {
-			const error =
-				field === "compaction" || field === "delegation"
-					? await models.changeOverride(field, value, modelOrProvider, action.version)
-					: await models.change(field, value, modelOrProvider);
+			const error = isModelPurpose(field)
+				? await models.changeOverride(field, value, modelOrProvider, action.version)
+				: await models.change(field, value, modelOrProvider);
 			if (error) {
 				return this.render(error, [], action, "/model");
 			}
 			return this.modelMenu({ command: "/model" }, false);
 		}
-		const { selection, compaction, delegation } = await models.resolveMenu();
-		const overrideLabel = ({ saved, warning }: typeof compaction) =>
+		const { selection, ...overrides } = await models.resolveMenu();
+		const overrideLabel = ({ saved, warning }: typeof overrides.compaction) =>
 			!saved
 				? "Follow the conversation model"
 				: warning
@@ -164,11 +163,12 @@ export class Menus {
 					: models.priceLabel(saved.id);
 		const summary = [
 			models.describe(selection),
-			`Compaction: ${overrideLabel(compaction)}`,
-			`Delegation: ${overrideLabel(delegation)}`,
+			`Compaction: ${overrideLabel(overrides.compaction)}`,
+			`Delegation: ${overrideLabel(overrides.delegation)}`,
+			`Monitor: ${overrideLabel(overrides.monitor)}`,
 		].join("\n");
-		if (sub === "compaction" || sub === "delegation") {
-			const { saved, warning, revision } = sub === "compaction" ? compaction : delegation;
+		if (isModelPurpose(sub)) {
+			const { saved, warning, revision } = overrides[sub];
 			const providers = ["primary", "fallback"] as const;
 			const catalogs = await Promise.all(
 				providers.map(async (provider) => ({
@@ -201,6 +201,10 @@ export class Menus {
 				},
 				delegation: {
 					pick: "Choose a model with tool calling for new delegated tasks.",
+					empty: "No models with tool calling are available. Try again later.",
+				},
+				monitor: {
+					pick: "Choose a model with tool calling for turns started by monitors.",
 					empty: "No models with tool calling are available. Try again later.",
 				},
 			};
@@ -283,6 +287,7 @@ export class Menus {
 				choice("Choose effort", "/model effort"),
 				choice("Choose compaction model", "/model compaction"),
 				choice("Choose delegation model", "/model delegation"),
+				choice("Choose monitor model", "/model monitor"),
 				choice("Restore deployment defaults", "/model set reset"),
 			],
 			{ command: "/model" },
