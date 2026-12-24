@@ -15,6 +15,7 @@ import { boundedBody } from "./owner-media.ts";
 
 const KEY = "skills:v1";
 const LEGACY_UNDO_KEY = "skills:legacy-undo:v1";
+const LIFECYCLE_KEY = "skills:lifecycle:v1";
 const MAX_FILE_CHARS = 20_000;
 // Skill content and pending proposals share one KV value.
 const MAX_STATE_CHARS = 600_000;
@@ -22,6 +23,9 @@ const MAX_APPROVAL_RECORDS = 64;
 const MAX_REVISION_RECORDS = 128;
 const UUID_LENGTH = 36;
 const MAX_SKILL_NAME_LENGTH = 64;
+const staleRevision = "The skill revision is no longer active. Read the skill again.";
+const archivedName =
+	"That skill name is archived. Restore it from /skills archived before editing.";
 const skillName = z
 	.string()
 	.max(MAX_SKILL_NAME_LENGTH)
@@ -70,14 +74,14 @@ const skillRequest = z
 	.pipe(
 		z.union([
 			z.object({ operation: z.literal("list") }),
-			z.object({ operation: z.literal("read"), name: skillName }),
+			z.object({ operation: z.literal("read"), name: skillName, revision: z.uuid().optional() }),
 			z.object({
 				operation: z.literal("read_reference"),
 				name: skillName,
 				revision: z.uuid(),
 				path: referencePath,
 			}),
-			draftSchema.extend({ operation: z.literal("propose") }),
+			draftSchema.extend({ operation: z.literal("propose"), revision: z.uuid().optional() }),
 			z.object({
 				operation: z.literal("patch"),
 				name: skillName,
@@ -92,9 +96,17 @@ const skillRequest = z
 
 type Draft = z.infer<typeof draftSchema>;
 type Patch = Extract<z.infer<typeof skillRequest>, { operation: "patch" }>;
-type Revision = { id: string; name: string; parent?: string; draft?: Draft; restoredFrom?: string };
+type Revision = {
+	id: string;
+	name: string;
+	parent?: string;
+	draft?: Draft;
+	restoredFrom?: string;
+	archived?: true;
+};
 type Pending = { id: string; base?: string; draft: Draft; editTarget?: string };
 type State = { revisions: Array<Revision>; pending: Array<Pending> };
+type Lifecycle = { from: string; id: string; archived: boolean };
 
 // Reserve one serialized record and its array separator per remaining undo.
 const MAX_UNDO_RECORD_CHARS =
@@ -129,6 +141,16 @@ function current(state: State, name: string) {
 	return state.revisions.findLast((revision) => revision.name === name);
 }
 
+function latest(state: State) {
+	return Array.from(new Map(state.revisions.map((revision) => [revision.name, revision])).values());
+}
+
+function archivedSkills(state: State) {
+	return latest(state)
+		.filter(({ archived }) => archived)
+		.map(({ id, name }) => ({ id, name: credentialFreeName(name) }));
+}
+
 function contentRevision(state: State, revision?: Revision) {
 	if (!revision?.restoredFrom) {
 		return revision;
@@ -138,14 +160,18 @@ function contentRevision(state: State, revision?: Revision) {
 	);
 }
 
+function activeDraft(state: State, revision?: Revision) {
+	return revision?.archived ? undefined : contentRevision(state, revision)?.draft;
+}
+
 function patchedDraft(state: State, { name, revision, path, match, replacement, reason }: Patch) {
 	const active = current(state, name);
-	const draft = contentRevision(state, active)?.draft;
+	const draft = activeDraft(state, active);
 	if (!draft) {
 		return { error: "No active skill by that name." };
 	}
 	if (active?.id !== revision) {
-		return { error: "The skill revision is no longer active. Read the skill again." };
+		return { error: staleRevision };
 	}
 	const reference = path && draft.references?.find((file) => file.path === path);
 	if (path && !reference) {
@@ -181,30 +207,49 @@ export class Skills {
 			const saved = new Set(state.revisions.map(({ id }) => id));
 			state.revisions.push(...undo.filter(({ id }) => !saved.has(id)));
 		}
+		const lifecycle = this.kv.get<Array<Lifecycle>>(LIFECYCLE_KEY);
+		if (lifecycle?.length) {
+			const changes = new Map(lifecycle.map((entry) => [entry.from, entry]));
+			const changed = new Set<string>();
+			state.revisions = state.revisions.map((revision) => {
+				const change = changes.get(revision.id);
+				if (!change) {
+					return revision;
+				}
+				changed.add(revision.name);
+				return {
+					...revision,
+					id: change.id,
+					parent: undefined,
+					archived: change.archived ? true : undefined,
+				};
+			});
+			state.pending = state.pending.filter(({ draft }) => !changed.has(draft.name));
+		}
 		return state;
 	}
 
 	menu() {
+		const state = this.state();
 		return {
-			pending: this.state().pending.map(({ id, draft }) => ({
+			pending: state.pending.map(({ id, draft }) => ({
 				id,
 				name: credentialFreeName(draft.name),
 			})),
-			active: this.active().map(({ id, name }) => ({ id, name: credentialFreeName(name) })),
+			active: this.active(state).map(({ id, name }) => ({ id, name: credentialFreeName(name) })),
+			archived: archivedSkills(state),
 		};
 	}
-	private active() {
-		const state = this.state();
-		const latest = new Map(state.revisions.map((revision) => [revision.name, revision]));
-		return Array.from(latest.values()).flatMap((revision) => {
-			const draft = contentRevision(state, revision)?.draft;
+	private active(state: State) {
+		return latest(state).flatMap((revision) => {
+			const draft = activeDraft(state, revision);
 			return draft ? [{ ...draft, id: revision.id }] : [];
 		});
 	}
 
 	/** Names the active skills in the prompt, so that the model reads one when a task fits. */
 	catalog() {
-		const lines = this.active()
+		const lines = this.active(this.state())
 			.filter((draft) => !draftRefusal(draft))
 			.map(({ name, description }) => `- ${name}: ${description}`);
 		return lines.length > 0
@@ -218,14 +263,14 @@ export class Skills {
 	tool() {
 		return tool({
 			description:
-				"Read by name. read_reference uses revision and path from read. propose replaces the skill. patch uses name, revision, exact match, replacement, reason and optional reference path. Owner approval required. Store personal facts and preferences in Second Brain.",
+				"Read by name or pin with revision. read_reference uses revision and path from read. propose replaces the skill. patch uses name, revision, exact match, replacement, reason and optional path. Owner approval required. Store personal facts and preferences in Second Brain.",
 			inputSchema: z.object({
 				request: skillRequest,
 			}),
 			execute: ({ request }) => {
 				const state = this.state();
 				if (request.operation === "list") {
-					return this.active()
+					return this.active(state)
 						.filter((draft) => !draftRefusal(draft))
 						.map(({ name, description, id }) => ({
 							name,
@@ -235,7 +280,7 @@ export class Skills {
 				}
 				if (request.operation === "read" || request.operation === "read_reference") {
 					const revision = current(state, request.name);
-					const draft = contentRevision(state, revision)?.draft;
+					const draft = activeDraft(state, revision);
 					if (!revision || !draft) {
 						return { error: "No active skill by that name." };
 					}
@@ -243,10 +288,10 @@ export class Skills {
 					if (refusal) {
 						return { error: refusal };
 					}
+					if (request.revision !== undefined && revision.id !== request.revision) {
+						return { error: staleRevision };
+					}
 					if (request.operation === "read_reference") {
-						if (revision.id !== request.revision) {
-							return { error: "The skill revision is no longer active. Read the skill again." };
-						}
 						const file = draft.references?.find(({ path }) => path === request.path);
 						return file
 							? { revision: revision.id, path: file.path, content: file.content }
@@ -258,6 +303,15 @@ export class Skills {
 						procedure: draft.body,
 						...(paths?.length ? { references: paths } : null),
 					};
+				}
+				if (request.operation === "propose") {
+					const revision = current(state, request.name);
+					if (revision?.archived) {
+						return { error: archivedName };
+					}
+					if (request.revision !== undefined && revision?.id !== request.revision) {
+						return { error: staleRevision };
+					}
 				}
 				const draft =
 					request.operation === "patch"
@@ -300,6 +354,7 @@ export class Skills {
 		) {
 			return CREDENTIAL_BLOCKED;
 		}
+		const beforeImport = new Map(latest(this.state()).map(({ name, id }) => [name, id]));
 		let text: string;
 		try {
 			const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
@@ -331,8 +386,14 @@ export class Skills {
 		if (refusal) {
 			return refusal;
 		}
-		// Read after the download, during which another proposal can arrive.
 		const state = this.state();
+		const revision = current(state, name);
+		if (revision?.archived) {
+			return archivedName;
+		}
+		if (beforeImport.get(name) !== revision?.id) {
+			return "The skill changed during the download. Run /skills add again.";
+		}
 		const id = this.propose(state, draft);
 		return id
 			? this.ownerCommand(`/skills review ${id}`)
@@ -348,6 +409,7 @@ export class Skills {
 		}
 		this.kv.put(KEY, state);
 		this.kv.delete(LEGACY_UNDO_KEY);
+		this.kv.delete(LIFECYCLE_KEY);
 		return true;
 	}
 
@@ -360,9 +422,43 @@ export class Skills {
 		return this.save(state) ? id : undefined;
 	}
 
+	private changeLifecycle(state: State, action: "archive" | "restore", id: string) {
+		const revision = latest(state).find((entry) => entry.id === id);
+		const draft = contentRevision(state, revision)?.draft;
+		const archive = action === "archive";
+		if (!revision || !draft || Boolean(revision.archived) === archive) {
+			return archive
+				? "Use the active revision ID to archive that skill."
+				: "Use an archived revision ID from /skills archived.";
+		}
+		const refusal = !archive && draftRefusal(draft);
+		if (refusal) {
+			return refusal;
+		}
+		// Replace the same revision slot so archiving cannot consume reserved undo space.
+		const lifecycle = this.kv.get<Array<Lifecycle>>(LIFECYCLE_KEY) ?? [];
+		const previous = lifecycle.find((entry) => entry.id === id);
+		if (!previous && lifecycle.length >= MAX_REVISION_RECORDS) {
+			return "Skill revision capacity reached.";
+		}
+		const change = { from: previous?.from ?? id, id: crypto.randomUUID(), archived: archive };
+		this.kv.put(LIFECYCLE_KEY, [...lifecycle.filter((entry) => entry !== previous), change]);
+		const name = credentialFreeName(revision.name);
+		return archive
+			? `Archived ${name}. Use /skills restore ${change.id} to restore it.`
+			: `Restored ${name} as revision ${change.id}.`;
+	}
+
 	ownerCommand(command: string) {
-		const [, action, id, extra] = command.trim().split(/\s+/);
+		const [, action, id, extra] = command.trim().split(/\s+/u);
 		const state = this.state();
+		if (action === "archived" && !id) {
+			return (
+				archivedSkills(state)
+					.map(({ id, name }) => `${name} ${id}`)
+					.join("\n") || "No archived skills."
+			);
+		}
 		if (action === "pending" && !id) {
 			return (
 				state.pending
@@ -371,16 +467,16 @@ export class Skills {
 			);
 		}
 		if (!id || extra) {
-			return "Use /skills pending, /skills add URL, /skills review ID, /skills approve ID, /skills reject ID, or /skills undo REVISION.";
+			return "Use /skills pending, /skills add URL, /skills review ID, /skills approve ID, /skills reject ID, /skills undo REVISION, /skills archive REVISION, /skills archived, or /skills restore REVISION.";
+		}
+
+		if (action === "archive" || action === "restore") {
+			return this.changeLifecycle(state, action, id);
 		}
 
 		if (action === "undo") {
 			const revision = state.revisions.find((revision) => revision.id === id);
-			if (
-				!revision ||
-				current(state, revision.name)?.id !== id ||
-				!contentRevision(state, revision)?.draft
-			) {
+			if (!revision || current(state, revision.name)?.id !== id || !activeDraft(state, revision)) {
 				return "Use the active revision ID to undo that skill.";
 			}
 			if (state.revisions.length >= MAX_REVISION_RECORDS) {

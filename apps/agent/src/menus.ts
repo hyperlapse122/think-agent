@@ -383,9 +383,15 @@ export class Menus {
 			const { pending, active } = skills.menu();
 			choices.push(
 				choice("Add skill", "/skills add", { ask: "Send the skill URL." }),
+				choice("Archived skills", "/skills archived"),
 				...pending.map((p) => choice("Review " + p.name, "/skills review " + p.id)),
+				...active.map((p) => choice("Archive " + p.name, "/skills archive " + p.id)),
 				...active.map((p) => choice("Undo " + p.name, "/skills undo " + p.id, { confirm: true })),
 			);
+		} else if (verb === "/skills" && sub === "archived" && !name) {
+			for (const { id, name } of skills.menu().archived) {
+				choices.push(choice("Restore " + name, "/skills restore " + id));
+			}
 		} else if (verb === "/skills" && sub === "review") {
 			choices.push(
 				choice("Approve", "/skills approve " + name),

@@ -539,6 +539,7 @@ it("verifies the isolated skills lifecycle and publishes only its release verdic
 		await runInDurableObject(owner, async (_, { storage }) => {
 			expect(new Skills(storage.kv).menu()).toEqual({
 				active: [],
+				archived: [],
 				pending: [{ name: "owner-sentinel", id: expect.any(String) }],
 			});
 		});
@@ -620,6 +621,7 @@ it.each([
 	"patch accepts a stale revision",
 	"approval accepts a stale patch proposal",
 	"undo reuses the previous revision",
+	"archive leaves the approved skill readable",
 ])("fails the skills probe when %s", async (fault) => {
 	const { ownerCommand, tool: skillsTool } = Skills.prototype;
 	let base: string | undefined;
@@ -631,6 +633,13 @@ it.each([
 			execute: (...args) => {
 				const [input] = args;
 				const result = definition.execute(...args);
+				if (
+					fault === "archive leaves the approved skill readable" &&
+					input.request.operation === "read" &&
+					this.menu().archived.length > 0
+				) {
+					return { revision: "unexpected", procedure: "Count the parcels." };
+				}
 				if (input.request.operation !== "patch") {
 					return result;
 				}

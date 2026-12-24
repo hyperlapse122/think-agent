@@ -182,8 +182,40 @@ async function exerciseSkills(skills: Skills) {
 	expectStaleApproval(staleProposal);
 	await expectPackage(second, next);
 
-	await undo(second, first, edited, restored);
+	const beforeArchive = await undo(second, first, edited, restored);
 	await expectError(reference(first), stale);
+	requireCheck(
+		skills.ownerCommand(`/skills archive ${beforeArchive}`).startsWith(`Archived ${draft.name}.`),
+	);
+	const [archived, extra] = skills.menu().archived;
+	requireCheck(archived && !extra && archived.id !== beforeArchive);
+	requireCheck(skills.ownerCommand("/skills archived") === `${draft.name} ${archived.id}`);
+	requireCheck(skills.catalog() === "");
+	requireCheck(JSON.stringify(await invoke({ operation: "list" })) === "[]");
+	await expectError(read, inactive);
+	await expectError(reference(beforeArchive), inactive);
+	await expectError(
+		{ ...draft, operation: "propose" },
+		"That skill name is archived. Restore it from /skills archived before editing.",
+	);
+	requireCheck(
+		skills.ownerCommand(`/skills approve ${staleProposal}`) ===
+			"That proposal is no longer pending.",
+	);
+	requireCheck(
+		skills.ownerCommand(`/skills undo ${beforeArchive}`) ===
+			"Use the active revision ID to undo that skill.",
+	);
+
+	const restoredReply = skills.ownerCommand(`/skills restore ${archived.id}`);
+	const [active] = skills.menu().active;
+	requireCheck(active && ![beforeArchive, archived.id].includes(active.id));
+	requireCheck(restoredReply === `Restored ${draft.name} as revision ${active.id}.`);
+	requireCheck(skills.ownerCommand("/skills archived") === "No archived skills.");
+	await expectPackage(active.id, draft);
+	await expectError({ ...read, revision: beforeArchive }, stale);
+	await expectError(reference(beforeArchive), stale);
+	await expectError({ ...patch, revision: beforeArchive }, stale);
 	return true;
 }
 
