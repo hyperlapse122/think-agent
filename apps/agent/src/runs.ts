@@ -141,7 +141,7 @@ export class Runs {
 		if (
 			!this.sql
 				.exec("SELECT 1 FROM pragma_table_info('runs') WHERE name = 'monitor_model'")
-				.toArray()
+				.toArray().length
 		) {
 			this.sql.exec("ALTER TABLE runs ADD COLUMN monitor_model TEXT");
 		}
