@@ -1707,6 +1707,36 @@ it("reports a transcript RPC rejection without exposing the error", async () => 
 	});
 });
 
+it.each(["incorrect totals", "formatter failure"])(
+	"fails closed and clears mixed usage on %s",
+	async (fault) => {
+		const report = Runs.prototype.report;
+		let formatted: Array<string> = [];
+		const stub = vi.spyOn(Runs.prototype, "report").mockImplementation(function (
+			this: Runs,
+			limit,
+		) {
+			formatted = report.call(this, limit);
+			if (fault === "formatter failure") {
+				throw new Error("private usage failure");
+			}
+			return ["Incorrect daily total", ...formatted.slice(1)];
+		});
+		const response = await transcriptSmoke();
+		stub.mockRestore();
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({
+			release: env.RELEASE_SHA,
+			checks: { transcript: "failed" },
+			stage: "usage",
+		});
+		expect(formatted).toContain("chat · primary: 10.0% cache hit, $0.0019");
+		await expectTranscriptCleared();
+		expect((await transcriptSmoke()).status).toBe(200);
+		await expectTranscriptCleared();
+	},
+);
+
 it.each(["missing", "wrong-role", "extra", "false-positive", "error"])(
 	"fails closed and clears transcript storage on %s",
 	async (failure) => {

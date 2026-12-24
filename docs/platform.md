@@ -234,11 +234,13 @@ HTTP 503 returns `{"release":"<release-sha>","checks":{"checkpoints":"failed"},"
 
 The check runs `Checkpoints` in the SQLite workspace of a dedicated Durable Object. It compares synthetic changes, restores original text and binary bytes, and uses the inverse checkpoint to recover the edits. The same check verifies added and deleted files in both directions. All requests use one fixed workspace. Query parameters and request bodies play no part in the check. The object clears the workspace after each run and schedules cleanup before writing files so an interrupted run can be removed. The probe uses local Git and SQLite only.
 
-### Transcript search smoke check
+### Transcript search and usage smoke check
 
 Deploy runs the transcript probe after the checkpoint probe. The probe writes two synthetic turns through the Cloudflare Sessions capability that Think uses for storage. It calls `Transcript.search` for a case-insensitive marker, a Korean marker followed by a particle, and an absent marker. Both positive searches must return exactly the expected role, turn text, and adjacent turn. The absent search must return zero matches.
 
 The probe uses one fixed `TranscriptSmoke` Durable Object in its own SQLite namespace. It takes no fixture input from requests and uses no owner conversations or external services. The object serializes runs and clears storage after each one. It arms a 60-second cleanup alarm before writing so interrupted runs can be cleared.
+
+After the searches pass, the probe meters synthetic usage through `Runs` in the same scratch SQLite database. It compares the daily totals and model breakdown from the formatter used by `/status` to expected lines. The fixture mixes two priced models in one chat run, uses one model for compaction with zero input, and records an unpriced model in a second run. It checks token-weighted cache hits, separate model and purpose rows, and costs calculated from fixture prices. Provider routing, the live fallback canary, and Telegram delivery require separate acceptance.
 
 To rerun this probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.transcript-smoke+json`. A pass returns HTTP 200 and `{"release":"<release-sha>","checks":{"transcript":"ok"}}`. HTTP 503 reports `{"release":"<release-sha>","checks":{"transcript":"failed"},"stage":"korean"}` when the Korean search throws or its result fails validation.
 
@@ -248,6 +250,7 @@ Deploy records the verified release, verdict and failure stage in the job log an
 - `reset` and `alarm` cover clearing previous storage and scheduling cleanup.
 - `sessions` covers SDK startup. `append` covers writing both turns.
 - `english`, `korean` and `absent` identify the search and its assertions.
+- `usage` covers recording mixed model usage and checking the formatted report.
 - `cleanup` means the final storage reset failed. It takes precedence over any earlier failure.
 
 A failed probe or invalid response stops Deploy without a retry. Older failures without a stage cannot identify the failed operation.

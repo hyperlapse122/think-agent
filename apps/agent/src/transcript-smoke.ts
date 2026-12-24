@@ -1,6 +1,8 @@
 import { Lifecycle } from "agents/lifecycle";
 import { Sessions } from "agents/sessions";
 import { DurableObject } from "cloudflare:workers";
+import { Runs } from "./runs.ts";
+import type { ModelUsage } from "./runs.ts";
 import { Transcript } from "./transcript.ts";
 
 const CLEANUP_DELAY_MS = 60_000;
@@ -14,20 +16,65 @@ export const transcriptStages = [
 	"english",
 	"korean",
 	"absent",
+	"usage",
 	"cleanup",
 ] as const;
 export type TranscriptResult = true | (typeof transcriptStages)[number];
 
+async function checkUsage(storage: DurableObjectStorage) {
+	const prices = {
+		primary: { input: 20, cached: 2, output: 10 },
+		fallback: { input: 10, cached: 1, output: 100 },
+	};
+	// Keep the fixture on one reporting day even if Deploy runs near UTC midnight.
+	const timeZone = new Date().getUTCHours() === 23 ? "Asia/Seoul" : "UTC";
+	const runs = new Runs(storage, { run: 1000, day: 1000 }, prices, timeZone);
+	runs.setUp();
+	const fixtures: Readonly<Record<string, Array<ModelUsage>>> = {
+		mixed: [
+			{ model: "primary", input: 10, cached: 10, output: 5 },
+			{ model: "fallback", input: 10, cached: 2, output: 5 },
+			{ model: "primary", input: 90, cached: 0, output: 5 },
+			{ model: "fallback", purpose: "compaction", input: 0, cached: 0, output: 10 },
+		],
+		unpriced: [{ model: "unknown", input: 10, cached: 0, output: 5 }],
+	};
+	for (const [id, calls] of Object.entries(fixtures)) {
+		runs.start(id, "chat");
+		const meter = runs.meter(id);
+		for (const usage of calls) {
+			const estimate = usage.input + usage.output;
+			await meter.admit(estimate);
+			await meter.settle(estimate, usage);
+		}
+		runs.finish(id, "completed");
+	}
+
+	const expected = [
+		"Today: 139 of 1000 budget tokens, $0.0035 plus calls with no known price",
+		"",
+		"Today's model usage by purpose",
+		"chat · fallback: 20.0% cache hit, $0.0006",
+		"chat · primary: 10.0% cache hit, $0.0019",
+		"chat · unknown: 0.0% cache hit, price unknown",
+		"compaction · fallback: no input tokens, $0.0010",
+	];
+	const report = runs.report(0);
+	return (
+		report.length === expected.length && expected.every((line, index) => line === report[index])
+	);
+}
+
 async function exerciseTranscript(
 	host: TranscriptSmoke,
-	sql: SqlStorage,
+	storage: DurableObjectStorage,
 ): Promise<TranscriptResult> {
 	let stage: Exclude<TranscriptResult, true> = "sessions";
 	try {
 		const sessions = new Sessions();
 		await new Lifecycle(host).use(sessions).start();
 		const session = sessions.session();
-		const transcript = new Transcript(sql);
+		const transcript = new Transcript(storage.sql);
 		stage = "append";
 		const nonce = crypto.randomUUID();
 		const english = `smoke-${nonce}`;
@@ -74,7 +121,11 @@ async function exerciseTranscript(
 		}
 
 		stage = "absent";
-		return transcript.search(`absent-${nonce}`, 2).length === 0 ? true : stage;
+		if (transcript.search(`absent-${nonce}`, 2).length !== 0) {
+			return stage;
+		}
+		stage = "usage";
+		return (await checkUsage(storage)) ? true : stage;
 	} catch {
 		return stage;
 	}
@@ -97,7 +148,7 @@ export class TranscriptSmoke extends DurableObject<Pick<Env, "RELEASE_SHA">> {
 				stage = "alarm";
 				await storage.setAlarm(Date.now() + CLEANUP_DELAY_MS);
 				try {
-					return await exerciseTranscript(this, storage.sql);
+					return await exerciseTranscript(this, storage);
 				} finally {
 					stage = "cleanup";
 					await storage.deleteAll();
