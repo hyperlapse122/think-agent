@@ -53,7 +53,7 @@ jobs:
                 .spend.committed <= 210000000))) and
             all(.[] | select(.scenario == "memory-correction");
               .requests == 3 and
-              (.provider | map(.spend.reserved) == [28240000, 26920000, 26320000] and all(.[];
+              (.provider | map(.spend.reserved) == [27760000, 27360000, 26320000] and all(.[];
                 .stage == "generation" and .http == 200 and
                 (.spend.actual | type == "number") and .spend.actual <= .spend.reserved and
                 .spend.committed <= 210000000)))

@@ -3,14 +3,14 @@ import { z } from "zod";
 
 export const choiceModel = "claude-sonnet-5-6";
 export const correctionLimits = [
-	{ maxInput: 13_000, maxOutput: 224 },
-	{ maxInput: 13_300, maxOutput: 32 },
+	{ maxInput: 13_000, maxOutput: 176 },
+	{ maxInput: 13_600, maxOutput: 16 },
 	{ maxInput: 13_000, maxOutput: 32 },
 ] as const;
 export const releaseLimits = {
 	toolChoice: { maxInput: 11_600, maxCalls: 6 },
 	memory: { maxInput: 13_000, maxCalls: 2 },
-	correction: { maxInput: 13_300, maxCalls: correctionLimits.length },
+	correction: { maxInput: correctionLimits[1].maxInput, maxCalls: correctionLimits.length },
 } as const;
 export type ReleaseProfile = keyof typeof releaseLimits;
 export const maxOutput = 512;
