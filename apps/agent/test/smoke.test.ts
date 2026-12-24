@@ -873,9 +873,75 @@ it("verifies the isolated skills lifecycle and publishes only its release verdic
 		expect(await storage.list()).toEqual(new Map());
 		expect(await storage.getAlarm()).toBeNull();
 		expect(
-			storage.sql.exec("SELECT name FROM sqlite_master WHERE name = 'delegations'").toArray(),
+			storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'").toArray(),
 		).toEqual([]);
 	});
+});
+
+it.each([
+	"sibling reads another file",
+	"changed file can continue",
+	"revocation is ignored",
+] as const)("fails and cleans up the skills probe when %s", async (fault) => {
+	const { readFile, continueTask, revokeFiles } = Delegations.prototype;
+	const regression = {
+		"sibling reads another file": () =>
+			vi.spyOn(Delegations.prototype, "readFile").mockImplementation(function (
+				this: Delegations,
+				run,
+				path,
+			) {
+				return readFile.call(this, run, path) ?? { path, text: "Unexpected file text." };
+			}),
+		"changed file can continue": () =>
+			vi.spyOn(Delegations.prototype, "continueTask").mockImplementation(async function (
+				this: Delegations,
+				...args
+			) {
+				const reply = await continueTask.apply(this, args);
+				return reply.includes("workspace file selection is unavailable")
+					? "Queued continuation of an obsolete file."
+					: reply;
+			}),
+		"revocation is ignored": () =>
+			vi.spyOn(Delegations.prototype, "revokeFiles").mockImplementation(function (
+				this: Delegations,
+				conversation,
+				work,
+			) {
+				return this.status(conversation, work).length
+					? "Workspace file access revoked for that work and its follow-ups."
+					: revokeFiles.call(this, conversation, work);
+			}),
+	}[fault]();
+	const gateway = spyOnGateway().mockRejectedValue(new Error("Unexpected model call"));
+	const search = vi.spyOn(env.AI, "websearch").mockRejectedValue(new Error("Unexpected search"));
+	const outbound = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected fetch"));
+	try {
+		const response = await smoke("client-secret", env.RELEASE_SHA, "skills");
+		expect(response.status).toBe(503);
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(await response.json()).toEqual({
+			release: env.RELEASE_SHA,
+			checks: { skills: "failed" },
+		});
+		await runInDurableObject(
+			exports.SkillSmoke.getByName("skills-smoke"),
+			async (_, { storage }) => {
+				expect(await storage.list()).toEqual(new Map());
+				expect(await storage.getAlarm()).toBeNull();
+				expect(
+					storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'").toArray(),
+				).toEqual([]);
+			},
+		);
+	} finally {
+		regression.mockRestore();
+	}
+	expect((await smoke("client-secret", env.RELEASE_SHA, "skills")).status).toBe(200);
+	expect(gateway).not.toHaveBeenCalled();
+	expect(search).not.toHaveBeenCalled();
+	expect(outbound).not.toHaveBeenCalled();
 });
 
 it.each(["transcript leaks another session", "draft survives a conversation switch"])(

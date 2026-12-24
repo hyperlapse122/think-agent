@@ -39,7 +39,11 @@ export const fileSelectionSchema = z.object({
 });
 export type FileSelection = z.infer<typeof fileSelectionSchema>;
 
-export function readWorkspaceFile(workspace: Workspace, env: Env, path: string) {
+export function readWorkspaceFile(
+	workspace: Workspace,
+	env: Parameters<typeof learningRefusal>[1],
+	path: string,
+) {
 	if (!workspacePath.safeParse(path).success || learningRefusal(path, env)) {
 		return;
 	}

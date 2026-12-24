@@ -1,6 +1,9 @@
+import { Workspace } from "@cloudflare/computer";
+import { createGitClient } from "@cloudflare/computer/git";
 import { asSchema } from "ai";
 import { DurableObject } from "cloudflare:workers";
 import { Approvals } from "./approvals.ts";
+import { FILE_SELECTION_REJECTED, WORKSPACE_READ, readWorkspaceFile } from "./delegate-files.ts";
 import { DelegatedSkill, Delegations, SKILL_REJECTED } from "./delegate.ts";
 import type { DelegateInput, ToolEvidence } from "./delegate.ts";
 import type { TurnAccess } from "./dispatch-policy.ts";
@@ -823,6 +826,135 @@ async function exerciseDelegationContinuation(
 	await parent.drop(CONVERSATION);
 }
 
+async function exerciseWorkspaceDelegation(
+	storage: DurableObjectStorage,
+	skills: Skills,
+	approvals: Approvals,
+) {
+	const workspace = new Workspace({
+		storage,
+		git: createGitClient(),
+		defaultGitIdentity: { name: "Skills smoke", email: "smoke@example.invalid" },
+	});
+	const directory = "/workspace/delegation";
+	const manifestFile = { path: `${directory}/manifest.txt`, text: "Synthetic parcel manifest." };
+	const labelFile = { path: `${directory}/label.txt`, text: "Synthetic parcel label." };
+	const extraPath = `${directory}/unselected.txt`;
+	await workspace.fs.mkdir(directory, { recursive: true });
+	await workspace.fs.writeFile(manifestFile.path, manifestFile.text);
+	await workspace.fs.writeFile(labelFile.path, labelFile.text);
+	await workspace.fs.writeFile(extraPath, "Synthetic unselected note.");
+
+	const launches: Array<{ run: string; input: DelegateInput }> = [];
+	const reports = new Map<string, string>();
+	const host = syntheticDelegationsHost(storage, skills, approvals);
+	const open = () => {
+		const parent = new Delegations(storage.sql, {
+			...host,
+			availableTools: unsupported,
+			continuationEpoch: (conversation) =>
+				conversation === CONVERSATION ? approvals.mcpEpoch(conversation) : undefined,
+			modelAvailable: async () => true,
+			readFile: (path) => readWorkspaceFile(workspace, {}, path),
+			fileTransaction: (write) => storage.transactionSync(write),
+			started: (run) => launches.some((launch) => launch.run === run),
+			start: async (run, _, input) => {
+				launches.push({ run, input });
+				return {};
+			},
+			combine: async (conversation, work, prompt, filesSelected) => {
+				requireCheck(conversation === CONVERSATION && filesSelected);
+				const previous = reports.get(work);
+				requireCheck(previous === undefined || previous === prompt);
+				reports.set(work, prompt);
+			},
+		});
+		parent.setUp();
+		return parent;
+	};
+	const request = (path: string) =>
+		JSON.stringify({
+			goal: "Check parcel records",
+			tasks: [
+				{ task: "Check the manifest", workspaceFiles: [path] },
+				{ task: "Check the label", workspaceFiles: [labelFile.path] },
+			],
+		});
+	const message = "fixture:workspace:1";
+	const reply = await open().startWithFiles(CONVERSATION, message, request(manifestFile.path));
+	const parent = open();
+	const [manifestTask, labelTask, extra] = launches;
+	const pending = parent.status(CONVERSATION);
+	const work = pending[0]?.id;
+	requireCheck(manifestTask && labelTask && !extra && work);
+	requireCheck(
+		pending.length === 2 && pending.every(({ id, state }) => id === work && state === "running"),
+	);
+	requireCheck(reply === `Queued delegated work ${work}.`);
+	requireCheck((await parent.startWithFiles(CONVERSATION, message, request(extraPath))) === reply);
+	requireCheck(
+		(await parent.startWithFiles("skill-smoke-other", message, request(extraPath))) ===
+			"This owner message already requested work in another conversation.",
+	);
+	requireCheck(launches.length === 2 && parent.status(CONVERSATION).length === 2);
+
+	const expectSelection = (launch: (typeof launches)[number], selected: typeof manifestFile) => {
+		requireCheck(JSON.stringify(launch.input.workspacePaths) === JSON.stringify([selected.path]));
+		requireCheck(JSON.stringify(parent.toolScope(launch.run)) === JSON.stringify([WORKSPACE_READ]));
+		const file = parent.readFile(launch.run, selected.path);
+		requireCheck(file?.path === selected.path && file.text === selected.text);
+		for (const path of [manifestFile.path, labelFile.path, extraPath]) {
+			if (path !== selected.path) {
+				requireCheck(parent.readFile(launch.run, path) === undefined);
+			}
+		}
+	};
+	expectSelection(manifestTask, manifestFile);
+	expectSelection(labelTask, labelFile);
+	await parent.finished(manifestTask.run, true, "Manifest checked.");
+	await parent.finished(labelTask.run, true, "Label checked.");
+	requireCheck(
+		reports.size === 1 &&
+			parent.status(CONVERSATION, work).every(({ state }) => state === "completed"),
+	);
+
+	await workspace.fs.writeFile(labelFile.path, "Replacement parcel label.");
+	const followUp = `Check again using ${labelFile.path} and ${extraPath}.`;
+	requireCheck(
+		(await parent.continueTask(CONVERSATION, "fixture:workspace:2", work, 2, followUp)) ===
+			FILE_SELECTION_REJECTED,
+	);
+	requireCheck(launches.length === 2 && parent.status(CONVERSATION).length === 2);
+
+	const continueManifest = () =>
+		parent.continueTask(CONVERSATION, "fixture:workspace:3", work, 1, followUp);
+	const continued = await continueManifest();
+	const next = launches.at(2);
+	const [followUpWork] = parent.status(CONVERSATION).filter(({ id }) => id !== work);
+	requireCheck(next && followUpWork?.state === "running" && next.run !== manifestTask.run);
+	requireCheck(continued === `Queued continuation ${followUpWork.id}, task 1.`);
+	requireCheck((await continueManifest()) === continued && !launches.at(3));
+	expectSelection(next, manifestFile);
+	requireCheck(
+		parent.revokeFiles(CONVERSATION, work) ===
+			"Workspace file access revoked for that work and its follow-ups.",
+	);
+	requireCheck((await continueManifest()) === continued && !launches.at(3));
+	requireCheck(parent.readFile(next.run, manifestFile.path) === undefined);
+	await parent.finished(next.run, true, "This revoked result must not be delivered.");
+	const [refused] = parent.status(CONVERSATION, followUpWork.id);
+	requireCheck(refused?.state === "failed" && refused.result === FILE_SELECTION_REJECTED);
+	requireCheck(
+		reports.get(followUpWork.id)?.split("\n\n").at(-1) ===
+			JSON.stringify([{ task: followUp, state: "failed", result: FILE_SELECTION_REJECTED }]),
+	);
+	await parent.drop(CONVERSATION);
+	requireCheck(
+		parent.status(CONVERSATION).length === 0 &&
+			parent.readFile(next.run, manifestFile.path) === undefined,
+	);
+}
+
 function delegatedBinding(storage: DurableObjectStorage, skills: Skills, approvals: Approvals) {
 	const host = syntheticDelegationsHost(storage, skills, approvals);
 	const { grants } = host;
@@ -911,6 +1043,7 @@ async function exerciseBindings(
 	approvals.setUp();
 	await exerciseStructuredResults(storage, skills, approvals);
 	await exerciseDelegationContinuation(storage, skills, approvals, initial);
+	await exerciseWorkspaceDelegation(storage, skills, approvals);
 	const scheduled = scheduledBinding(storage, skills, approvals);
 	const delegated = delegatedBinding(storage, skills, approvals);
 	const id = await scheduled.schedule(initial);
