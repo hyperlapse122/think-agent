@@ -1,5 +1,6 @@
 import "../src/index.ts";
 import { getAgentByName } from "agents";
+import { Tasks } from "agents/tasks";
 import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
@@ -15,6 +16,69 @@ const main = () => getAgentByName(exports.Assistant, "main");
 async function wake() {
 	await runInDurableObject(await main(), () => {});
 }
+
+it(
+	"does not replay a posted answer when a restart interrupts task settlement",
+	{ timeout: 60_000 },
+	async () => {
+		const sent = fakeTelegram();
+		const telegram = fetch;
+		let requests = 0;
+		vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+			const request = new Request(input, init);
+			if (request.url.endsWith("/sendRichMessage") && ++requests === 1) {
+				return Response.json({ ok: false, error_code: 429 }, { status: 429 });
+			}
+			return telegram(request);
+		});
+		const resume = Promise.withResolvers<void>();
+		let recovered = false;
+		const register = Tasks.prototype.register;
+		let first: string | undefined;
+		const spy = vi.spyOn(Tasks.prototype, "register").mockImplementation(function (
+			this: Tasks,
+			name,
+			handler,
+			options,
+		) {
+			if (name !== "__cf_delivery:channels:telegram") {
+				return register.call(this, name, handler, options);
+			}
+			register.call(
+				this,
+				name,
+				async (input, step) => {
+					const result = await handler(input, step);
+					if (!first && sent.length > 0) {
+						first = step.id;
+						await resume.promise;
+					} else if (first === step.id && step.attempt > 3) {
+						recovered = true;
+					}
+					return result;
+				},
+				options,
+			);
+		});
+		try {
+			await deliver(update(491, "first"));
+			await vi.waitFor(() => expect(first).toBeDefined(), { timeout: 15_000 });
+			expect(requests).toBe(2);
+			expect(sent).toHaveLength(1);
+			await abortAllDurableObjects();
+			await wake();
+			await vi.waitFor(() => expect(recovered).toBe(true), { timeout: 30_000 });
+			expect(requests).toBe(2);
+			expect(sent).toHaveLength(1);
+			await ask(492, "second", sent);
+			expect(sent).toHaveLength(2);
+			expect(sent.every((body) => body.includes("pong"))).toBe(true);
+		} finally {
+			spy.mockRestore();
+			resume.resolve();
+		}
+	},
+);
 
 it("answers a waiting message without a resend of an unconfirmed reply after a restart", async () => {
 	const ack = Promise.withResolvers<void>();
