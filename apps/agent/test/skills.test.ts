@@ -1,5 +1,6 @@
 import "../src/index.ts";
 import { runInDurableObject } from "cloudflare:test";
+import { asSchema } from "ai";
 import { getAgentByName } from "agents";
 import { Skills } from "../src/skills.ts";
 import {
@@ -618,5 +619,52 @@ it("can undo legacy URL imports that predate the storage reserve", async () => {
 		expect(skills().ownerCommand(`/skills undo ${active}`)).toBe("Deactivated dispatch.");
 		expect(skills().catalog()).toBe("");
 		expect(JSON.stringify(state.storage.kv.get("skills:v1")).length).toBeLessThanOrEqual(600_000);
+	});
+});
+
+it("keeps the advertised skills tool within the last passing release size", async () => {
+	const assistant = await getAgentByName(exports.Assistant, "skill-schema");
+	const { tools } = await assistant.sharedTools();
+	const skills = tools.find(({ name }) => name === "skills");
+	expect(skills).toBeDefined();
+	const advertised = JSON.stringify(skills);
+	for (const field of [
+		"list",
+		"read",
+		"read_reference",
+		"propose",
+		"revision",
+		"path",
+		"references",
+		"content",
+	]) {
+		expect(advertised).toContain(`"${field}"`);
+	}
+	// dbada81 fit the provider limits. Serialized size is an offline proxy for token count.
+	expect(advertised.length).toBeLessThanOrEqual(1107);
+});
+
+it("validates operation-specific fields behind the compact skills schema", async () => {
+	const assistant = await getAgentByName(exports.Assistant, "skill-validation");
+	await runInDurableObject(assistant, async (_, state) => {
+		const { validate } = asSchema(new Skills(state.storage.kv).tool().inputSchema);
+		const reference = {
+			operation: "read_reference",
+			name: "briefing",
+			revision: crypto.randomUUID(),
+			path: "references/notes.md",
+		};
+		expect(await validate?.({ request: reference })).toMatchObject({
+			success: true,
+			value: { request: reference },
+		});
+		for (const request of [
+			{ operation: "read" },
+			{ ...reference, revision: "invalid" },
+			{ ...reference, path: "../notes.md" },
+			{ operation: "propose", name: "briefing", body: "Check the calendar." },
+		]) {
+			expect(await validate?.({ request })).toMatchObject({ success: false });
+		}
 	});
 });

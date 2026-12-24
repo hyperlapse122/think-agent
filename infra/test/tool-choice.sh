@@ -113,11 +113,13 @@ ROW
 jq -s --arg release abc -f infra/scripts/tool-choice.jq <<'ROW' | jq -e '
   length == 1 and .[0].scenario == "skill-use" and .[0].loaded and .[0].isolated and
   .[0].date == "2026-12-24T01:02:03.000Z" and
+  .[0].input == 21800 and .[0].cached == 10000 and .[0].output == 32 and
   (tostring | contains("private") | not)
 ' >/dev/null
 {
   "scenario":"skill-use", "verdict":"pass", "release":"abc", "model":"claude-sonnet-5-6",
   "date":"2026-12-24T01:02:03.000Z", "requests":2, "assertion":null, "loaded":true, "isolated":true,
+  "input":21800, "cached":10000, "output":32,
   "prompt":"private", "procedure":"private", "revision":"private", "answer":"private", "provider":[]
 }
 {
