@@ -96,8 +96,11 @@ it(
 			model.answer = "second reply";
 			await ask(492, "second", sent, "second reply");
 			await waitForDeliveries();
+			await ask(493, "third", sent, "second reply");
+			await waitForDeliveries();
 			expect(sent).toEqual([
 				expect.stringContaining("pong"),
+				expect.stringContaining("second reply"),
 				expect.stringContaining("second reply"),
 			]);
 		} finally {
