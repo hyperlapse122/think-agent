@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
-import { MAX_PLUGIN_MANIFEST_BYTES, validatePluginManifest } from "../src/plugin-manifest.ts";
+import {
+	MAX_PLUGIN_MANIFEST_BYTES,
+	MAX_PLUGIN_PAYLOAD_BYTES,
+	validatePluginInput,
+	validatePluginManifest,
+	validatePluginOutput,
+} from "../src/plugin-manifest.ts";
 
 const encoder = new TextEncoder();
 const input = {
@@ -24,6 +30,135 @@ const manifest = {
 };
 const json = JSON.stringify(manifest);
 const check = (value: unknown) => validatePluginManifest(encoder.encode(JSON.stringify(value)));
+
+function validatedManifest(value: unknown = manifest) {
+	const result = check(value);
+	if (!result.ok) {
+		throw new Error(result.message);
+	}
+	return result.manifest;
+}
+
+describe("offline plugin input and output in the Worker", () => {
+	it("returns typed strings for the declared side without coercing them", () => {
+		const contract = validatedManifest();
+		expect(validatePluginInput(encoder.encode('{"text":"two words"}'), contract)).toEqual({
+			ok: true,
+			value: { text: "two words" },
+		});
+		expect(validatePluginOutput(encoder.encode('{"count":"0002"}'), contract)).toEqual({
+			ok: true,
+			value: { count: "0002" },
+		});
+		expect(validatePluginInput(encoder.encode('{"count":"2"}'), contract)).toMatchObject({
+			ok: false,
+			code: "schema",
+		});
+	});
+
+	it.each([
+		"{}",
+		"[]",
+		"null",
+		'"text"',
+		'{"count":2}',
+		'{"count":null}',
+		'{"count":["2"]}',
+		'{"count":{"value":"2"}}',
+		'{"count":"2","extra":"private-marker"}',
+		'{"__proto__":"private-marker"}',
+		'{"constructor":"private-marker"}',
+		'{"toString":"private-marker"}',
+		String.raw`{"count":"\ud800"}`,
+	])("rejects a payload outside the closed schema (%#)", (raw) => {
+		const result = validatePluginOutput(encoder.encode(raw), validatedManifest());
+		expect(result).toMatchObject({ ok: false, code: "schema" });
+		expect(JSON.stringify(result)).not.toContain("private-marker");
+	});
+
+	it("counts code points and accepts inclusive bounds, including zero", () => {
+		const contract = validatedManifest({
+			...manifest,
+			output: {
+				...output,
+				properties: {
+					count: { type: "string", minLength: 2, maxLength: 2 },
+					empty: { type: "string", maxLength: 0 },
+				},
+				required: ["count", "empty"],
+			},
+		});
+		for (const count of ["😀😀", "e\u0301"]) {
+			const bytes = encoder.encode(JSON.stringify({ empty: "", count }));
+			expect(validatePluginOutput(bytes, contract)).toEqual({
+				ok: true,
+				value: { count, empty: "" },
+			});
+		}
+		for (const payload of [
+			{ count: "😀", empty: "" },
+			{ count: "😀😀😀", empty: "" },
+			{ count: "😀😀", empty: "a" },
+			{ count: "😀😀" },
+		]) {
+			const bytes = encoder.encode(JSON.stringify(payload));
+			expect(validatePluginOutput(bytes, contract)).toMatchObject({ ok: false, code: "schema" });
+		}
+	});
+
+	it("accepts an empty object when the manifest declares no fields", () => {
+		const contract = validatedManifest({
+			...manifest,
+			input: { ...input, properties: {}, required: [] },
+		});
+		expect(validatePluginInput(encoder.encode("{}"), contract)).toEqual({ ok: true, value: {} });
+		expect(validatePluginInput(encoder.encode('{"text":""}'), contract)).toMatchObject({
+			ok: false,
+			code: "schema",
+		});
+	});
+
+	it("checks raw UTF-8 bytes before parsing even when the string bounds pass", () => {
+		const contract = validatedManifest({
+			...manifest,
+			input: { ...input, properties: { text: { type: "string", maxLength: 8192 } } },
+		});
+		const text = "é".repeat(4090);
+		const raw = JSON.stringify({ text }) + " ";
+		const bytes = encoder.encode(raw);
+		expect(bytes.byteLength).toBe(MAX_PLUGIN_PAYLOAD_BYTES);
+		expect(validatePluginInput(bytes, contract)).toEqual({ ok: true, value: { text } });
+		expect(validatePluginInput(encoder.encode(raw + " "), contract)).toMatchObject({
+			ok: false,
+			code: "size",
+		});
+		expect(validatePluginOutput(encoder.encode("x".repeat(8193)), contract)).toMatchObject({
+			ok: false,
+			code: "size",
+		});
+	});
+
+	it.each([
+		['{"text":"private-marker",}', "json"],
+		['{"text":"private-marker"}{}', "json"],
+		['{"text":"private-marker","text":"2"}', "duplicate_key"],
+		[String.raw`{"text":"1","\u0074ext":"2"}`, "duplicate_key"],
+		['{"text":{"nested":"1","nested":"2"}}', "duplicate_key"],
+	])("rejects malformed input and duplicate keys (%#)", (raw, code) => {
+		const result = validatePluginInput(encoder.encode(raw), validatedManifest());
+		expect(result).toMatchObject({ ok: false, code });
+		expect(JSON.stringify(result)).not.toContain("private-marker");
+	});
+
+	it("rejects invalid UTF-8 before JSON parsing", () => {
+		const bytes = encoder.encode('{"count":"2"}');
+		bytes[10] = 0xff;
+		expect(validatePluginOutput(bytes, validatedManifest())).toMatchObject({
+			ok: false,
+			code: "encoding",
+		});
+	});
+});
 
 describe("offline plugin manifests in the Worker", () => {
 	it("accepts the word-count contract and returns its typed manifest", () => {

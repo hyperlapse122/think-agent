@@ -2,6 +2,7 @@ import { z } from "zod";
 import { hasLosslessNumbers } from "./json-numbers.ts";
 
 export const MAX_PLUGIN_MANIFEST_BYTES = 8 * 1024;
+export const MAX_PLUGIN_PAYLOAD_BYTES = 8 * 1024;
 const forbiddenNames = new Set(["__proto__", "constructor", "prototype"]);
 const slug = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 const fieldName = z
@@ -73,6 +74,19 @@ export type PluginManifest = Pick<
 type FailureCode = keyof typeof messages;
 type ManifestFailure = { ok: false; code: FailureCode; message: string };
 type ManifestResult = { ok: true; manifest: PluginManifest } | ManifestFailure;
+type JsonFailureCode = "size" | "encoding" | "json" | "duplicate_key";
+type JsonResult = { ok: true; value: unknown; text: string } | { ok: false; code: JsonFailureCode };
+type PayloadFailureCode = JsonFailureCode | "schema";
+type PayloadResult =
+	| { ok: true; value: Record<string, string> }
+	| { ok: false; code: PayloadFailureCode; message: string };
+const payloadMessages = {
+	size: "must be at most 8192 bytes.",
+	encoding: "must use valid UTF-8.",
+	json: "must be a single JSON value.",
+	duplicate_key: "contains a duplicate JSON object key.",
+	schema: "must match the declared object schema with well-formed strings.",
+} satisfies Record<PayloadFailureCode, string>;
 
 function failure(code: FailureCode): ManifestFailure {
 	return { ok: false, code, message: messages[code] };
@@ -109,26 +123,35 @@ function isPlainText(text: string): boolean {
 	);
 }
 
-/** Validates raw manifest bytes before registration. The caller checks registry collisions. */
-export function validatePluginManifest(bytes: Uint8Array): ManifestResult {
-	if (bytes.byteLength > MAX_PLUGIN_MANIFEST_BYTES) {
-		return failure("size");
+function parsePluginJson(bytes: Uint8Array, maxBytes: number): JsonResult {
+	if (bytes.byteLength > maxBytes) {
+		return { ok: false, code: "size" };
 	}
 	let text: string;
 	try {
 		text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 	} catch {
-		return failure("encoding");
+		return { ok: false, code: "encoding" };
 	}
 	let value: unknown;
 	try {
 		value = JSON.parse(text);
 	} catch {
-		return failure("json");
+		return { ok: false, code: "json" };
 	}
 	if (hasDuplicateKeys(text)) {
-		return failure("duplicate_key");
+		return { ok: false, code: "duplicate_key" };
 	}
+	return { ok: true, value, text };
+}
+
+/** Validates raw manifest bytes before registration. The caller checks registry collisions. */
+export function validatePluginManifest(bytes: Uint8Array): ManifestResult {
+	const parsed = parsePluginJson(bytes, MAX_PLUGIN_MANIFEST_BYTES);
+	if (!parsed.ok) {
+		return failure(parsed.code);
+	}
+	const { value, text } = parsed;
 	if (!hasLosslessNumbers(text)) {
 		return failure("number");
 	}
@@ -169,4 +192,60 @@ export function validatePluginManifest(bytes: Uint8Array): ManifestResult {
 			output: output.data,
 		},
 	};
+}
+
+function matchPayload(
+	value: unknown,
+	schema: PluginManifest["input"],
+): Record<string, string> | null {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		return null;
+	}
+	const entries: Array<[string, unknown]> = Object.entries(value);
+	if (entries.length !== schema.required.length) {
+		return null;
+	}
+	const fields: Record<string, string> = {};
+	for (const [name, field] of entries) {
+		if (
+			!Object.hasOwn(schema.properties, name) ||
+			typeof field !== "string" ||
+			!field.isWellFormed()
+		) {
+			return null;
+		}
+		const { minLength = 0, maxLength } = schema.properties[name];
+		const length = Array.from(field).length;
+		if (length < minLength || length > maxLength) {
+			return null;
+		}
+		fields[name] = field;
+	}
+	return fields;
+}
+
+function validatePayload(
+	bytes: Uint8Array,
+	manifest: PluginManifest,
+	side: "input" | "output",
+): PayloadResult {
+	const label = side === "input" ? "Input" : "Output";
+	const parsed = parsePluginJson(bytes, MAX_PLUGIN_PAYLOAD_BYTES);
+	if (!parsed.ok) {
+		return { ok: false, code: parsed.code, message: `${label} ${payloadMessages[parsed.code]}` };
+	}
+	const value = matchPayload(parsed.value, manifest[side]);
+	return value === null
+		? { ok: false, code: "schema", message: `${label} ${payloadMessages.schema}` }
+		: { ok: true, value };
+}
+
+/** Checks the original input bytes against a validated manifest. */
+export function validatePluginInput(bytes: Uint8Array, manifest: PluginManifest): PayloadResult {
+	return validatePayload(bytes, manifest, "input");
+}
+
+/** Checks the original output bytes against a validated manifest. */
+export function validatePluginOutput(bytes: Uint8Array, manifest: PluginManifest): PayloadResult {
+	return validatePayload(bytes, manifest, "output");
 }
