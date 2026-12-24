@@ -1244,7 +1244,9 @@ it.each([false, "private detail", new Error("private failure")])(
 	"fails closed on an unrecognized approval RPC result or exception",
 	async (result) => {
 		const calls = vi.fn(async () => {
-			if (result instanceof Error) throw result;
+			if (result instanceof Error) {
+				throw result;
+			}
 			return result;
 		});
 		const request = new Request("https://agent.test/owner/smoke", {
@@ -1297,6 +1299,20 @@ it.each(["missing queue", "storage error"])(
 		expect((await approvalSmoke()).status).toBe(200);
 	},
 );
+
+it("fails the approval probe when cleanup cannot cancel its alarm", async () => {
+	vi.spyOn(ApprovalSmoke.prototype, "cancelSchedule").mockRejectedValueOnce(
+		new Error("private cleanup failure"),
+	);
+	const response = await approvalSmoke();
+	expect(response.status).toBe(503);
+	expect(await response.json()).toEqual({
+		release: env.RELEASE_SHA,
+		checks: { approvals: "failed" },
+		stage: "cleanup",
+	});
+	await expectApprovalFixtureClean();
+});
 
 it("clears interrupted approval state through the scheduled cleanup", async () => {
 	const fixture = await approvalFixture();

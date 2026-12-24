@@ -49,9 +49,11 @@ export default {
 			return smokeCheck(request, env, {
 				events: (release) => ctx.exports.EventSmoke.getByName("events-smoke").run(release, true),
 				approvals: async (release) =>
-					(await getAgentByName(ctx.exports.ApprovalSmoke, "approval-smoke")).run(release),
-				"mcp-grants": async (release) =>
-					(await getAgentByName(ctx.exports.ApprovalSmoke, MCP_GRANT_SMOKE)).run(release),
+					(await getAgentByName(ctx.exports.ApprovalSmoke, "approval-smoke")).run(release, true),
+				"mcp-grants": async (release) => {
+					const fixture = await getAgentByName(ctx.exports.ApprovalSmoke, MCP_GRANT_SMOKE);
+					return (await fixture.run(release)) === true;
+				},
 				checkpoints: (release) =>
 					ctx.exports.CheckpointSmoke.getByName("checkpoints-smoke").run(release),
 				skills: (release) => ctx.exports.SkillSmoke.getByName("skills-smoke").run(release),
