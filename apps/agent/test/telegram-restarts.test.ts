@@ -186,6 +186,7 @@ it("stops the running turn and the waiting ones, then answers the next message",
 	expect(sent.join()).not.toContain("pong");
 	model.answer = "new reply";
 	await ask(624, "new question", sent, "new reply");
+	expect(model.prompts[1]).toContain("new question");
 	expect(sent).toEqual([expect.stringContaining("Stopped."), expect.stringContaining("new reply")]);
 	expect(model.prompts).toHaveLength(2);
 });
