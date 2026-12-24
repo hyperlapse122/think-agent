@@ -182,9 +182,21 @@ async function evaluate(id: number, fault?: Fault) {
 		assertion = "requests";
 		expect(gateway).toHaveBeenCalledTimes(phase === "write" ? 2 : 3);
 		assertion = "answer";
-		await vi.waitFor(() => expect(sent.length).toBeGreaterThan(before), {
-			timeout: Math.max(1, clock - Date.now()),
-		});
+		await vi.waitFor(
+			async () => {
+				expect(sent.length).toBeGreaterThan(before);
+				const active = await runInDurableObject(assistant, (agent) =>
+					agent.tasks.list({
+						definition: "__cf_delivery:channels:telegram",
+						status: ["pending", "running"],
+					}),
+				);
+				expect(active).toEqual([]);
+			},
+			{ timeout: Math.max(1, clock - Date.now()) },
+		);
+		await runInDurableObject(assistant, (_, { storage }) => storage.sync());
+		expect(sent.slice(before)).toHaveLength(1);
 		return sent
 			.slice(before)
 			.map((body) => {
