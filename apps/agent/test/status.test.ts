@@ -399,16 +399,31 @@ it.each(["monitor", "schedule"] as const)(
 					warnings: [],
 				};
 				const old = new Runs(storage, limits, prices, "UTC");
-				old.start(id, origin);
+				const now = new Date();
+				const day = now.toLocaleDateString("en-CA", { timeZone: "UTC" });
+				storage.sql.exec(
+					`INSERT INTO runs (id, origin, model, input, cached, output, cost, day, started, has_legacy_usage)
+					 VALUES (?, ?, 'original', 40, 10, 5, 0.00067, ?, ?, 0)`,
+					id,
+					origin,
+					day,
+					now.getTime(),
+				);
+				storage.sql.exec(
+					`INSERT INTO run_model_usage (run_id, purpose, model, input, cached, output, cost, unpriced)
+					 VALUES (?, ?, 'original', 40, 10, 5, 0.00067, 0)`,
+					id,
+					origin,
+				);
 				if (origin === "schedule") {
-					old.start(oldMonitor, "monitor");
 					storage.sql.exec(
-						"UPDATE runs SET monitor_model = ? WHERE id = ?",
-						JSON.stringify(selection),
+						"INSERT INTO runs (id, origin, day, started, monitor_model) VALUES (?, 'monitor', ?, ?, ?)",
 						oldMonitor,
+						day,
+						now.getTime(),
+						JSON.stringify(selection),
 					);
 				}
-				void old.meter(id).settle(0, { model: "original", input: 40, cached: 10, output: 5 });
 				const report = old.report();
 				expect(report).toContain(`${origin} · original: 25.0% cache hit, $0.0007`);
 

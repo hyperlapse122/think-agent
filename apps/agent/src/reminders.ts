@@ -12,6 +12,7 @@ import type { Skills } from "./skills.ts";
 
 const callback = "deliverReminder";
 const RECURRING_KEY = "recurring:v1";
+const TOKEN_CAP_PREFIX = "reminder-token-cap:";
 const MAX_RECURRING = 50;
 const MISSED_AFTER_MS = 24 * 60 * 60 * 1000;
 
@@ -264,6 +265,12 @@ export class ReminderState {
 					this.sql.exec("DELETE FROM reminder_timing WHERE id = ?", id);
 				}
 			}
+			for (const [key] of this.kv.list({ prefix: TOKEN_CAP_PREFIX })) {
+				const id = key.slice(TOKEN_CAP_PREFIX.length);
+				if (!active.has(id) && !Object.hasOwn(local, id)) {
+					this.kv.delete(key);
+				}
+			}
 		}
 	}
 
@@ -440,6 +447,19 @@ export class ReminderState {
 		return this.control(id)?.status ?? "active";
 	}
 
+	tokenCap(id: string) {
+		return this.kv.get<number>(TOKEN_CAP_PREFIX + id);
+	}
+
+	setTokenCap(id: string, limit: number | undefined) {
+		const key = TOKEN_CAP_PREFIX + id;
+		if (limit === undefined) {
+			this.kv.delete(key);
+		} else {
+			this.kv.put(key, limit);
+		}
+	}
+
 	allowsOccurrence(id: string, at: number) {
 		const control = this.control(id);
 		return control?.status !== "paused" && at > (control?.resumedAt ?? 0);
@@ -488,6 +508,7 @@ export class ReminderState {
 
 	clear(id: string) {
 		this.kv.delete(`reminder-control:${id}`);
+		this.setTokenCap(id, undefined);
 		this.sql.exec("DELETE FROM reminder_text_edits WHERE id = ?", id);
 	}
 

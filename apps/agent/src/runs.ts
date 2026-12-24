@@ -34,6 +34,7 @@ export interface ModelUsage {
 	input: number;
 	cached: number;
 	output: number;
+	incomplete?: boolean;
 }
 
 /** What the model wrapper calls around each model call. */
@@ -102,6 +103,9 @@ export function meterCalls(meter: Meter, purpose?: AuxiliaryPurpose): CallMeter 
 					input: input ?? 0,
 					cached: usage.inputTokens.cacheRead ?? 0,
 					output: usage.outputTokens.total ?? 0,
+					...(input === undefined || usage.outputTokens.total === undefined
+						? { incomplete: true }
+						: null),
 				},
 			);
 		},
@@ -109,7 +113,10 @@ export function meterCalls(meter: Meter, purpose?: AuxiliaryPurpose): CallMeter 
 }
 
 // A cached token costs about a tenth of a new one, and most of a long conversation is cached.
-const SPENT = "input - cached + cached / 10 + output";
+const CACHE_DISCOUNT = 10;
+const SPENT = `input - cached + cached / ${CACHE_DISCOUNT} + output`;
+
+type ReportBudget = { id: string; token_limit: number; charged: number };
 
 /** One record for every run: chat, schedule, event, monitor and delegate. Holds no message text. */
 export class Runs {
@@ -136,6 +143,7 @@ export class Runs {
 			model TEXT,
 			monitor_model TEXT,
 			schedule_model TEXT,
+			report_run TEXT,
 			input INTEGER NOT NULL DEFAULT 0,
 			cached INTEGER NOT NULL DEFAULT 0,
 			output INTEGER NOT NULL DEFAULT 0,
@@ -154,7 +162,7 @@ export class Runs {
 		) {
 			this.sql.exec("ALTER TABLE runs ADD COLUMN has_legacy_usage INTEGER");
 		}
-		for (const column of Object.values(backgroundModelColumn)) {
+		for (const column of [...Object.values(backgroundModelColumn), "report_run"]) {
 			if (
 				!this.sql.exec("SELECT 1 FROM pragma_table_info('runs') WHERE name = ?", column).toArray()
 					.length
@@ -183,20 +191,41 @@ export class Runs {
 			unpriced INTEGER NOT NULL,
 			PRIMARY KEY (run_id, purpose, model)
 		)`);
+		this.sql.exec(`CREATE TABLE IF NOT EXISTS report_run_budgets (
+			id TEXT PRIMARY KEY,
+			token_limit INTEGER,
+			charged REAL NOT NULL DEFAULT 0,
+			updated INTEGER NOT NULL
+		)`);
+		this.sql.exec(
+			"CREATE INDEX IF NOT EXISTS report_run_budgets_updated ON report_run_budgets(updated)",
+		);
+	}
+
+	snapshotReportBudget(id: string, limit?: number) {
+		const now = Date.now();
+		this.sql.exec("DELETE FROM report_run_budgets WHERE updated < ?", now - KEEP_RUNS_MS);
+		this.sql.exec(
+			"INSERT INTO report_run_budgets (id, token_limit, updated) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+			id,
+			limit ?? null,
+			now,
+		);
 	}
 
 	/** Starts a run, or picks up the one a restart interrupted. */
-	start(id: string, origin: RunOrigin, parent?: string) {
+	start(id: string, origin: RunOrigin, parent?: string, reportRun?: string) {
 		const now = Date.now();
 		this.sql.exec("DELETE FROM runs WHERE started < ?", now - KEEP_RUNS_MS);
 		this.sql.exec(
-			`INSERT INTO runs (id, parent, origin, day, started) VALUES (?, ?, ?, ?, ?)
+			`INSERT INTO runs (id, parent, origin, day, started, report_run) VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET status = 'running', ended = NULL`,
 			id,
 			parent ?? null,
 			origin,
 			this.today(),
 			now,
+			reportRun ?? null,
 		);
 	}
 
@@ -297,6 +326,33 @@ export class Runs {
 		return this.get(id)?.parent ?? id;
 	}
 
+	private reportBudget(payer: string) {
+		return this.sql
+			.exec<ReportBudget>(
+				`SELECT id, token_limit, charged FROM report_run_budgets
+				 WHERE id = COALESCE((SELECT report_run FROM runs WHERE id = ?), ?) AND token_limit IS NOT NULL`,
+				payer,
+				payer,
+			)
+			.toArray()[0];
+	}
+
+	hasReportTokenCap(id: string) {
+		return this.reportBudget(id) !== undefined;
+	}
+
+	private chargeReport(id: string, tokens: number) {
+		return this.sql
+			.exec<ReportBudget>(
+				`UPDATE report_run_budgets SET charged = charged + ?, updated = ? WHERE id = ?
+				 RETURNING id, token_limit, charged`,
+				tokens,
+				Date.now(),
+				id,
+			)
+			.one();
+	}
+
 	private spent(payer: string) {
 		return this.sql
 			.exec<{ total: number }>(
@@ -318,7 +374,7 @@ export class Runs {
 	}
 
 	/** Why the run can't make a call that may use `estimate` tokens, if it can't. */
-	refusal(id: string, estimate = 0) {
+	private deploymentRefusal(id: string, estimate: number) {
 		const payer = this.payer(id);
 		let held = 0;
 		let allHeld = 0;
@@ -334,6 +390,22 @@ export class Runs {
 		}
 	}
 
+	private reportRefusal(budget: ReportBudget | undefined, estimate: number) {
+		if (
+			budget &&
+			(budget.charged >= budget.token_limit || budget.charged + estimate > budget.token_limit)
+		) {
+			return `This run reached its report token cap of ${budget.token_limit}.`;
+		}
+	}
+
+	refusal(id: string, estimate = 0) {
+		return (
+			this.deploymentRefusal(id, estimate) ??
+			this.reportRefusal(this.reportBudget(this.payer(id)), estimate)
+		);
+	}
+
 	stop(id: string, reason: string) {
 		this.sql.exec("UPDATE runs SET status = 'budget', stop = ? WHERE id = ?", reason, id);
 	}
@@ -341,10 +413,16 @@ export class Runs {
 	meter(id: string): Meter {
 		return {
 			admit: (estimate) => {
-				const refusal = this.refusal(id, estimate);
+				const budget = this.reportBudget(this.payer(id));
+				const refusal =
+					this.deploymentRefusal(id, estimate) ?? this.reportRefusal(budget, estimate);
 				if (refusal) {
 					this.stop(id, refusal);
 					throw new BudgetError(refusal);
+				}
+				if (budget) {
+					// Keep the estimate if a restart or a provider failure leaves usage unknown.
+					this.chargeReport(budget.id, estimate);
 				}
 				// Parallel calls see each other's holds, so they can't pass the limit together.
 				this.holds.set(id, (this.holds.get(id) ?? 0) + estimate);
@@ -356,8 +434,25 @@ export class Runs {
 				} else {
 					this.holds.delete(id);
 				}
-				if (usage) {
+				if (!usage) {
+					return;
+				}
+				const refusal = this.storage.transactionSync(() => {
 					this.record(id, usage);
+					const budget = this.reportBudget(this.payer(id));
+					if (budget && !usage.incomplete) {
+						const actual =
+							usage.input - usage.cached + usage.cached / CACHE_DISCOUNT + usage.output;
+						const settled = this.chargeReport(budget.id, actual - estimate);
+						if (settled.charged > settled.token_limit) {
+							const reason = `The model exceeded this run's report token cap of ${settled.token_limit}.`;
+							this.stop(id, reason);
+							return reason;
+						}
+					}
+				});
+				if (refusal) {
+					throw new BudgetError(refusal);
 				}
 			},
 		};
@@ -369,36 +464,34 @@ export class Runs {
 			? ((input - cached) * price.input + cached * price.cached + output * price.output) / 1_000_000
 			: 0;
 		const unpriced = price ? 0 : 1;
-		this.storage.transactionSync(() => {
-			this.sql.exec(
-				`UPDATE runs SET has_legacy_usage = COALESCE(has_legacy_usage, model IS NOT NULL),
+		this.sql.exec(
+			`UPDATE runs SET has_legacy_usage = COALESCE(has_legacy_usage, model IS NOT NULL),
 				model = ?, input = input + ?, cached = cached + ?, output = output + ?,
 				cost = cost + ?, unpriced = unpriced + ? WHERE id = ?`,
-				model,
-				input,
-				cached,
-				output,
-				cost,
-				unpriced,
-				id,
-			);
-			this.sql.exec(
-				`INSERT INTO run_model_usage (run_id, purpose, model, input, cached, output, cost, unpriced)
+			model,
+			input,
+			cached,
+			output,
+			cost,
+			unpriced,
+			id,
+		);
+		this.sql.exec(
+			`INSERT INTO run_model_usage (run_id, purpose, model, input, cached, output, cost, unpriced)
 				SELECT id, COALESCE(?, origin), ?, ?, ?, ?, ?, ? FROM runs WHERE id = ?
 				ON CONFLICT (run_id, purpose, model) DO UPDATE SET
 					input = input + excluded.input, cached = cached + excluded.cached,
 					output = output + excluded.output,
 					cost = cost + excluded.cost, unpriced = unpriced + excluded.unpriced`,
-				purpose ?? null,
-				model,
-				input,
-				cached,
-				output,
-				cost,
-				unpriced,
-				id,
-			);
-		});
+			purpose ?? null,
+			model,
+			input,
+			cached,
+			output,
+			cost,
+			unpriced,
+			id,
+		);
 	}
 
 	private modelReport(day: string) {
