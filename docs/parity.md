@@ -2,7 +2,7 @@
 
 Parity means one working path for each capability on Cloudflare. It does not mean every provider, channel or option. The source comparisons are in [Hermes](hermes.md) and [OpenClaw](openclaw.md).
 
-"Tested" means that the named suite in `apps/agent/test` passes with fakes. No row has passed a live test yet.
+"Tested" means that the named suite in `apps/agent/test` passes with fakes. Use the [live acceptance procedures](parity-acceptance.md) to check evidence for the current release.
 
 | Capability | Status | Acceptance test | Still open |
 | --- | --- | --- | --- |
@@ -15,7 +15,7 @@ Parity means one working path for each capability on Cloudflare. It does not mea
 | Monitoring, calendars and event-driven work | Tested | `monitors`, `events` | |
 | Transcript search | Tested | `transcript` | |
 | Separate conversations | Tested | `conversations`, `transcript` | |
-| Character, memory, skills and learning | Tested | `second-brain`, `scoped-memory`, `soul`, `skills` | Dated release evidence for `memory-recall` and `memory-isolation` in the Deploy summary. The correction trial is checked offline and awaits its first live result |
+| Character, memory, skills and learning | Tested | `second-brain`, `scoped-memory`, `soul`, `skills` | Live Second Brain and character behavior. The Deploy model trials use synthetic integrations |
 | MCP servers and skill files | Tested | `mcp`, `mcp-oauth`, `mcp-skills`, `skills` | A live OAuth sign-in |
 | Voice, images and PDFs | Tested | `owner-media` | |
 | Checkpoints | Tested | `checkpoints` | |

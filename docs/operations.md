@@ -39,6 +39,8 @@ The production workflow verifies the Worker release SHA, the webhook's rejection
 
 To rerun the checks, provide the deployed `OWNER_CLIENT_SECRET` and `TELEGRAM_BOT_TOKEN` in the environment and run `infra/scripts/smoke.sh <https-worker-origin> <release-sha>`. Set `MEMORY_ENABLED=false` for a release with memory disabled. The check sends no chat messages and makes no conversation or memory changes. The model and search requests use the deployment's provider keys.
 
+To inspect the recorded Deploy checks and match them to the current release without calling providers, use the [parity acceptance reader](parity-acceptance.md).
+
 ## Model settings
 
 Send `/model` to see the current settings. Choose an Anthropic model, a Workers AI fallback or an effort level. The buttons show the effort levels the primary model supports. Changes apply to all conversations from the next turn and survive deployments.
