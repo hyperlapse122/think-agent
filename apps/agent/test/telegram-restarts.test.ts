@@ -119,13 +119,18 @@ it(
 		await abortAllDurableObjects();
 
 		model.hold = undefined;
-		model.answer = "after restarts";
+		model.respond = (prompt) =>
+			prompt.includes("waiting question") ? "waiting reply" : "first reply";
 		await wake();
 		await vi.waitFor(
 			() => expect(model.prompts.some((prompt) => prompt.includes("waiting question"))).toBe(true),
 			{ timeout: 20_000 },
 		);
-		await vi.waitFor(() => expect(sent.join()).toContain("after restarts"), { timeout: 5000 });
+		await vi.waitFor(() => expect(sent.join()).toContain("waiting reply"), { timeout: 5000 });
+		expect(sent).toEqual([
+			expect.stringContaining("first reply"),
+			expect.stringContaining("waiting reply"),
+		]);
 		gate.resolve();
 	},
 );
@@ -134,14 +139,30 @@ it("keeps the order of messages sent close together", async () => {
 	const sent = fakeTelegram();
 	const gate = Promise.withResolvers<void>();
 	model.hold = gate.promise;
+	model.respond = (prompt) => {
+		if (prompt.includes("gamma message")) {
+			return "gamma reply";
+		}
+		if (prompt.includes("beta message")) {
+			return "beta reply";
+		}
+		return "alpha reply";
+	};
 	await deliver(update(611, "alpha message"));
 	await vi.waitFor(() => expect(model.prompts).toHaveLength(1), { timeout: 5000 });
 	await deliver(update(612, "beta message"));
 	await deliver(update(613, "gamma message"));
 	gate.resolve();
-	await vi.waitFor(() => expect(sent.filter((body) => body.includes("pong"))).toHaveLength(3), {
+	await vi.waitFor(() => expect(sent.join()).toContain("gamma reply"), {
 		timeout: 10_000,
 	});
+	expect(sent).toEqual([
+		expect.stringContaining("alpha reply"),
+		expect.stringContaining("beta reply"),
+		expect.stringContaining("gamma reply"),
+	]);
+	expect(model.prompts).toHaveLength(3);
+	expect(model.prompts[0]).toContain("alpha message");
 	expect(model.prompts[1]).toContain("beta message");
 	expect(model.prompts[1]).not.toContain("gamma message");
 	expect(model.prompts[2]).toContain("gamma message");
@@ -163,7 +184,9 @@ it("stops the running turn and the waiting ones, then answers the next message",
 	await scheduler.wait(500);
 	expect(model.prompts).toHaveLength(1);
 	expect(sent.join()).not.toContain("pong");
-	await ask(624, "new question", sent);
+	model.answer = "new reply";
+	await ask(624, "new question", sent, "new reply");
+	expect(sent).toEqual([expect.stringContaining("Stopped."), expect.stringContaining("new reply")]);
 	expect(model.prompts).toHaveLength(2);
 });
 
