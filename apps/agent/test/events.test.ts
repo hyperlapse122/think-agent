@@ -118,6 +118,75 @@ it("propagates a failed start to duplicates and allows a retry", async () => {
 	});
 });
 
+it("retries a notification after queue insertion without switching modes or sending twice", async () => {
+	const sent = fakeTelegram();
+	const assistant = await getAgentByName(exports.Assistant, "event-queued");
+	await runInDurableObject(assistant, async (agent, { storage }) => {
+		const tell = agent.tell.bind(agent);
+		const queued = vi.spyOn(agent, "tell").mockImplementationOnce(async (message) => {
+			await tell(message);
+			throw new Error("lost acknowledgement");
+		});
+		try {
+			await expect(agent.enqueueOwnerEvent(batch(1))).rejects.toThrow("lost acknowledgement");
+		} finally {
+			queued.mockRestore();
+		}
+		expect(await agent.enqueueOwnerEvent({ ...batch(1), mode: "task" })).toBe(409);
+		expect(await agent.enqueueOwnerEvent(batch(1))).toBe(202);
+		expect(await agent.enqueueOwnerEvent(batch(1))).toBe(200);
+		expect(storage.sql.exec("SELECT key FROM deliveries WHERE kind = 'event'").toArray()).toEqual([
+			{ key: "event:batch-1" },
+		]);
+	});
+	await vi.waitFor(() => expect(sent).toHaveLength(1), { timeout: 5000 });
+	expect(sent[0]).toContain("Event: completed");
+	expect(model.prompts).toHaveLength(0);
+});
+
+it("releases an interrupted reservation at exactly 24 hours", async () => {
+	const name = "event-reservation-expiry";
+	const assistant = await getAgentByName(exports.Assistant, name);
+	const now = Date.now();
+	await runInDurableObject(assistant, async (_, { storage }) => {
+		const log = new EventLog(storage.sql);
+		const started = Promise.withResolvers<void>();
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+		try {
+			void log.accept(batch(50), () => {
+				started.resolve();
+				return new Promise<void>(() => {});
+			});
+			await started.promise;
+		} finally {
+			clock.mockRestore();
+		}
+		await storage.sync();
+	});
+	await abortAllDurableObjects();
+	await runInDurableObject(
+		await getAgentByName(exports.Assistant, name),
+		async (_, { storage }) => {
+			const log = new EventLog(storage.sql);
+			const expires = now + 86_400_000;
+			for (let id = 1; id < EVENT_LIMIT; id++) {
+				log.add(batch(id).id, expires - 1);
+			}
+			const start = vi.fn(async () => {});
+			const clock = vi.spyOn(Date, "now").mockReturnValue(expires - 1);
+			try {
+				expect(await log.accept(batch(51), start)).toBe(429);
+				clock.mockReturnValue(expires);
+				expect(await log.accept(batch(51), start)).toBe(202);
+				expect(await log.accept(batch(52), start)).toBe(429);
+				expect(start).toHaveBeenCalledExactlyOnceWith(batch(51));
+			} finally {
+				clock.mockRestore();
+			}
+		},
+	);
+});
+
 it("retries an interrupted task in its reserved slot without starting another turn", async () => {
 	const sent = fakeTelegram();
 	const assistant = await getAgentByName(exports.Assistant, "event-interrupted");
