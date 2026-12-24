@@ -43,6 +43,7 @@ type Row = {
 	parent: string | null;
 	origin: RunOrigin;
 	status: RunStatus;
+	model: string | null;
 	input: number;
 	cached: number;
 	output: number;
@@ -126,6 +127,13 @@ export class Runs {
 			started INTEGER NOT NULL,
 			ended INTEGER
 		)`);
+		if (
+			!this.sql
+				.exec("SELECT 1 FROM pragma_table_info('runs') WHERE name = 'has_legacy_usage'")
+				.toArray().length
+		) {
+			this.sql.exec("ALTER TABLE runs ADD COLUMN has_legacy_usage INTEGER");
+		}
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS run_model_usage (
 			run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
 			purpose TEXT NOT NULL,
@@ -258,8 +266,10 @@ export class Runs {
 		const unpriced = price ? 0 : 1;
 		this.storage.transactionSync(() => {
 			this.sql.exec(
-				`UPDATE runs SET input = input + ?, cached = cached + ?, output = output + ?,
+				`UPDATE runs SET has_legacy_usage = COALESCE(has_legacy_usage, model IS NOT NULL),
+				model = ?, input = input + ?, cached = cached + ?, output = output + ?,
 				cost = cost + ?, unpriced = unpriced + ? WHERE id = ?`,
+				model,
 				input,
 				cached,
 				output,
@@ -304,9 +314,12 @@ export class Runs {
 				day,
 			)
 			.toArray();
-		// The old model column only named the last call. Its totals may span several models.
+		// Runs with no new settlements still use the original model field as the migration signal.
 		const legacy = this.sql
-			.exec("SELECT 1 FROM runs WHERE day = ? AND model IS NOT NULL LIMIT 1", day)
+			.exec(
+				"SELECT 1 FROM runs WHERE day = ? AND COALESCE(has_legacy_usage, model IS NOT NULL) LIMIT 1",
+				day,
+			)
 			.toArray().length;
 		if (!groups.length && !legacy) {
 			return [];

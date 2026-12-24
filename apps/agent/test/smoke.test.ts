@@ -165,6 +165,7 @@ it.each([
 					);
 					expect(runs.get("fixture")).toMatchObject({
 						status: test.verdict,
+						model: smokeModel,
 						input: 120,
 						cached: 20,
 						output: 32,
@@ -186,6 +187,7 @@ it.each([
 					}
 					expect(runs.get("fixture")).toMatchObject({
 						status: test.verdict,
+						model: null,
 						input: 0,
 						cached: 0,
 						output: 0,

@@ -194,6 +194,7 @@ it("attributes mixed model steps and auxiliary work with token-weighted cache hi
 		}
 		void meter.admit(30);
 		void meter.settle(30);
+		expect(runs.get("mixed")?.model).toBe("unknown");
 		expect(runs.refusal("mixed", 862)).toContain("limit");
 		expect(runs.refusal("mixed", 861)).toBeUndefined();
 		expect(runs.report(0)).toEqual([
@@ -227,6 +228,10 @@ it("opens a legacy ledger, keeps its usage unattributed, and uses the owner-loca
 			);
 			const runs = new Runs(storage, { run: 1000, day: 100 }, {}, "Asia/Seoul");
 			runs.setUp();
+			expect(runs.get("old")?.model).toBe("historical-last-model");
+			expect(runs.report()).toContain(
+				"Older usage is included in today's total without a breakdown.",
+			);
 			runs.setUp();
 			runs.start("old", "chat");
 			const meter = runs.meter("old");
@@ -234,6 +239,7 @@ it("opens a legacy ledger, keeps its usage unattributed, and uses the owner-loca
 			void meter.settle(30, { model: "new", input: 10, cached: 0, output: 5 });
 			expect(runs.report()[0]).toContain("Today: 70 of 100 budget tokens");
 			expect(runs.report()).toContain("chat · new: 0.0% cache hit, price unknown");
+			expect(runs.get("old")?.model).toBe("new");
 			expect(runs.report()).toContain(
 				"Older usage is included in today's total without a breakdown.",
 			);

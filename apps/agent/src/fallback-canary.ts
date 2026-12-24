@@ -185,10 +185,15 @@ async function exerciseFallback(storage: DurableObjectStorage, env: Env, modelId
 	}
 	const budgetDenied = { primary: primaryAttempts, fallback: fallbackAttempts };
 	const denied = runs.get("denied");
+	const deniedUsage = storage.sql
+		.exec("SELECT 1 FROM run_model_usage WHERE run_id = ? LIMIT 1", "denied")
+		.toArray();
 	if (
 		budgetDenied.primary !== 0 ||
 		budgetDenied.fallback !== 0 ||
 		denied?.status !== "budget" ||
+		denied.model !== null ||
+		deniedUsage.length !== 0 ||
 		denied.input !== 0 ||
 		denied.cached !== 0 ||
 		denied.output !== 0 ||
@@ -221,6 +226,7 @@ async function exerciseFallback(storage: DurableObjectStorage, env: Env, modelId
 		output > maxOutputTokens ||
 		!Number.isFinite(costUsd) ||
 		row?.status !== "completed" ||
+		row.model !== modelId ||
 		attributed.length !== 1 ||
 		attributed[0]?.model !== modelId ||
 		row.input !== input ||
