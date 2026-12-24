@@ -2,7 +2,7 @@ import { choiceModel } from "./tool-choice-provider.ts";
 
 export function fixtureResponse(
 	answer: string,
-	tool?: string | { name: string; input: object },
+	tool?: string | { name: string; input: object; id?: string },
 	inputTokens = 120,
 ) {
 	const call = typeof tool === "string" ? { name: "web_fetch", input: { url: tool } } : tool;
@@ -23,7 +23,7 @@ export function fixtureResponse(
 			type: "content_block_start",
 			index: 0,
 			content_block: call
-				? { type: "tool_use", id: "toolu_fixture", name: call.name, input: {} }
+				? { type: "tool_use", id: call.id ?? "toolu_fixture", name: call.name, input: {} }
 				: { type: "text", text: "" },
 		},
 		{

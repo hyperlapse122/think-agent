@@ -17,6 +17,7 @@ def memory: .scenario | IN("memory-recall", "memory-isolation");
 def skill: .scenario == "skill-use";
 def correction: .scenario == "memory-correction";
 def delegation: .scenario == "delegation";
+def delegation_phase: IN("owner-start", "owner-reply", "child-read", "child-reply", "completion");
 def page: .scenario | IN("page-1", "page-2");
 
 map(select(
@@ -32,15 +33,20 @@ map(select(
    elif page then (.webFetches | count) and all(.publicSource, .marker, .cited, .isolated; type == "boolean")
    else (.webFetches | count) end) and
   all(.input, .cached, .output; optional_count) and
+  ((delegation and (.assertion | IN("owner-reply:tool-error", "child-reply:tool-error",
+    "owner-start:repeated", "owner-reply:repeated", "child-read:repeated", "child-reply:repeated", "completion:repeated"))) or
   (.assertion | IN(null, "setup", "delivery", "transport", "run", "status", "answer",
                    "model", "usage", "tools", "page", "search", "requests", "retrieval", "isolation", "citation",
                    "restart", "workspace", "write", "deprecation", "provenance", "skill-load",
-                   "delegation", "scope", "child-result", "tool-evidence", "completion"))
+                   "delegation", "scope", "child-result", "tool-evidence", "completion")))
 ) | {
   scenario, verdict, model, release, date, requests, input, cached, output,
   assertion, provider: (.provider | map(diagnostic))
 } + (if memory then {recalled} elif skill then {loaded, isolated}
-elif delegation then {delegated, scoped, childResult, toolEvidence, completions} elif correction then {
+elif delegation then {
+  delegated, scoped, childResult, toolEvidence, completions,
+  phases: (if (.phases | type == "array") then [.phases[:5][] | select(delegation_phase)] else [] end)
+} elif correction then {
   phase: (if (.phase | IN("write", "read")) then .phase else null end),
   answerFailure: (if .assertion == "answer" and
     (.answerFailure | IN("no-reply", "delivery-pending", "sync", "multiple-replies", "invalid-reply",
