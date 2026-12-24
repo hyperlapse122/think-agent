@@ -129,7 +129,7 @@ If the Worker stops before saving the change, the original schedule stays active
 
 In your private Telegram chat, send `/reminders run ID`. Find the job ID with `/reminders`. A manual run also works for a paused job. The job keeps its pause state and next automatic occurrence.
 
-The request uses the text, report conversation, and skill revision saved when the command is accepted. An edit or cancellation after acceptance can still leave that manual run queued. A report needs its saved conversation and an active attached revision when it starts. Manual reports follow the same model, budget, tool permissions, and approval rules as automatic reports. A literal reminder sends its text without generating a response.
+The request uses the text, report conversation, and skill revision saved when the command is accepted. An edit or cancellation after acceptance can still leave that manual run queued. The report needs its saved conversation when it starts. If the report uses a skill, the pinned revision must still be active. Manual reports follow the same model, budget, tool permissions, and approval rules as automatic reports. A literal reminder sends its text without generating a response.
 
 Each new command message queues a separate run. Telegram redelivery of the same message cannot queue another one. If a command arrives out of order after a newer owner message, send a fresh command. Queued requests survive a Worker restart and expire if dispatch is more than 24 hours late.
 
