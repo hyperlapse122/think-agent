@@ -4,6 +4,7 @@ import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
+import { runWorkspaceCheck } from "../src/delegate-check.ts";
 import { readWorkspaceFile } from "../src/delegate-files.ts";
 import { Delegations } from "../src/delegate.ts";
 import { Skills } from "../src/skills.ts";
@@ -497,3 +498,168 @@ it.each(["secret", "instruction", "oversized"] as const)(
 		expect(await read()).toBe("Original\n");
 	},
 );
+
+it("runs only the owner-selected check against each sibling's files and reports actual outcomes", async () => {
+	const sent = fakeTelegram();
+	const main = await assistant();
+	await runInDurableObject(main, async (agent) => {
+		await agent.workspace.fs.mkdir("/workspace", { recursive: true });
+		await agent.workspace.fs.writeFile(first, '{"fixture":"PRIVATE-CHECK-CONTENT"}');
+		await agent.workspace.fs.writeFile(second, "Not JSON");
+	});
+	model.respond = (prompt) => {
+		if (!prompt.includes("Your task:") || prompt.includes('"role":"tool"')) {
+			return;
+		}
+		return {
+			calls: [{ toolName: "workspace_check", input: {} }],
+		};
+	};
+	const incoming = update(
+		77_101,
+		filesCommand([
+			{ ...task("Valid JSON", first), check: "json" },
+			{ ...task("Invalid JSON", second), check: "json" },
+		]),
+	);
+	const { text } = await (await deliver(incoming)).json<{ text: string }>();
+	expect(text).toMatch(/^Queued delegated work /u);
+	const work = /^Queued delegated work ([\da-f-]+)\.$/u.exec(text)?.[1];
+	await vi.waitFor(
+		() => {
+			const child = model.prompts.filter(
+				(prompt) => prompt.includes("Your task:") && prompt.includes('"role":"tool"'),
+			);
+			expect(child.find((prompt) => prompt.includes("Valid JSON"))).toContain('"status":"passed"');
+			expect(child.find((prompt) => prompt.includes("Invalid JSON"))).toContain(
+				'"status":"failed"',
+			);
+			expect(sent.join()).toContain("pong");
+			const combined = model.prompts.find((prompt) => prompt.includes("Combine these results"));
+			expect(combined).toContain("Check json: passed");
+			expect(combined).toContain("Check json: failed");
+		},
+		{ timeout: 10_000 },
+	);
+	expect(model.prompts.join()).not.toContain("PRIVATE-CHECK-CONTENT");
+	expect(
+		model.tools
+			.filter((tools) => tools.includes("workspace_check"))
+			.every((tools) => tools.length === 1),
+	).toBe(true);
+	expect(await (await deliver(incoming)).json()).toMatchObject({ text });
+	expect(await command(`/continue ${work} 1 Run it again`)).toContain("new /delegate_files");
+	const report = await command(`/status delegates ${work}`);
+	expect(report).toContain("Check json: passed");
+	expect(report).toContain("Check json: failed");
+	expect(report.match(/workspace_check succeeded/gu)).toHaveLength(2);
+	await runInDurableObject(main, (agent) => {
+		expect(agent.workspace.provider().readFileSync(first, "utf8")).toBe(
+			'{"fixture":"PRIVATE-CHECK-CONTENT"}',
+		);
+		expect(agent.workspace.provider().readFileSync(second, "utf8")).toBe("Not JSON");
+	});
+});
+
+it("refuses a check without selected files or combined with other authority", async () => {
+	fakeTelegram();
+	for (const [index, request] of [
+		{ task: "No files", check: "json" },
+		{ ...task("Use tools", first), check: "json", tools: ["workspace_read"] },
+		{ ...task("Run code", first), check: "json", code: "return true" },
+	].entries()) {
+		const reply = await (
+			await deliver(update(77_102 + index, filesCommand([request])))
+		).json<{ text: string }>();
+		expect(reply.text).not.toContain("Queued");
+	}
+	expect(model.prompts).toHaveLength(0);
+});
+
+it.each(["restarted", "revoked", "changed", "cancelled", "reset"] as const)(
+	"does not repeat a claimed check or accept a late %s outcome",
+	async (change) => {
+		fakeTelegram();
+		const isolated = await getAgentByName(exports.Assistant, "delegate-check-" + change);
+		await runInDurableObject(isolated, async (agent, { storage }) => {
+			await agent.workspace.fs.mkdir("/workspace", { recursive: true });
+			const write = () => agent.workspace.fs.writeFile(first, "{}");
+			await write();
+			const start = vi.fn().mockResolvedValue({});
+			let epoch = "original";
+			const host: ConstructorParameters<typeof Delegations>[1] = {
+				grants: new UrlGrants(storage.sql),
+				skills: new Skills(storage.kv),
+				availableTools: async () => [],
+				prepare: async () => {},
+				ownerAllowed: () => true,
+				continuationEpoch: () => epoch,
+				readFile: (path, edit, check) => readWorkspaceFile(agent.workspace, env, path, edit, check),
+				fileTransaction: (commit) => storage.transactionSync(commit),
+				selectModel: async () => ({ primary: "fixture", warnings: [] }),
+				selectTaskModel: async () => undefined,
+				start,
+				cancel: async () => {},
+				finish: () => {},
+				evidence: async () => null,
+				combine: async () => {},
+			};
+			const original = new Delegations(storage.sql, host);
+			const reply = await original.startWithFiles(
+				"main",
+				"42:77110",
+				filesCommand([{ ...task("Pinned check", first), check: "json" }]).slice(
+					"/delegate_files ".length,
+				),
+			);
+			const work = /^Queued delegated work ([\da-f-]+)\.$/u.exec(reply)?.[1] ?? "";
+			expect(work).not.toBe("");
+			const run = `delegate-${work}-0`;
+			expect(original.claimCheck(run)).toEqual({ check: "json", files: ["{}"] });
+			const restarted = new Delegations(storage.sql, host);
+			expect(restarted.claimCheck(run)).toBeUndefined();
+			switch (change) {
+				case "revoked":
+					original.revokeFiles("main", work);
+					break;
+				case "changed":
+					await write();
+					break;
+				case "cancelled":
+					await original.cancelTask("main", work, 1);
+					break;
+				case "reset":
+					epoch = "new";
+					break;
+				case "restarted":
+					await restarted.finished(run, true, "Model claims the check passed.");
+					expect(restarted.ownerReport("main", work)).toContain("Check json: interrupted.");
+					break;
+			}
+			expect(restarted.finishCheck(run, "passed")).toBe(false);
+			expect(restarted.claimCheck(run)).toBeUndefined();
+		});
+	},
+);
+
+it("discards SDK execution records after passing and failing checks", async () => {
+	const isolated = await getAgentByName(exports.Assistant, "delegate-check-cleanup");
+	await runInDurableObject(isolated, async (_agent, { storage }) => {
+		expect(await runWorkspaceCheck(env.LOADER, storage, { check: "nonempty", files: [" "] })).toBe(
+			"failed",
+		);
+		expect(
+			await runWorkspaceCheck(env.LOADER, storage, { check: "final-newline", files: ["copy\n"] }),
+		).toBe("passed");
+		expect(
+			storage.sql
+				.exec("SELECT * FROM workspace_runtime_executions WHERE backend = 'delegated-check'")
+				.toArray(),
+		).toEqual([]);
+		expect(
+			storage.sql
+				.exec("SELECT * FROM workspace_runtime_events WHERE backend = 'delegated-check'")
+				.toArray(),
+		).toEqual([]);
+	});
+});

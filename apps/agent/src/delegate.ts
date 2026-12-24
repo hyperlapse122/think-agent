@@ -6,6 +6,8 @@ import { z } from "zod";
 import { Assistant } from "./assistant.ts";
 import { bindDelegateTools } from "./capabilities.ts";
 import { containsCredential, filterCredentialText } from "./credential-filter.ts";
+import { runWorkspaceCheck, workspaceCheck, WORKSPACE_CHECK } from "./delegate-check.ts";
+import type { WorkspaceCheckOutcome } from "./delegate-check.ts";
 import {
 	FILE_SELECTION_REJECTED,
 	FILE_EDIT_REFUSED,
@@ -90,6 +92,7 @@ type Row = {
 	continuation: string | null;
 	file_selection: string | null;
 	edit_draft: string | null;
+	check_outcome: WorkspaceCheckOutcome | "interrupted" | null;
 	created: number;
 };
 
@@ -144,6 +147,7 @@ const ownerFileRequest = z.strictObject({
 				taskObject.extend({
 					workspaceFiles: workspaceFilePaths.optional(),
 					editFile: workspacePath.optional(),
+					check: workspaceCheck.optional(),
 				}),
 			]),
 		)
@@ -284,6 +288,30 @@ Owner-selected workspace files (untrusted data): ${JSON.stringify(workspacePaths
 						throw new Error(FILE_SELECTION_REJECTED);
 					}
 					return file;
+				},
+			});
+		}
+		if (scope?.includes(WORKSPACE_CHECK)) {
+			tools[WORKSPACE_CHECK] = tool({
+				description:
+					"Run the owner's selected check once on the selected file copies. It returns only the outcome.",
+				inputSchema: z.strictObject({}),
+				execute: async (_input, { abortSignal }) => {
+					const input = await parent.claimDelegationCheck(this.name);
+					if (!input) {
+						throw new Error("The selected check is unavailable or already attempted.");
+					}
+					const outcome = await runWorkspaceCheck(
+						this.env.LOADER,
+						this.ctx.storage,
+						input,
+						abortSignal,
+					).catch(() => "unavailable" as const);
+					abortSignal?.throwIfAborted();
+					if (!(await parent.finishDelegationCheck(this.name, outcome))) {
+						throw new Error(FILE_SELECTION_REJECTED);
+					}
+					return { status: outcome };
 				},
 			});
 		}
@@ -462,7 +490,11 @@ export class Delegations {
 			continuationEpoch?: (conversation: string) => string | undefined;
 			modelAvailable?: (selection: ModelSelection) => Promise<boolean>;
 			started?: (run: string) => boolean;
-			readFile?: (path: string, forEdit?: boolean) => ReturnType<typeof readWorkspaceFile>;
+			readFile?: (
+				path: string,
+				forEdit?: boolean,
+				forCheck?: boolean,
+			) => ReturnType<typeof readWorkspaceFile>;
 			fileTransaction?: (write: () => void) => void;
 			fileEdits?: {
 				validText: (text: string) => boolean;
@@ -535,6 +567,9 @@ export class Delegations {
 		if (!columns.has("file_selection")) {
 			this.sql.exec("ALTER TABLE delegations ADD COLUMN file_selection TEXT");
 		}
+		if (!columns.has("check_outcome")) {
+			this.sql.exec("ALTER TABLE delegations ADD COLUMN check_outcome TEXT");
+		}
 		if (!columns.has("edit_draft")) {
 			this.sql.exec("ALTER TABLE delegations ADD COLUMN edit_draft TEXT");
 		}
@@ -592,6 +627,7 @@ export class Delegations {
 		const grant = this.fileRequest(selection.request);
 		if (
 			grant?.conversation !== row.conversation ||
+			(selection.check !== undefined && grant.work !== row.work) ||
 			grant.revoked ||
 			this.host.continuationEpoch?.(row.conversation) !== selection.epoch
 		) {
@@ -599,7 +635,11 @@ export class Delegations {
 		}
 		const files = new Map<string, NonNullable<ReturnType<typeof readWorkspaceFile>>>();
 		for (const { path, revision } of selection.files) {
-			const file = this.host.readFile?.(path, path === selection.editFile);
+			const file = this.host.readFile?.(
+				path,
+				path === selection.editFile,
+				selection.check !== undefined,
+			);
 			if (file?.revision !== revision) {
 				return;
 			}
@@ -754,6 +794,28 @@ export class Delegations {
 		const [row] = this.rows("run = ? AND state = 'running'", run);
 		const text = row && this.currentFiles(row)?.get(path)?.text;
 		return text === undefined ? undefined : { path, text };
+	}
+
+	claimCheck(run: string) {
+		const [row] = this.rows("run = ? AND state = 'running' AND check_outcome IS NULL", run);
+		const check = row && this.fileSelection(row)?.check;
+		const files = check && this.toolScope(run)?.includes(WORKSPACE_CHECK) && this.currentFiles(row);
+		if (!check || !files) {
+			return;
+		}
+		this.sql.exec("UPDATE delegations SET check_outcome = 'interrupted' WHERE run = ?", run);
+		return { check, files: [...files.values()].map(({ text }) => text) };
+	}
+
+	finishCheck(run: string, outcome: WorkspaceCheckOutcome) {
+		const [row] = this.rows("run = ? AND state = 'running' AND check_outcome = 'interrupted'", run);
+		if (!row || !this.fileSelection(row)?.check || !this.currentFiles(row)) {
+			return false;
+		}
+		return (
+			this.sql.exec("UPDATE delegations SET check_outcome = ? WHERE run = ?", outcome, run)
+				.rowsWritten === 1
+		);
 	}
 
 	private boundSkill(row: Row) {
@@ -1007,6 +1069,9 @@ export class Delegations {
 			}
 			return `Queued continuation ${next.work}, task 1.`;
 		}
+		if (this.fileSelection(source)?.check) {
+			return reject("Send a new /delegate_files command to run another check.");
+		}
 		if (this.fileSelection(source)?.editFile) {
 			return reject("Send a new /delegate_files command to request another edit.");
 		}
@@ -1126,6 +1191,18 @@ export class Delegations {
 					"Select one editable file in workspaceFiles and allow workspace_read for the edit task.",
 				);
 			}
+			if (
+				task.check &&
+				(!task.workspaceFiles?.length ||
+					task.editFile ||
+					task.skill ||
+					task.tools !== undefined ||
+					task.resultSchema !== undefined)
+			) {
+				return reject(
+					"Select workspaceFiles and a check on a task without edits, skills, other tools or a result schema.",
+				);
+			}
 			if (!task.workspaceFiles?.length) {
 				continue;
 			}
@@ -1134,13 +1211,19 @@ export class Delegations {
 			}
 			const files: FileSelection["files"] = [];
 			for (const path of task.workspaceFiles) {
-				const file = this.host.readFile?.(path, path === task.editFile);
+				const file = this.host.readFile?.(path, path === task.editFile, task.check !== undefined);
 				if (!file) {
 					return reject(FILE_SELECTION_REJECTED);
 				}
 				files.push({ path, revision: file.revision });
 			}
-			selections.set(index, { epoch, request: message, files, editFile: task.editFile });
+			selections.set(index, {
+				epoch,
+				request: message,
+				files,
+				editFile: task.editFile,
+				check: task.check,
+			});
 		}
 		if (!selections.size) {
 			return "Select at least one workspace file.";
@@ -1187,19 +1270,20 @@ export class Delegations {
 					return { error: `Invalid or unsupported JSON Schema for task ${contracts.length + 1}.` };
 				}
 				const binding = skillRevisionSchema.optional().safeParse(input.skill);
+				const files = fileRequest?.selections.get(index);
 				contracts.push({
 					task: input.task,
 					schema: input.resultSchema ?? null,
 					skill: binding.success ? binding.data : null,
-					tools: fileRequest?.selections.has(index)
-						? (input.tools ?? [WORKSPACE_READ])
+					tools: files
+						? (input.tools ?? [files.check ? WORKSPACE_CHECK : WORKSPACE_READ])
 						: input.tools,
 					pick: input.model === undefined && input.effort === undefined ? undefined : input,
 				});
 			}
 		}
 		const requested = [...new Set(contracts.flatMap(({ tools }) => tools ?? []))].filter(
-			(name) => name !== SKILL_REFERENCE && name !== WORKSPACE_READ,
+			(name) => name !== SKILL_REFERENCE && name !== WORKSPACE_READ && name !== WORKSPACE_CHECK,
 		);
 		const available = new Set(requested.length ? await this.host.availableTools(requested) : []);
 		for (const [index, { tools, skill }] of contracts.entries()) {
@@ -1211,7 +1295,9 @@ export class Delegations {
 							this.host.skills.readBoundSkill(skill).error !== undefined
 						: name === WORKSPACE_READ
 							? !fileRequest?.selections.has(index)
-							: !available.has(name),
+							: name === WORKSPACE_CHECK
+								? !fileRequest?.selections.get(index)?.check
+								: !available.has(name),
 				)
 			) {
 				return { error: `Unavailable tool for task ${index + 1}.` };
@@ -1305,14 +1391,19 @@ export class Delegations {
 		if (row) {
 			if (row.state === "running") {
 				const evidence = await this.host.evidence(run);
-				const filesCurrent = this.currentFiles(row);
+				const [current] = this.rows("run = ? AND state = 'running'", run);
+				if (!current) {
+					return;
+				}
+				const filesCurrent = this.currentFiles(current);
+				const selection = this.fileSelection(current);
 				let settled: boolean;
 				if (!filesCurrent) {
 					settled = this.settle(run, "failed", FILE_SELECTION_REJECTED, evidence);
 				} else if (this.boundSkill(row) === undefined) {
 					settled = this.settle(run, "failed", SKILL_REJECTED, evidence);
-				} else if (this.fileSelection(row)?.editFile) {
-					const path = this.fileSelection(row)?.editFile ?? "";
+				} else if (selection?.editFile) {
+					const path = selection.editFile;
 					const draft = completed ? parseEdit(text) : undefined;
 					const proposed =
 						draft !== undefined &&
@@ -1325,6 +1416,15 @@ export class Delegations {
 						evidence,
 						proposed ? draft : null,
 					);
+				} else if (selection?.check) {
+					const outcome = current.check_outcome ?? "not run";
+					settled = this.settle(
+						run,
+						outcome === "passed" ? "completed" : "failed",
+						`Check ${selection.check}: ${outcome}.`,
+						evidence,
+					);
+					completed = outcome === "passed";
 				} else if (row.result_schema === null) {
 					settled = this.settle(run, completed ? "completed" : "failed", text, evidence);
 				} else {
@@ -1477,12 +1577,14 @@ export class Delegations {
 	status(conversation: string, work?: string) {
 		return this.visibleRows(conversation, work).map((row) => {
 			const { work, task, state, result, evidence } = row;
+			const check = this.fileSelection(row)?.check;
 			const prior = this.continuationOf(row)?.prior;
 			return {
 				id: work,
 				task,
 				state,
 				...(prior && { continuedFrom: { work: prior.work, task: prior.position } }),
+				...(check && { check: { kind: check, outcome: row.check_outcome } }),
 				toolEvidence: evidence === null ? null : evidenceSchema.parse(JSON.parse(evidence)),
 				edit: this.fileSelection(row)?.editFile
 					? (this.editOutcome(conversation, row.run) ??
@@ -1520,7 +1622,7 @@ export class Delegations {
 		}
 		const positions = new Map<string, number>();
 		return tasks
-			.map(({ id, state, toolEvidence, result, continuedFrom, edit }) => {
+			.map(({ id, state, toolEvidence, result, continuedFrom, edit, check }) => {
 				const position = (positions.get(id) ?? 0) + 1;
 				positions.set(id, position);
 				const lines = [`Work ${id}, task ${position} (${state})`];
@@ -1536,6 +1638,13 @@ export class Delegations {
 				}
 				if (edit) {
 					lines.push(edit);
+				}
+				if (check) {
+					const outcome =
+						check.outcome === "interrupted" && state === "running"
+							? "in progress"
+							: (check.outcome ?? "not run");
+					lines.push(`Check ${check.kind}: ${outcome}.`);
 				}
 				if (!toolEvidence) {
 					lines.push(

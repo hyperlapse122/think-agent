@@ -36,7 +36,7 @@ Unattended turns can read the job lists and use the shared tools within their ex
 
 ## Delegated workspace files
 
-Only a direct, authenticated private Telegram `/delegate_files` command can select files. The model's `delegate` tool cannot select files or request `workspace_read` on its own. Each selection is bound to one task and the open conversation. Siblings receive their own selections. File tasks have no network, memory, skill, workspace mutation, execution or nested delegation tools. The result-combining turn for this work has no tools.
+Only a direct, authenticated private Telegram `/delegate_files` command can select files. The model's `delegate` tool cannot select files or request `workspace_read` on its own. Each selection is bound to one task and the open conversation. Siblings receive their own selections. File tasks have no network, memory, skill, workspace mutation or nested delegation tools. Explicit check tasks use the restricted execution path below. The result-combining turn for this work has no tools.
 
 The parent validates canonical paths, rejects hidden and credential paths, checks every directory component and accepts only regular, singly linked UTF-8 Markdown or text files within the size cap. It scans paths and contents for credentials and prompt injection, and labels accepted content as untrusted data. The delegation record stores exact paths and revision fingerprints. A successful read sends file text to the delegate's model and can put it in the delegate's tool history and result. Scanning cannot identify every secret or instruction.
 
@@ -45,6 +45,10 @@ The parent rechecks revisions before launch, model calls, reads, result acceptan
 An authenticated private command can also designate one selected file per task as an edit target. The child returns a bounded replacement as data. The parent validates and stores it separately per task. The result-combining model receives status without the draft. A local Think turn parks the one-time `action()` without sending source or draft contents to a model. The owner sees the exact current and proposed text in private Telegram. The approval binds the parked call to the originating conversation, task, target, source revision and exact replacement.
 
 Before writing, the parent checks the recorded owner decision, current selection, revocation, cancellation, reset, file safety and permissions. The local Workspace inode revision detects successive writes even when timestamps and bytes match. The parent compares the revision and commits the replacement and receipt in one Durable Object SQLite transaction. Competing approvals for the same source revision can commit only once. Recovery and replay use the persisted receipt, which records the changed path and task without file contents. The preview and result use the existing delivery queue and its uncertain-send reconciliation.
+
+A check task permits one catalogued check from the direct owner command. The parent claims it once in SQLite and revalidates the grant and revisions before releasing the copies and when recording the outcome. The checker runs fixed JavaScript in the existing Computer SDK Dynamic Worker backend with a fresh read-only root, no configured modules or environment bindings, and egress disabled. File copies enter as bounded in-memory data. The checker returns a boolean and emits no file contents. A parent receipt records the outcome and the child tool history records the actual invocation. Neither record contains the copies.
+
+The backend uses a CPU limit, a wall-clock timeout, bounded input and output, and fail-on-interruption mode. Cleanup discards SDK execution records after the tool call. The SDK persists output before application filtering, so this boundary requires fixed code with a boolean result. Arbitrary JavaScript is unavailable. Restart after claim fails closed without replaying the check. The same delegation model budgets still apply.
 
 ## Reusable MCP approvals
 
