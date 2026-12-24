@@ -113,6 +113,7 @@ export default defineConfig({
 					include: [
 						"test/telegram.test.ts",
 						"test/smoke.test.ts",
+						"test/skill-review-smoke.test.ts",
 						"test/capability-chat.test.ts",
 						"test/telegram-restarts.test.ts",
 						"test/channels.test.ts",

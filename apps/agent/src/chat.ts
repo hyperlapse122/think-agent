@@ -28,6 +28,7 @@ import { createModel } from "./model.ts";
 import { modelOptions } from "./model-settings.ts";
 import type { BackgroundModelRun, TurnModels } from "./model-settings.ts";
 import type { Meter, ModelUsage } from "./runs.ts";
+import { completedSkillReviewReply } from "./skill-review.ts";
 import { Memory } from "./second-brain.ts";
 import type { ScheduledReport } from "./reminders.ts";
 import { ReportSkill } from "./report-skill.ts";
@@ -696,19 +697,8 @@ export abstract class Chat extends Think<Env> {
 		const waiting = await this.waiting();
 		const text = finalText(message);
 		const reviewReply =
-			Number(this.env.SKILL_REVIEW_TOKEN_BUDGET) > 0 &&
-			status === "completed" &&
-			!continuation &&
-			text &&
-			message.parts.at(-1)?.type === "text" &&
-			message.parts.some(({ type }) => type.startsWith("tool-") || type === "dynamic-tool") &&
-			message.parts.every((part) =>
-				"toolCallId" in part
-					? part.state === "output-available" &&
-						!(typeof part.output === "object" && part.output !== null && "error" in part.output)
-					: true,
-			)
-				? message.id
+			Number(this.env.SKILL_REVIEW_TOKEN_BUDGET) > 0
+				? completedSkillReviewReply({ message, status, continuation }, text)
 				: undefined;
 		await (
 			await this.hub()

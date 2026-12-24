@@ -13,6 +13,7 @@ import { dispatchReminder, RecurringReminders, reminderTools } from "./reminders
 import type { ScheduledReport } from "./reminders.ts";
 import { ReportSkill } from "./report-skill.ts";
 import { exerciseLearningSources, manifest } from "./skill-learning-smoke.ts";
+import { exerciseCompletedTaskReview } from "./skill-review-smoke.ts";
 import { Skills } from "./skills.ts";
 import type { SkillRevision } from "./skills.ts";
 import { UrlGrants } from "./web.ts";
@@ -369,6 +370,7 @@ async function exerciseSkills(host: SkillSmoke, storage: DurableObjectStorage) {
 		return edited;
 	});
 
+	await exerciseCompletedTaskReview(host, storage);
 	return true;
 }
 
