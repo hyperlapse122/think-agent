@@ -323,7 +323,11 @@ export class McpServers {
 		const text = content
 			.map((part) => (part.type === "text" ? part.text : `[${part.type} left out]`))
 			.join("\n");
-		const result = (text || JSON.stringify(structuredContent ?? null))
+		const output = text || structuredContent || null;
+		if (containsCredentialFields(output)) {
+			throw new Error(CREDENTIAL_BLOCKED);
+		}
+		const result = (typeof output === "string" ? output : JSON.stringify(output))
 			.slice(0, MAX_RESULT_CHARS)
 			.toWellFormed();
 		if (isError) {

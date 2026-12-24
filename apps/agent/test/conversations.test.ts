@@ -502,3 +502,34 @@ it("deletes old conversations, but not the open one or one with work", async () 
 	await talk("Anything left?", sent);
 	expect(model.prompts.at(-1)).not.toContain("Hello stale");
 });
+
+it("blocks credentials in workspace and streamed shared RPC results", async () => {
+	const sent = fakeTelegram();
+	const credential = "ghp_" + "c".repeat(36);
+	await command("/new filtered-tools");
+	await runInDurableObject(await main(), async (instance) => {
+		await instance.workspace.fs.mkdir("/workspace", { recursive: true });
+		await instance.workspace.fs.writeFile("/workspace/safe.txt", "A safe read.");
+		await instance.workspace.fs.writeFile("/workspace/fixture.txt", "fixture " + credential);
+		const call = {
+			id: "synthetic-rpc",
+			conversation: "filtered-tools",
+			run: "synthetic-rpc",
+			name: "exec",
+			input: {
+				command: `import { readFile } from "node:fs/promises";
+					export default async () => readFile("/workspace/fixture.txt", "utf8");`,
+			},
+		};
+		await expect(instance.callSharedTool(call)).rejects.toThrow(
+			"Content blocked by the credential scan.",
+		);
+	});
+	model.toolCalls.push({ toolName: "read", input: { path: "/workspace/safe.txt" } });
+	await talk("Read the safe file", sent);
+	expect(model.prompts.at(-1)).toContain("A safe read.");
+	model.toolCalls.push({ toolName: "read", input: { path: "/workspace/fixture.txt" } });
+	await talk("Read the fixture", sent);
+	expect(model.prompts.at(-1)).toContain("Content blocked by the credential scan.");
+	expect(model.prompts.at(-1)?.includes(credential)).toBe(false);
+});

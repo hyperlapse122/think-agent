@@ -97,6 +97,19 @@ it("explains a failed background run", async () => {
 	);
 });
 
+it("withholds recognizable credentials from run diagnostics", async () => {
+	const sent = fakeTelegram();
+	const credential = "ghp_" + "e".repeat(36);
+	model.hold = Promise.reject(new Error(`Upstream failed with ${credential}`));
+	model.hold.catch(() => {});
+	await (await main()).enqueueOwnerEvent({ id: "credential-error", text: "Do it", mode: "task" });
+	await vi.waitFor(() => expect(sent.join()).toContain("event run failed"), { timeout: 8000 });
+	const response = await deliver(update(707, "/status"));
+	const { text } = await response.json<{ text: string }>();
+	expect(text).toContain("Content blocked by the credential scan.");
+	expect(text.includes(credential)).toBe(false);
+});
+
 it("shares one budget between parallel runs, and prices known models", async () => {
 	await runInDurableObject(
 		await getAgentByName(exports.Assistant, "runs"),

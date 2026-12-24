@@ -1,5 +1,6 @@
 import type { Workspace } from "@cloudflare/computer";
 import { createAITools } from "@cloudflare/computer/tools/ai-sdk";
+import { action } from "@cloudflare/think";
 import type { Think } from "@cloudflare/think";
 import { jsonSchema, tool } from "ai";
 import type { ToolSet } from "ai";
@@ -17,6 +18,7 @@ import type { Monitors } from "./monitors.ts";
 import type { reminderTools } from "./reminders.ts";
 import { memoryAdminAction, readSecondBrain, secondBrainReads } from "./second-brain.ts";
 import type { Skills } from "./skills.ts";
+import { checkToolOutput, guardToolOutputs, safeToolError } from "./tool-output.ts";
 import type { Transcript } from "./transcript.ts";
 import { UrlGrants, webTools } from "./web.ts";
 
@@ -146,26 +148,42 @@ export function bindSharedTools(bindings: SharedBindings): ToolSet {
 		web: webTools(bindings.env, bindings.grants),
 		mcp: bindings.servers.tool(),
 	};
-	return Object.fromEntries(
-		capabilities.flatMap(({ shared }) => Object.entries(shared?.(bound) ?? {})),
+	return guardToolOutputs(
+		Object.fromEntries(capabilities.flatMap(({ shared }) => Object.entries(shared?.(bound) ?? {}))),
 	);
 }
 
 export function bindLocalTools(bindings: LocalBindings): ToolSet {
-	return Object.fromEntries(
-		capabilities.flatMap(({ local }) => Object.entries(local?.(bindings) ?? {})),
+	return guardToolOutputs(
+		Object.fromEntries(
+			capabilities.flatMap(({ local }) => Object.entries(local?.(bindings) ?? {})),
+		),
 	);
 }
 
 export function bindActions(bindings: ChatBindings): Actions {
 	return Object.fromEntries(
-		capabilities.flatMap(({ actions }) => Object.entries(actions?.(bindings) ?? {})),
+		capabilities.flatMap(({ actions }) =>
+			Object.entries(actions?.(bindings) ?? {}).map(([name, { config }]) => [
+				name,
+				action({
+					...config,
+					async execute(...args: Parameters<typeof config.execute>) {
+						try {
+							return checkToolOutput(await config.execute(...args));
+						} catch (error) {
+							throw safeToolError(error);
+						}
+					},
+				}),
+			]),
+		),
 	);
 }
 
 export async function bindDelegateTools(bindings: WebBindings): Promise<ToolSet> {
 	const sets = await Promise.all(capabilities.map(({ delegate }) => delegate?.(bindings)));
-	return Object.fromEntries(sets.flatMap((set) => Object.entries(set ?? {})));
+	return guardToolOutputs(Object.fromEntries(sets.flatMap((set) => Object.entries(set ?? {}))));
 }
 
 export function bindNamedTools(
@@ -176,19 +194,21 @@ export function bindNamedTools(
 	const local: ToolSet = Object.fromEntries(
 		capabilities.flatMap(({ namedOutput }) => Object.entries(namedOutput?.(bindings) ?? {})),
 	);
-	return Object.fromEntries(
-		descriptions.map(({ name, description, inputSchema }) => [
-			name,
-			tool({
-				description,
-				inputSchema: jsonSchema(inputSchema),
-				toModelOutput: local[name]?.toModelOutput,
-				execute: async (input, { toolCallId, abortSignal }) => {
-					const result = await call(name, input, toolCallId, abortSignal);
-					const value: unknown = JSON.parse(result);
-					return value;
-				},
-			}),
-		]),
+	return guardToolOutputs(
+		Object.fromEntries(
+			descriptions.map(({ name, description, inputSchema }) => [
+				name,
+				tool({
+					description,
+					inputSchema: jsonSchema(inputSchema),
+					toModelOutput: local[name]?.toModelOutput,
+					execute: async (input, { toolCallId, abortSignal }) => {
+						const result = await call(name, input, toolCallId, abortSignal);
+						const value: unknown = JSON.parse(result);
+						return value;
+					},
+				}),
+			]),
+		),
 	);
 }

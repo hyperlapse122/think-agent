@@ -141,3 +141,36 @@ it(
 		expect(sent.filter((body) => body.includes("orphans combined"))).toHaveLength(1);
 	},
 );
+
+it("blocks a child result before storing it or adding it to the combining turn", async () => {
+	const sent = fakeTelegram();
+	const credential = "ghp_" + "d".repeat(36);
+	model.toolCalls.push(start("Credential task", "Safe task"));
+	model.respond = (prompt) => {
+		if (prompt.includes("You do one task")) {
+			return prompt.includes("Credential task")
+				? "x".repeat(19_985) + " " + credential
+				: "Safe child result.";
+		}
+		if (prompt.includes("Combine these results") && prompt.includes("Safe child result.")) {
+			return "Synthetic combined answer.";
+		}
+		return model.toolCalls.shift() ?? "Tasks started.";
+	};
+	await ask(1006, "Start the synthetic tasks", sent, "Tasks started.");
+	await vi.waitFor(() => expect(sent.join()).toContain("Synthetic combined answer."), {
+		timeout: 10_000,
+	});
+	const combine = model.prompts.find(
+		(prompt) => prompt.includes("Combine these results") && prompt.includes("Safe child result."),
+	);
+	expect(combine?.includes("ghp_")).toBe(false);
+	expect(combine).toContain("Safe child result.");
+	expect(combine).toContain("Content blocked by the credential scan.");
+	await runInDurableObject(await main(), (_instance, { storage }) => {
+		const row = storage.sql
+			.exec("SELECT result FROM delegations WHERE task = ?", "Credential task")
+			.one();
+		expect(row.result).toBe("Content blocked by the credential scan.");
+	});
+});
