@@ -17,13 +17,18 @@ export function createModel(
 	purpose?: AuxiliaryPurpose,
 ) {
 	const gateway = createAI({ binding: env.AI, gateway: env.AI_GATEWAY_ID });
-	return routeModel(primaryModel(gateway, selection.primary), {
-		fallback: selection.fallback
-			? {
-					model: gateway.languageModel(selection.fallback.id),
-					capabilities: new Set(selection.fallback.tools ? ["tools"] : []),
-				}
-			: undefined,
+	const workers = selection.provider === "workers-ai";
+	const model = workers
+		? gateway.languageModel(selection.primary)
+		: primaryModel(gateway, selection.primary);
+	return routeModel(model, {
+		fallback:
+			selection.fallback && (!workers || selection.fallback.id !== selection.primary)
+				? {
+						model: gateway.languageModel(selection.fallback.id),
+						capabilities: new Set(selection.fallback.tools ? ["tools"] : []),
+					}
+				: undefined,
 		maxOutputTokens: env.ASSISTANT_MAX_OUTPUT_TOKENS
 			? Number(env.ASSISTANT_MAX_OUTPUT_TOKENS)
 			: undefined,

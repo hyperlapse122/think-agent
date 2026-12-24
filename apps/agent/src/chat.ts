@@ -24,7 +24,7 @@ import { mcpApprovalBinding, mcpCallSchema } from "./mcp.ts";
 import type { McpApprovalBinding, McpCall } from "./mcp.ts";
 import { createModel } from "./model.ts";
 import { modelOptions } from "./model-settings.ts";
-import type { ModelSelection } from "./model-settings.ts";
+import type { TurnModels } from "./model-settings.ts";
 import type { Meter, ModelUsage } from "./runs.ts";
 import { Memory } from "./second-brain.ts";
 import { Soul, soulBlock } from "./soul.ts";
@@ -169,7 +169,7 @@ export interface SharedCall {
 
 /** What a conversation needs from the object that owns everything the conversations share. */
 export interface Hub {
-	resolveModels(): Promise<ModelSelection>;
+	resolveTurnModels(): Promise<TurnModels>;
 	/** Records the turn. Resolves with the reason if its budget is spent. */
 	beginRun(conversation: string, run?: string): Promise<string | undefined>;
 	admitRun(run: string, estimate: number): Promise<void>;
@@ -256,25 +256,38 @@ export abstract class Chat extends Think<Env> {
 	private hasStarted = false;
 	private memory: Memory | undefined;
 	private capabilitySource: string | undefined;
-	private turnModels: { id: string | undefined; selection: ModelSelection } | undefined;
+	private turnModels: { id: string; models: Promise<TurnModels> } | undefined;
 	private readonly transcript = new Transcript(this.ctx.storage.sql);
 	private readonly taskList = new TaskList(this.ctx.storage.kv);
 
 	/** Charges each model call to the turn it runs for. */
-	private readonly meter: Meter = {
-		admit: async (estimate) => {
-			const run = this.currentRun();
-			await (await this.hub()).admitRun(run, estimate);
-		},
-		settle: async (estimate, usage) => {
-			const run = this.currentRun();
-			await (await this.hub()).settleRun(run, estimate, usage);
-		},
-	};
+	private meter(run?: string): Meter {
+		return {
+			admit: async (estimate) => {
+				const payer = run ?? this.currentRun();
+				await (await this.hub()).admitRun(payer, estimate);
+			},
+			settle: async (estimate, usage) => {
+				const payer = run ?? this.currentRun();
+				await (await this.hub()).settleRun(payer, estimate, usage);
+			},
+		};
+	}
 
 	/** The running turn. Empty for work outside a turn, such as a compaction. */
 	protected currentRun() {
 		return this.activeTurn?.requestId ?? "";
+	}
+
+	private modelsForTurn(hub: Hub, run?: string) {
+		if (run && this.turnModels?.id === run) {
+			return this.turnModels.models;
+		}
+		const models = hub.resolveTurnModels();
+		if (run) {
+			this.turnModels = { id: run, models };
+		}
+		return models;
 	}
 
 	override async onStart() {
@@ -299,7 +312,7 @@ export abstract class Chat extends Think<Env> {
 	}
 
 	override getModel() {
-		return createModel(this.env, this.meter);
+		return createModel(this.env, this.meter());
 	}
 
 	override getSystemPrompt() {
@@ -349,12 +362,10 @@ export abstract class Chat extends Think<Env> {
 		const compact = createCompactFunction({
 			summarize: async (prompt) => {
 				const run = this.currentRun();
-				const selection =
-					run && this.turnModels?.id === run
-						? this.turnModels.selection
-						: await (await this.hub()).resolveModels();
+				const models = await this.modelsForTurn(await this.hub(), run);
+				const { selection } = models.compaction;
 				const { text } = await generateText({
-					model: createModel(this.env, this.meter, selection, "compaction"),
+					model: createModel(this.env, this.meter(run), selection, "compaction"),
 					prompt,
 					maxOutputTokens: 16_000,
 					...modelOptions(selection),
@@ -410,15 +421,18 @@ export abstract class Chat extends Think<Env> {
 			});
 			throw new Error("Second Brain is unavailable");
 		}
-		const selection = await hub.resolveModels();
-		this.turnModels = { id: requestId, selection };
-		if (selection.warnings.length) {
+		const models = await this.modelsForTurn(hub, requestId);
+		const { foreground: selection, compaction } = models;
+		const warnings = compaction.warning
+			? [...selection.warnings, compaction.warning]
+			: selection.warnings;
+		if (warnings.length) {
 			this.ctx.waitUntil(
 				hub
 					.tell({
 						key: `model-settings:${this.conversation}:${requestId ?? crypto.randomUUID()}`,
 						kind: "alert",
-						text: selection.warnings.join("\n"),
+						text: warnings.join("\n"),
 					})
 					.catch(() => console.error("Model settings alert failed")),
 			);
@@ -446,7 +460,7 @@ export abstract class Chat extends Think<Env> {
 				? { instructions: this.getSystemPrompt() }
 				: scanned !== system && { instructions: scanned }),
 			tools: turnTools,
-			model: createModel(this.env, this.meter, selection),
+			model: createModel(this.env, this.meter(), selection),
 			maxOutputTokens: 16_000,
 			maxSteps: MAX_STEPS,
 			...modelOptions(selection),

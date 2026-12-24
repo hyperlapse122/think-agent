@@ -775,6 +775,10 @@ export class Assistant extends Chat implements Hub {
 		return this.models.resolve();
 	}
 
+	async resolveTurnModels() {
+		return this.models.resolveTurn();
+	}
+
 	private async ownerStatus() {
 		const { waiting, failed, uncertain, oldestWaitS } = this.deliveries.summary();
 		const delegated = this.delegations.runningCount();

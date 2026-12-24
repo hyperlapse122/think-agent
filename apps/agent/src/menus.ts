@@ -142,17 +142,71 @@ export class Menus {
 		return this.open(action, origin, data);
 	}
 	private async modelMenu(action: Action, pressed: boolean): Promise<Reply> {
-		const [, sub, field, value = "", primary] = action.command.split(/\s+/u);
+		const [, sub, field, value = "", modelOrProvider] = action.command.split(/\s+/u);
 		const { models } = this.host;
 		if (sub === "set" && pressed && field) {
-			const error = await models.change(field, value, primary);
+			const error =
+				field === "compaction"
+					? await models.changeCompaction(value, modelOrProvider, action.version)
+					: await models.change(field, value, modelOrProvider);
 			if (error) {
 				return this.render(error, [], action, "/model");
 			}
 			return this.modelMenu({ command: "/model" }, false);
 		}
-		const selection = await models.resolve();
-		const summary = models.describe(selection);
+		const { foreground: selection, compaction } = await models.resolveTurn();
+		const { saved, warning, revision } = compaction;
+		const compactionLabel = !saved
+			? "Follow the conversation model"
+			: warning
+				? `${saved.id} (unavailable, using the conversation model)`
+				: models.priceLabel(saved.id);
+		const summary = `${models.describe(selection)}\nCompaction: ${compactionLabel}`;
+		if (sub === "compaction") {
+			const providers = ["primary", "fallback"] as const;
+			const catalogs = await Promise.all(
+				providers.map(async (provider) => ({
+					provider,
+					...(await models.catalog(provider)),
+				})),
+			);
+			const notes = catalogs
+				.filter(({ unavailable }) => unavailable)
+				.map(({ provider }) =>
+					provider === "primary"
+						? "Anthropic model list is unavailable."
+						: "Workers AI model list is unavailable.",
+				);
+			const choices = catalogs.flatMap(({ provider, models }) =>
+				models.map(({ id, label }) =>
+					choice(
+						((saved?.id === id && saved.provider === provider && !warning ? "✓ " : "") + label)
+							.slice(0, 100)
+							.toWellFormed(),
+						`/model set compaction ${id} ${provider}`,
+						{ version: revision },
+					),
+				),
+			);
+			return this.render(
+				[
+					summary,
+					"",
+					choices.length
+						? "Choose a model to summarize older messages."
+						: "No compaction models are available.",
+					...notes,
+				].join("\n"),
+				[
+					choice("Follow the conversation model", "/model set compaction default", {
+						version: revision,
+					}),
+					...choices,
+				],
+				action,
+				"/model",
+			);
+		}
 		if (sub === "primary" || sub === "fallback") {
 			const catalog = await models.catalog(sub);
 			const controls = [choice("Use deployment default", `/model set ${sub} default`)];
@@ -217,6 +271,7 @@ export class Menus {
 				choice("Choose model", "/model primary"),
 				choice("Choose fallback", "/model fallback"),
 				choice("Choose effort", "/model effort"),
+				choice("Choose compaction model", "/model compaction"),
 				choice("Restore deployment defaults", "/model set reset"),
 			],
 			{ command: "/model" },

@@ -139,6 +139,7 @@ export default defineConfig({
 						"test/mcp-oauth.test.ts",
 						"test/mcp-github-oauth.test.ts",
 						"test/menus.test.ts",
+						"test/compaction-menu.test.ts",
 						"test/mcp-skills.test.ts",
 						"test/events.test.ts",
 					],
@@ -153,7 +154,11 @@ export default defineConfig({
 						MODEL_PRICES: { "@cf/zai-org/glm-5.3": { input: 10, cached: 1, output: 10 } },
 					}),
 				],
-				test: { name: "fallback-canary", include: ["test/fallback-canary.test.ts"], testTimeout },
+				test: {
+					name: "fallback-canary",
+					include: ["test/fallback-canary.test.ts", "test/compaction.test.ts"],
+					testTimeout,
+				},
 			},
 			{
 				plugins: [worker(true, [secondBrain], "true")],

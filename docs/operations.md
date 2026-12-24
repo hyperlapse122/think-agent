@@ -6,7 +6,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | --- | --- |
 | `/help` | Lists the commands |
 | `/doctor` | Checks deployment bindings, secret availability, providers, and MCP connections |
-| `/model` | Choose the primary model, fallback and effort or restore the deployment defaults |
+| `/model` | Choose the conversation model, fallback, effort, and compaction model or restore the deployment defaults |
 | `/status` | Release, deliveries, approvals, monitors, recent runs, and today's model costs and cache hits |
 | `/status delegates [ID]` | Shows tool history for delegated tasks in the open conversation |
 | `/stop` | Stops the running answers and the delegated tasks of all conversations |
@@ -60,6 +60,10 @@ A stale SHA returns HTTP 412 before claiming. An existing claim returns HTTP 409
 Send `/model` to see the current settings. Choose an Anthropic model, a Workers AI fallback or an effort level. The buttons show the effort levels the primary model supports. Changes apply to all conversations from the next turn and survive deployments.
 
 If a saved model disappears or its provider cannot confirm availability, the agent alerts you and uses the deployment default. Your saved choice stays in place so it can work again when the provider recovers.
+
+In `/model`, select **Choose compaction model** to pick an Anthropic or Workers AI model for summarizing older messages. **Follow the conversation model** clears the override and uses the conversation model and its effort. A dedicated model uses its own default effort and the same configured fallback for eligible transient failures. If the dedicated model becomes unavailable in the catalog, compaction uses the conversation model until the saved choice is available again. The menu shows both the saved choice and the temporary behavior.
+
+Compaction in an active turn uses the settings captured at the start of that turn. Compaction outside a turn uses the current settings. The choice applies to main and named conversations. The menu checks model catalogs without generating text. Compaction usage appears under the model that ran in `/status` and shares the existing budgets.
 
 Restore the defaults to use `ASSISTANT_MODEL`, `ASSISTANT_FALLBACK_MODEL` and `ASSISTANT_EFFORT` again. Add the model ID to `MODEL_PRICES` to price future calls. Token budgets still apply.
 
