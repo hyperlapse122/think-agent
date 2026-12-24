@@ -104,6 +104,9 @@ case "$*" in
 			failed) printf '{"release":"test-sha","checks":{"%s":"failed"}}\n503' "$fixture" ;;
 			staged) printf '{"release":"test-sha","checks":{"events":"failed"},"stage":"replay"}\n503' ;;
 			private-stage) printf '{"release":"test-sha","checks":{"events":"failed"},"stage":"private detail"}\n503' ;;
+			approval-staged) printf '{"release":"test-sha","checks":{"approvals":"failed"},"stage":"park"}\n503' ;;
+			approval-private) printf '{"release":"test-sha","checks":{"approvals":"failed"},"stage":"private detail"}\n503' ;;
+			approval-pass) printf '{"release":"test-sha","checks":{"approvals":"ok"},"stage":"park"}\n200' ;;
 			transcript-staged) printf '{"release":"test-sha","checks":{"transcript":"failed"},"stage":"korean"}\n503' ;;
 			invalid-stage) printf '{"release":"test-sha","checks":{"transcript":"failed"},"stage":"private detail"}\n503' ;;
 			stage-on-pass) printf '{"release":"test-sha","checks":{"transcript":"ok"},"stage":"korean"}\n200' ;;
@@ -322,7 +325,11 @@ done
 approval_failure='{"release":"test-sha","checks":{"approvals":"failed"}}'
 APPROVALS_PROBE=failed expect_failure 'Approval lifecycle failed' "$healthy" "Approval smoke: $approval_failure"
 [[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "Approval smoke: \`$approval_failure\`" ]]
-for probe in stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
+staged_failure='{"release":"test-sha","checks":{"approvals":"failed"},"stage":"park"}'
+APPROVALS_PROBE=approval-staged expect_failure 'Approval parking failed' "$healthy" "Approval smoke: $staged_failure"
+expect_fixture_attempts approval-staged "$approval_attempts"
+[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "Approval smoke: \`$staged_failure\`" ]]
+for probe in approval-private approval-pass stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
 	APPROVALS_PROBE=$probe expect_failure "$probe" "$healthy" 'Approval smoke'
 	[[ $(cat "$GITHUB_STEP_SUMMARY") != *'Approval smoke'* ]]
 done
