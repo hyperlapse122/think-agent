@@ -44,7 +44,12 @@ type Trial = {
 	subject: string;
 	id: number;
 	isolation?: boolean;
-	fault?: "wrong-answer" | "missing-retrieval" | "isolation-leak" | "excess-input";
+	fault?:
+		| "wrong-answer"
+		| "missing-retrieval"
+		| "isolation-leak"
+		| "excess-input"
+		| "extra-request";
 };
 
 async function evaluate({ scenario, subject, id, isolation = false, fault }: Trial) {
@@ -58,6 +63,11 @@ async function evaluate({ scenario, subject, id, isolation = false, fault }: Tri
 	const sent = fakeTelegram(() => {
 		throw new Error("Unexpected outbound request");
 	});
+	if (fault === "extra-request") {
+		vi.spyOn(env.BROWSER, "quickAction").mockResolvedValue(
+			Response.json({ success: true, result: "No code" }),
+		);
+	}
 	let requests = 0;
 	let run: Run | undefined;
 	let rejected: "transport" | "retrieval" | "isolation" | undefined;
@@ -88,7 +98,7 @@ async function evaluate({ scenario, subject, id, isolation = false, fault }: Tri
 			if (!live) {
 				return fixtureResponse(
 					fault === "wrong-answer" ? "Incorrect" : expected,
-					undefined,
+					fault === "extra-request" ? "https://museum.example.org/visiting" : undefined,
 					fault === "excess-input" ? 13_001 : isolation ? 12_701 : 12_823,
 				);
 			}
@@ -238,6 +248,13 @@ it.each([
 
 if (!live) {
 	it.each([
+		{
+			fault: "extra-request",
+			subject: "silver pier",
+			expected: "requests",
+			isolation: true,
+			id: 1207,
+		},
 		{ fault: "excess-input", subject: "plaster tower", expected: "usage", id: 1206 },
 		{ fault: "wrong-answer", subject: "cardboard tram", expected: "answer", id: 1203 },
 		{ fault: "missing-retrieval", subject: "wooden planetarium", expected: "retrieval", id: 1204 },
