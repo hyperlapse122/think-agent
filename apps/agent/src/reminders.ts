@@ -7,6 +7,7 @@ import { blockedInstruction, INSTRUCTION_BLOCKED } from "./instruction-scan.ts";
 import type { Outgoing } from "./deliveries.ts";
 import { ownerRefusal } from "./dispatch-policy.ts";
 import type { TurnAccess } from "./dispatch-policy.ts";
+import type { ModelPick } from "./model-settings.ts";
 import { ReportTools } from "./report-tools.ts";
 import { skillRevisionSchema } from "./skills.ts";
 import type { Skills } from "./skills.ts";
@@ -14,6 +15,7 @@ import type { Skills } from "./skills.ts";
 const callback = "deliverReminder";
 const RECURRING_KEY = "recurring:v1";
 const TOKEN_CAP_PREFIX = "reminder-token-cap:";
+const MODEL_PREFIX = "reminder-model:";
 const MAX_RECURRING = 50;
 const MISSED_AFTER_MS = 24 * 60 * 60 * 1000;
 
@@ -275,6 +277,12 @@ export class ReminderState {
 					this.kv.delete(key);
 				}
 			}
+			for (const [key] of this.kv.list({ prefix: MODEL_PREFIX })) {
+				const id = key.slice(MODEL_PREFIX.length);
+				if (!active.has(id) && !Object.hasOwn(local, id)) {
+					this.kv.delete(key);
+				}
+			}
 		}
 	}
 
@@ -455,6 +463,18 @@ export class ReminderState {
 		return this.kv.get<number>(TOKEN_CAP_PREFIX + id);
 	}
 
+	reportModel(id: string) {
+		return this.kv.get<ModelPick>(MODEL_PREFIX + id);
+	}
+
+	setReportModel(id: string, model?: ModelPick) {
+		if (model) {
+			this.kv.put(MODEL_PREFIX + id, model);
+		} else {
+			this.kv.delete(MODEL_PREFIX + id);
+		}
+	}
+
 	setTokenCap(id: string, limit: number | undefined) {
 		const key = TOKEN_CAP_PREFIX + id;
 		if (limit === undefined) {
@@ -513,6 +533,7 @@ export class ReminderState {
 	clear(id: string) {
 		this.kv.delete(`reminder-control:${id}`);
 		this.setTokenCap(id, undefined);
+		this.setReportModel(id);
 		this.reportTools.set(id, null);
 		this.sql.exec("DELETE FROM reminder_text_edits WHERE id = ?", id);
 	}

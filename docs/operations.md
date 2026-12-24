@@ -92,6 +92,18 @@ A monitor starts a turn only when the watched content changes. Monitor replies f
 
 In `/model`, select **Choose scheduled report model** to pick a model with tool calling for reports in any conversation. By default, reports use the conversation model and its effort. Select **Follow the conversation model** to clear the override. Literal reminders send the saved text without calling a model.
 
+### Choose a model for one report
+
+Find the report ID in `/reminders` and use these commands in your private Telegram chat.
+
+- `/reminders model ID` shows the model and where the setting comes from.
+- `/reminders model ID choices` lists available model IDs with tool calling. Send `/reminders model ID set MODEL` with one of those IDs to save it.
+- `/reminders model ID clear` returns the report to the global scheduled report setting in `/model`.
+
+A report uses its own available override first, then the global scheduled report model, then the conversation model. A dedicated model uses its default effort. If the catalog cannot verify a saved model or it loses tool support, the setting stays saved and new runs use the next available default. Inspect the report to see the effective model. Choose another model or clear the override to recover immediately.
+
+Manual runs save their resolved model, effort, and configured fallback at queue time. Automatic runs save them before submitting the report turn. A retry or restart reuses that route. Manual runs queued before this feature use the previous global routing rules when they first execute. The normal retry, token cap, tool restrictions, and permissions still apply. Editing, rescheduling, or pausing preserves the override. Cancelling removes the setting, and changing or resetting the global `/model` settings leaves per-report overrides in place.
+
 ### Pause or resume a recurring reminder or report
 
 1. Send `/reminders` in your private Telegram chat to find the job ID and see whether the job is active or paused.

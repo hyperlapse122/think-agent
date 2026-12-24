@@ -80,8 +80,8 @@ import { mcpReportToolName, McpServers, signInMessage } from "./mcp.ts";
 import type { McpApprovalBinding, McpCall } from "./mcp.ts";
 import { createModel } from "./model.ts";
 import { allowsReportTool, parseReportTools, REPORT_TOOL_DENIED } from "./report-tools.ts";
-import { ModelSettings } from "./model-settings.ts";
-import type { BackgroundModelRun } from "./model-settings.ts";
+import { eligibleModels, ModelSettings } from "./model-settings.ts";
+import type { BackgroundModelRun, ModelPick } from "./model-settings.ts";
 import { Monitors, quietUntil } from "./monitors.ts";
 import { MEDIA_DAILY_LIMIT, mediaNotice, prepareMedia } from "./owner-media.ts";
 import type { MediaUpdate } from "./owner-media.ts";
@@ -89,6 +89,7 @@ import {
 	cancelReminder,
 	editReminderText,
 	listReminders,
+	manualReminderOccurrence,
 	ReminderState,
 	REMINDER_ID,
 	reminderTools,
@@ -120,6 +121,8 @@ const REPORT_BUDGET_USAGE =
 
 const REPORT_TOOLS_USAGE =
 	"Use /reminders tools ID to view the list. Add set TOOL [TOOL ...] to choose tools, none to block all tools, or clear to use the default tools. Find the ID in /reminders.";
+const REPORT_MODEL_USAGE =
+	"Use /reminders model ID to view a report's model. Add choices to list models, set MODEL to choose one, or clear to use the scheduled report default. Find the ID in /reminders.";
 
 // A background turn's ID names what started it, and Think keeps the ID across restarts.
 const ORIGINS = ["schedule", "event", "monitor", "delegate", "client"] as const;
@@ -815,6 +818,11 @@ export class Assistant extends Chat implements Hub {
 				? this.reportToolsCommand(text, messageId)
 				: "Type /reminders tools ID in your private chat.";
 		}
+		if (text && /^\/reminders\s+model(?:\s|$)/u.test(text)) {
+			return direct && validId && chatId === this.env.TELEGRAM_OWNER_ID
+				? this.reportModelCommand(text, messageId)
+				: "Type /reminders model ID in your private chat.";
+		}
 		if (validId && messageId > last) {
 			kv.put(LAST_OWNER_MESSAGE, messageId);
 		}
@@ -1360,7 +1368,8 @@ export class Assistant extends Chat implements Hub {
 		}
 		const { id, origin } = background;
 		const snapshot = this.runs.backgroundModel(id, origin);
-		const models = await this.models.resolveTurn({ origin, snapshot });
+		const queued = origin === "schedule" ? this.runs.queuedReportModel(id) : undefined;
+		const models = await this.models.resolveTurn({ origin, snapshot: snapshot ?? queued });
 		if (!snapshot && models.background) {
 			models.background = this.runs.saveBackgroundModel(id, origin, models.background);
 		}
@@ -1735,6 +1744,91 @@ export class Assistant extends Chat implements Hub {
 		});
 	}
 
+	private reportModelCommand(text: string, messageId: number) {
+		const [, , id, action, value, extra] = text.trim().split(/\s+/u);
+		if (
+			!id ||
+			!REMINDER_ID.test(id) ||
+			extra ||
+			(action === "set" ? !value : value || (action && action !== "clear" && action !== "choices"))
+		) {
+			return REPORT_MODEL_USAGE;
+		}
+		return this.recurring.mutate(async () => {
+			const local = this.recurring.get(id);
+			const schedule = local
+				? undefined
+				: await this.recurring.findSchedule(this.reminderScheduler, id);
+			const job = local ?? schedule?.payload;
+			if (!job) {
+				return "No reminder or scheduled report matches that ID. Check /reminders.";
+			}
+			if (job.mode !== "report") {
+				return "Model settings apply to scheduled reports. Find a report ID in /reminders.";
+			}
+			const { kv } = this.ctx.storage;
+			if (action === "set" || action === "clear") {
+				const expired = () => messageId <= (kv.get<number>(LAST_OWNER_MESSAGE) ?? 0);
+				const stale = "This model change has expired. Send a new /reminders model command.";
+				if (expired()) {
+					return stale;
+				}
+				let selected: ModelPick | undefined;
+				if (action === "set" && value) {
+					selected = await this.models.reportModelPick(value);
+					if (!selected) {
+						return `Choose an available model with tool calling. Use /reminders model ${id} choices.`;
+					}
+				}
+				if (expired()) {
+					return stale;
+				}
+				if (schedule && schedule.type !== "cron" && schedule.time * 1000 <= Date.now()) {
+					return `${id} is already due. Check /status jobs ${id}.`;
+				}
+				this.ctx.storage.transactionSync(() => {
+					this.recurring.setReportModel(id, selected);
+					kv.put(LAST_OWNER_MESSAGE, messageId);
+				});
+			} else if (messageId > (kv.get<number>(LAST_OWNER_MESSAGE) ?? 0)) {
+				kv.put(LAST_OWNER_MESSAGE, messageId);
+			}
+			const saved = this.recurring.reportModel(id);
+			const { selection, source, warnings } = await this.models.resolveReport(saved);
+			const summary = [
+				`Scheduled report ${id}`,
+				`${source}: ${this.models.priceLabel(selection.primary)}`,
+				...warnings,
+			];
+			if (action !== "choices") {
+				return [
+					...summary,
+					`Use /reminders model ${id} choices to see available models.`,
+					...(saved ? [`Use /reminders model ${id} clear to use the report default.`] : []),
+				].join("\n");
+			}
+			const [anthropic, workers] = await Promise.all([
+				this.models.catalog("primary"),
+				this.models.catalog("fallback"),
+			]);
+			const choices = eligibleModels([...anthropic.models, ...workers.models], "schedule");
+			return this.replyOrFile(
+				[
+					...summary,
+					...(anthropic.unavailable ? ["Anthropic model list is unavailable."] : []),
+					...(workers.unavailable ? ["Workers AI model list is unavailable."] : []),
+					...(choices.length
+						? [
+								`Use /reminders model ${id} set MODEL with one of these IDs:`,
+								...choices.map(({ id }) => id),
+							]
+						: ["No models with tool calling are available. Try again later."]),
+				].join("\n"),
+				"report-models.txt",
+			);
+		});
+	}
+
 	private async reminderCommand(
 		action: string | undefined,
 		id: string | undefined,
@@ -1752,6 +1846,7 @@ export class Assistant extends Chat implements Hub {
 				const text = filterCredentialText(entry.text).replaceAll(/\s+/gu, " ");
 				const preview = text.length > 120 ? `${text.slice(0, 119).toWellFormed()}…` : text;
 				const cap = entry.mode === "report" ? this.recurring.tokenCap(entry.id) : undefined;
+				const model = entry.mode === "report" ? this.recurring.reportModel(entry.id) : undefined;
 				const timing =
 					"schedule" in entry
 						? `${entry.schedule} · ${entry.timeZone}`
@@ -1764,6 +1859,7 @@ export class Assistant extends Chat implements Hub {
 					timing,
 					entry.skill && `Skill ${entry.skill.name} · ${entry.skill.revision}`,
 					cap !== undefined && `Token cap: ${cap} per run`,
+					model && `Model override: ${model.id}`,
 				]
 					.filter(Boolean)
 					.join("\n");
@@ -1774,6 +1870,7 @@ export class Assistant extends Chat implements Hub {
 					"Use /reminders run ID to run a job now, even when paused. Use /reminders reschedule ID WHEN to change timing or /reminders edit ID TEXT to change text. Use /reminders pause ID, /reminders resume ID, or /reminders cancel ID to manage delivery.",
 					REPORT_BUDGET_USAGE,
 					REPORT_TOOLS_USAGE,
+					REPORT_MODEL_USAGE,
 				].join("\n\n"),
 				"reminders.txt",
 			);
@@ -1785,7 +1882,7 @@ export class Assistant extends Chat implements Hub {
 			action !== "edit" &&
 			action !== "reschedule"
 		) {
-			return `Use /reminders to list jobs, or add run ID, reschedule ID WHEN, edit ID TEXT, pause ID, resume ID, or cancel ID. ${REPORT_BUDGET_USAGE} ${REPORT_TOOLS_USAGE}`;
+			return `Use /reminders to list jobs, or add run ID, reschedule ID WHEN, edit ID TEXT, pause ID, resume ID, or cancel ID. ${REPORT_BUDGET_USAGE} ${REPORT_TOOLS_USAGE} ${REPORT_MODEL_USAGE}`;
 		}
 		const argument = action === "edit" ? " TEXT" : action === "reschedule" ? " WHEN" : "";
 		const usage = `/reminders ${action} ID${argument}`;
@@ -2021,6 +2118,10 @@ export class Assistant extends Chat implements Hub {
 			}
 			const { mode, text, conversation, skill } = saved;
 			const reminder = { mode, text: this.recurring.text(id, text), conversation, skill };
+			const route =
+				mode === "report"
+					? (await this.models.resolveReport(this.recurring.reportModel(id))).selection
+					: undefined;
 			const requested = Date.now();
 			// A failed admission can leave an alarm that is already finishing. Arm a fresh one on retry.
 			await this.schedule(0, "deliverManualReminder", request, {
@@ -2029,6 +2130,9 @@ export class Assistant extends Chat implements Hub {
 			});
 			this.ctx.storage.transactionSync(() => {
 				this.jobs.queueManual(id, request, requested, reminder, this.recurring);
+				if (route) {
+					this.runs.snapshotReportModel(`schedule:${manualReminderOccurrence(id, request)}`, route);
+				}
 				if (request > (kv.get<number>(LAST_OWNER_MESSAGE) ?? 0)) {
 					kv.put(LAST_OWNER_MESSAGE, request);
 				}
@@ -2056,8 +2160,13 @@ export class Assistant extends Chat implements Hub {
 
 	private remind(id: string, reminder: Reminder, at: number, timing: Timing) {
 		return this.jobs.dispatchScheduled(id, reminder, at, timing, this.recurring, {
-			report: (conversation, run, text, metadata) =>
-				this.startTurnIn(conversation ?? MAIN, run, text, metadata),
+			report: async (conversation, run, text, metadata) => {
+				if (!this.runs.queuedReportModel(run) && !this.runs.backgroundModel(run, "schedule")) {
+					const { selection } = await this.models.resolveReport(this.recurring.reportModel(id));
+					this.runs.snapshotReportModel(run, selection);
+				}
+				await this.startTurnIn(conversation ?? MAIN, run, text, metadata);
+			},
 			message: (message) => this.tell(message),
 		});
 	}

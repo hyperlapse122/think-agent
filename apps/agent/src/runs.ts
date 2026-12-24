@@ -195,8 +195,18 @@ export class Runs {
 			id TEXT PRIMARY KEY,
 			token_limit INTEGER,
 			charged REAL NOT NULL DEFAULT 0,
-			updated INTEGER NOT NULL
+			updated INTEGER NOT NULL,
+			model_selection TEXT
 		)`);
+		if (
+			!this.sql
+				.exec(
+					"SELECT 1 FROM pragma_table_info('report_run_budgets') WHERE name = 'model_selection'",
+				)
+				.toArray().length
+		) {
+			this.sql.exec("ALTER TABLE report_run_budgets ADD COLUMN model_selection TEXT");
+		}
 		this.sql.exec(
 			"CREATE INDEX IF NOT EXISTS report_run_budgets_updated ON report_run_budgets(updated)",
 		);
@@ -210,6 +220,27 @@ export class Runs {
 			id,
 			limit ?? null,
 			now,
+		);
+	}
+
+	// A report can be queued before its execution row exists.
+	queuedReportModel(id: string) {
+		const row = this.sql
+			.exec<{ model_selection: string | null }>(
+				"SELECT model_selection FROM report_run_budgets WHERE id = ?",
+				id,
+			)
+			.toArray()[0];
+		return row?.model_selection
+			? modelSelectionSchema.parse(JSON.parse(row.model_selection))
+			: undefined;
+	}
+
+	snapshotReportModel(id: string, selection: ModelSelection) {
+		this.sql.exec(
+			"UPDATE report_run_budgets SET model_selection = ? WHERE id = ? AND model_selection IS NULL",
+			JSON.stringify(selection),
+			id,
 		);
 	}
 
