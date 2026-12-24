@@ -8,6 +8,7 @@ import { DelegatedSkill, Delegations, SKILL_REJECTED } from "./delegate.ts";
 import type { ToolEvidence } from "./delegate-evidence.ts";
 import type { DelegateInput } from "./delegate.ts";
 import type { TurnAccess } from "./dispatch-policy.ts";
+import { exerciseSavedReport } from "./job-smoke.ts";
 import type { ModelSelection } from "./model-settings.ts";
 import { dispatchReminder, ReminderState, reminderTools } from "./reminders.ts";
 import type { ScheduledReport } from "./reminders.ts";
@@ -1191,6 +1192,7 @@ async function exerciseBindings(
 	await exerciseDelegationContinuation(storage, skills, approvals, initial);
 	await exerciseWorkspaceDelegation(storage, skills, approvals);
 	await exerciseDelegationCancellation(storage, skills, approvals);
+	await exerciseSavedReport(storage, skills, initial);
 	const scheduled = scheduledBinding(storage, skills, approvals);
 	const delegated = delegatedBinding(storage, skills, approvals);
 	const id = await scheduled.schedule(initial);

@@ -1,8 +1,13 @@
 import { KEEP_SETTLED_MS, KEEP_UNRESOLVED_MS } from "./deliveries.ts";
 import type { DeliveryState } from "./deliveries.ts";
 import { filterCredentialText } from "./credential-filter.ts";
-import { manualReminderOccurrence, manualReminderSchema, reminderOccurrence } from "./reminders.ts";
-import type { Reminder } from "./reminders.ts";
+import {
+	dispatchReminder,
+	manualReminderOccurrence,
+	manualReminderSchema,
+	reminderOccurrence,
+} from "./reminders.ts";
+import type { Reminder, ReminderDispatchHost, ReminderState } from "./reminders.ts";
 import { KEEP_RUNS_MS } from "./runs.ts";
 import type { RunStatus } from "./runs.ts";
 
@@ -97,17 +102,14 @@ export class JobHistory {
 		);
 	}
 
-	async dispatchManual(
-		request: number,
-		run: (id: string, reminder: Reminder, at: number) => Promise<"dispatched" | "expired">,
-	) {
+	async dispatchManual(request: number, host: ReminderDispatchHost) {
 		const entry = this.manualRun(request);
 		if (!entry?.payload) {
 			return;
 		}
 		try {
 			const reminder = manualReminderSchema.parse(JSON.parse(entry.payload));
-			const dispatch = await run(entry.id, reminder, entry.requested);
+			const dispatch = await dispatchReminder(entry.id, reminder, entry.requested, host, request);
 			this.sql.exec(
 				"UPDATE job_manual_runs SET dispatch = ?, payload = NULL WHERE request = ?",
 				dispatch,
@@ -119,7 +121,36 @@ export class JobHistory {
 		}
 	}
 
-	async dispatch(id: string, at: number, job: Job, run: () => Promise<"dispatched" | "expired">) {
+	dispatchScheduled(
+		id: string,
+		reminder: Reminder,
+		at: number,
+		timing: Timing,
+		recurring: ReminderState,
+		host: ReminderDispatchHost,
+	) {
+		if (timing !== "one-shot" && !recurring.allowsOccurrence(id, at)) {
+			return;
+		}
+		const text = recurring.text(id, reminder.text, at);
+		return this.dispatch(
+			id,
+			at,
+			{
+				mode: reminder.mode,
+				timing,
+				zone: timing === "wall-clock" ? recurring.timeZone : undefined,
+			},
+			() => dispatchReminder(id, { ...reminder, text }, at, host),
+		);
+	}
+
+	private async dispatch(
+		id: string,
+		at: number,
+		job: Job,
+		run: () => Promise<"dispatched" | "expired">,
+	) {
 		const cutoff = Math.floor((Date.now() - KEEP_RUNS_MS) / 1000);
 		this.sql.exec("DELETE FROM job_occurrences WHERE due < ?", cutoff);
 		const due = Math.floor(at / 1000);
