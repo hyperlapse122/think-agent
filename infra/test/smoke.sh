@@ -105,6 +105,11 @@ case "$*" in
 			verdict=${SKILLS_PROBE:-ok}
 			[[ -s $MOCK_DIR/events-attempts ]]
 			;;
+		*'Accept: application/vnd.think-agent.models-smoke+json'*)
+			fixture=models
+			verdict=${MODELS_PROBE:-ok}
+			[[ -s $MOCK_DIR/skills-attempts ]]
+			;;
 		*'Accept: application/vnd.think-agent.transcript-smoke+json'*)
 			fixture=transcript
 			verdict=${TRANSCRIPT_PROBE:-ok}
@@ -136,6 +141,7 @@ case "$*" in
 			approval-check-staged) printf '{"release":"test-sha","checks":{"approvals":"failed"},"stage":"edit-check-revoked"}\n503' ;;
 			approval-private) printf '{"release":"test-sha","checks":{"approvals":"failed"},"stage":"private detail"}\n503' ;;
 			approval-pass) printf '{"release":"test-sha","checks":{"approvals":"ok"},"stage":"park"}\n200' ;;
+			models-*) printf '{"release":"test-sha","checks":{"models":"failed"},"stage":"%s"}\n503' "${verdict#models-}" ;;
 			transcript-staged) printf '{"release":"test-sha","checks":{"transcript":"failed"},"stage":"korean"}\n503' ;;
 			transcript-usage) printf '{"release":"test-sha","checks":{"transcript":"failed"},"stage":"usage"}\n503' ;;
 			invalid-stage) printf '{"release":"test-sha","checks":{"transcript":"failed"},"stage":"private detail"}\n503' ;;
@@ -216,6 +222,7 @@ run_smoke() {
 	: >"$mcp_grant_attempts"
 	: >"$MOCK_DIR/events-attempts"
 	: >"$MOCK_DIR/skills-attempts"
+	: >"$MOCK_DIR/models-attempts"
 	: >"$GITHUB_STEP_SUMMARY"
 	BASH_ENV="$mock_dir/clock" WEBHOOK_INFO=$1 bash "$smoke" "$origin" test-sha
 }
@@ -274,7 +281,13 @@ expect_success() {
 		exit 1
 	fi
 	[[ $(wc -l <"$MOCK_DIR/skills-attempts") == 1 ]]
-	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`"$'\n'"Approval smoke: \`$approvals\`"$'\n'"MCP grant smoke: \`$grants\`"$'\n'"Event smoke: \`$events\`"$'\n'"Skills smoke: \`$skills\`" ]]
+	local models='{"release":"test-sha","checks":{"models":"ok"}}'
+	if [[ $output != *"Model settings smoke: $models"* ]]; then
+		echo "$label should record a release-matched model settings pass" >&2
+		exit 1
+	fi
+	[[ $(wc -l <"$MOCK_DIR/models-attempts") == 1 ]]
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`"$'\n'"Approval smoke: \`$approvals\`"$'\n'"MCP grant smoke: \`$grants\`"$'\n'"Event smoke: \`$events\`"$'\n'"Skills smoke: \`$skills\`"$'\n'"Model settings smoke: \`$models\`" ]]
 	[[ $(wc -l <"$mcp_grant_attempts") == 1 ]]
 	[[ $(wc -l <"$checkpoint_attempts") == 1 && $(wc -l <"$transcript_attempts") == "$expected_transcripts" ]]
 	[[ $(wc -l <"$conversation_attempts") == 1 && $(wc -l <"$approval_attempts") == 1 ]]
@@ -468,5 +481,14 @@ for probe in stale wrong-release unexpected-status extra-fields timeout; do
 	SKILLS_PROBE=$probe expect_failure "$probe" "$healthy" 'Skills smoke'
 	expect_fixture_attempts "$probe" "$MOCK_DIR/skills-attempts"
 	[[ $(cat "$GITHUB_STEP_SUMMARY") != *'Skills smoke'* ]]
+done
+models_failure='{"release":"test-sha","checks":{"models":"failed"},"stage":"catalog"}'
+MODELS_PROBE=models-catalog expect_failure 'Live catalog unavailable' "$healthy" "Model settings smoke: $models_failure"
+[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "Model settings smoke: \`$models_failure\`" ]]
+[[ $(wc -l <"$MOCK_DIR/models-attempts") == 1 ]]
+for probe in failed 'models-private detail' wrong-release false-pass extra-fields timeout; do
+	MODELS_PROBE=$probe expect_failure "$probe" "$healthy" 'Model settings smoke'
+	[[ $(cat "$GITHUB_STEP_SUMMARY") != *'Model settings smoke'* ]]
+	[[ $(wc -l <"$MOCK_DIR/models-attempts") == 1 ]]
 done
 echo 'Deploy smoke checks passed.'

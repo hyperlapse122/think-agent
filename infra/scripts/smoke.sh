@@ -229,6 +229,10 @@ check_fixture() {
 			| select(["release","rpc","storage","setup","authorization","replay","rejection",
 				"capacity","acknowledgement","overflow","cleanup"] | any(. == $stage))
 			| select(. == {release: $release, checks: {events: "failed"}, stage: $stage})
+		elif $fixture == "models" and $verdict == "failed" then
+			.stage as $stage
+			| select(["release","storage","catalog","primary","fallback","effort","reopen","stale-reset","reset","cleanup","rpc"] | any(. == $stage))
+			| select(. == ($expected + {stage: $stage}))
 		elif $fixture == "checkpoints" and $verdict == "failed" and has("stage") then
 			.stage as $stage
 			| select(["release","reset","alarm","setup","create","edit","diff","undo","inverse","cleanup","rpc"] | any(. == $stage))
@@ -267,3 +271,4 @@ check_fixture approvals 'Approval smoke'
 check_fixture mcp-grants 'MCP grant smoke'
 check_fixture events 'Event smoke'
 check_fixture skills 'Skills smoke'
+check_fixture models 'Model settings smoke'

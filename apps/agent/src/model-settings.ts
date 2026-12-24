@@ -140,7 +140,8 @@ export function deploymentModels(env: Env): ModelSelection {
 	};
 }
 
-async function anthropic(env: Env, path: string, params?: URLSearchParams) {
+async function anthropic(env: Env, path: string, params?: URLSearchParams, deadline?: AbortSignal) {
+	deadline?.throwIfAborted();
 	const url = new URL(
 		`https://workers-binding.ai/ai-gateway/gateways/${encodeURIComponent(env.AI_GATEWAY_ID)}/anthropic/v1/models${path}`,
 	);
@@ -151,10 +152,11 @@ async function anthropic(env: Env, path: string, params?: URLSearchParams) {
 	if (!hasFetch(binding)) {
 		throw new Error("The AI binding cannot fetch the Anthropic catalog");
 	}
+	const timeout = AbortSignal.timeout(5000);
 	const response = await binding.fetch(url.toString(), {
 		method: "GET",
 		headers: { "anthropic-version": "2023-06-01" },
-		signal: AbortSignal.timeout(5000),
+		signal: deadline ? AbortSignal.any([deadline, timeout]) : timeout,
 	});
 	if (!response.ok) {
 		throw new Error(`Anthropic model catalog returned ${response.status}`);
@@ -183,6 +185,7 @@ export class ModelSettings {
 	constructor(
 		private kv: SyncKvStorage,
 		private env: Env,
+		private catalogDeadline?: AbortSignal,
 	) {}
 
 	private preferences(): Preferences {
@@ -193,7 +196,7 @@ export class ModelSettings {
 		const models = new Map<string, CatalogModel>();
 		const params = new URLSearchParams({ limit: "100" });
 		for (let page = 0; page < 20; page++) {
-			const data = claudePage.parse(await anthropic(this.env, "", params));
+			const data = claudePage.parse(await anthropic(this.env, "", params, this.catalogDeadline));
 			for (const model of data.data) {
 				if (model.lifecycle !== "retired") {
 					models.set(model.id, fromClaude(model));
@@ -214,6 +217,7 @@ export class ModelSettings {
 		const models = new Map<string, CatalogModel>();
 		const perPage = 50;
 		for (let page = 1; page <= 20; page++) {
+			this.catalogDeadline?.throwIfAborted();
 			const data = workerPage.parse(
 				await this.env.AI.models({ task: "Text Generation", page, per_page: perPage }),
 			);
@@ -518,7 +522,9 @@ export class ModelSettings {
 		}
 		// The deployment ID can be an alias absent from the paginated model list.
 		try {
-			const model = claudeModel.parse(await anthropic(this.env, "/" + encodeURIComponent(id)));
+			const model = claudeModel.parse(
+				await anthropic(this.env, "/" + encodeURIComponent(id), undefined, this.catalogDeadline),
+			);
 			return model.lifecycle === "retired" ? undefined : fromClaude(model);
 		} catch {
 			return undefined;

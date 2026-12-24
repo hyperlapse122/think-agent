@@ -170,11 +170,11 @@ Before any dependency or fixture probe, Deploy sends an authenticated
 `GET /owner/smoke` with the same bearer token and quoted `If-Match` SHA as
 the POST requests. The Worker checks its own release first. It then reads
 the release from the named checkpoint, transcript, conversation, approval,
-MCP grant, event and skill objects without running their fixtures. The two
+MCP grant, event, skill, and model settings objects without running their fixtures. The two
 approval and grant objects share a class but have separate names.
 
 HTTP 200 returns only `{"release":"<expected-sha>","readiness":"ready"}`
-when all seven match. Deploy waits two seconds between reads only for an
+when all eight match. Deploy waits two seconds between reads only for an
 empty HTTP 412 from a stale Worker or an exact HTTP 200 response with the
 expected Worker SHA and `"readiness":"skew"` from valid, differing object
 SHAs. Each read gets the time left in a 35-second window. Deploy stops
@@ -342,6 +342,14 @@ The fixture checks that pending and rejected skills stay out of the runtime cata
 The fixture supplies synthetic chat messages, model selection, usage, and owner commands. It exercises transcript lookup, review admission and accounting, and skill approval and retrieval. Live provider routing, model judgment, and Telegram delivery are outside this probe. It uses no owner data, network calls, or release model budget.
 
 To rerun the probe alone, use the checkpoint command above with the header `Accept: application/vnd.think-agent.skills-smoke+json`. HTTP 200 returns `{"release":"<release-sha>","checks":{"skills":"ok"}}`. HTTP 503 returns the same fields with `"skills":"failed"`. Deploy validates the expected release and the exact response shape before it records the release and verdict in the log and step summary.
+
+### Model settings smoke
+
+After the skills check, the deployment smoke opens the shipped `/model` menu in its own SQLite Durable Object. It reads both catalogs through the existing AI binding, chooses a different Anthropic model and supported effort, and selects a Workers AI fallback whose metadata advertises tool calling. It checks the effort buttons against the selected model's capabilities, reopens settings, verifies next-turn resolution, rejects an older reset button, and restores the deployment defaults.
+
+The catalog reads share an eight-second deadline and retain the existing page limits. The fixture deletes its menu and settings records after the run and arms a 60-second cleanup alarm for interruptions. It uses no owner storage and makes no generation or Telegram calls. Missing metadata or a lack of compatible selections fails the release check.
+
+To rerun only this check after deployment, use the authenticated checkpoint command above with `Accept: application/vnd.think-agent.models-smoke+json` and the deployed release in `If-Match`. The response contains the release and a `checks.models` verdict. HTTP 503 includes a fixed failure stage without catalog details. Private Telegram acceptance still needs to verify how the menu renders, callbacks reach the agent, and an authorized turn uses the selected settings. A paid fallback retry remains a separate acceptance check.
 
 ### Production fallback acceptance
 

@@ -1,0 +1,192 @@
+import { DurableObject } from "cloudflare:workers";
+import { fallbackRoutes } from "./fallback-routes.ts";
+import { Menus } from "./menus.ts";
+import { deploymentModels, ModelSettings } from "./model-settings.ts";
+import type { Reply } from "./telegram.ts";
+
+const CATALOG_TIMEOUT_MS = 8000;
+const CLEANUP_DELAY_MS = 60_000;
+const origin = "https://fixture.invalid";
+const resetLabel = "Restore deployment defaults";
+
+export const modelStages = [
+	"release",
+	"storage",
+	"catalog",
+	"primary",
+	"fallback",
+	"effort",
+	"reopen",
+	"stale-reset",
+	"reset",
+	"cleanup",
+] as const;
+type ModelStage = (typeof modelStages)[number];
+
+function requireCheck(condition: unknown): asserts condition {
+	if (!condition) {
+		throw new Error("Model smoke assertion failed");
+	}
+}
+
+function buttons(reply: Reply | undefined) {
+	return typeof reply === "object" ? reply.buttons.flat() : [];
+}
+
+function text(reply: Reply | undefined) {
+	return typeof reply === "object" ? reply.text : reply;
+}
+
+function callback(reply: Reply | undefined, label: string) {
+	const matches = buttons(reply).filter((button) => button.text === label);
+	requireCheck(matches.length === 1 && matches[0]?.callback_data.startsWith("menu:"));
+	return matches[0].callback_data;
+}
+
+async function pickModel(menus: Menus, reply: Reply | undefined, label: string, choices: number) {
+	for (let page = 0; page <= Math.ceil(choices / 8); page++) {
+		if (buttons(reply).some((button) => button.text === label)) {
+			return menus.press(callback(reply, label), origin);
+		}
+		reply = await menus.press(callback(reply, "Next"), origin);
+	}
+	throw new Error("Model choice missing from menu");
+}
+
+async function exerciseModels(
+	storage: DurableObjectStorage,
+	env: Env,
+	enter: (stage: ModelStage) => void,
+) {
+	enter("catalog");
+	const deadline = new AbortController();
+	const models = new ModelSettings(storage.kv, env, deadline.signal);
+	const catalogs = await Promise.race([
+		Promise.all([models.catalog("primary"), models.catalog("fallback")]),
+		scheduler.wait(CATALOG_TIMEOUT_MS, { signal: deadline.signal }),
+	]).finally(() => deadline.abort());
+	requireCheck(catalogs);
+	const [anthropic, workers] = catalogs;
+	requireCheck(!anthropic.unavailable && !workers.unavailable);
+	const defaults = deploymentModels(env);
+	const configured = fallbackRoutes(env, defaults);
+	const primary = anthropic.models.find(
+		({ id, efforts }) =>
+			id !== defaults.primary && efforts?.some((effort) => effort !== defaults.effort),
+	);
+	const fallback = workers.models.find(
+		({ id, tools }) => tools && !configured.some((route) => route.id === id),
+	);
+	const effort = primary?.efforts?.find((level) => level !== defaults.effort);
+	requireCheck(primary && fallback && effort);
+
+	const menus = new Menus(storage.sql, { models });
+	menus.setUp();
+	const open = () => menus.input("/model", origin, crypto.randomUUID());
+	const initial = await open();
+	const staleReset = callback(initial, resetLabel);
+	const primaryMenu = await open();
+
+	enter("primary");
+	const pickedPrimary = await pickModel(
+		menus,
+		await menus.press(callback(primaryMenu, "Choose model"), origin),
+		primary.label.slice(0, 100).toWellFormed(),
+		anthropic.models.length,
+	);
+	requireCheck(text(pickedPrimary)?.includes(`Model: ${models.priceLabel(primary.id)}\n`));
+
+	enter("fallback");
+	const pickedFallback = await pickModel(
+		menus,
+		await menus.press(callback(pickedPrimary, "Choose fallback"), origin),
+		fallback.label.slice(0, 100).toWellFormed(),
+		workers.models.length,
+	);
+	requireCheck(text(pickedFallback)?.includes(`Fallback: ${models.priceLabel(fallback.id)}\n`));
+
+	enter("effort");
+	const efforts = await menus.press(callback(pickedFallback, "Choose effort"), origin);
+	const labels = buttons(efforts)
+		.map(({ text: label }) => label.replace(/^✓ /u, ""))
+		.filter((label) => label !== "Back");
+	requireCheck(
+		JSON.stringify(labels) === JSON.stringify(["Model default", ...(primary.efforts ?? [])]),
+	);
+	const pickedEffort = await menus.press(callback(efforts, effort), origin);
+	requireCheck(text(pickedEffort)?.includes(`Effort: ${effort}\n`));
+
+	const checkSelection = async () => {
+		const { foreground } = await models.resolveTurn();
+		const routes = fallbackRoutes(env, foreground);
+		requireCheck(
+			foreground.primary === primary.id &&
+				foreground.effort === effort &&
+				foreground.warnings.length === 0 &&
+				routes.length === 1 &&
+				routes[0]?.provider === "workers-ai" &&
+				routes[0].id === fallback.id &&
+				routes[0].tools,
+		);
+	};
+
+	enter("reopen");
+	const reopened = new Menus(storage.sql, { models });
+	const settings = await reopened.input("/model", origin, crypto.randomUUID());
+	requireCheck(
+		text(settings)?.startsWith(
+			`Model: ${models.priceLabel(primary.id)}\nFallback: ${models.priceLabel(fallback.id)}\nEffort: ${effort}\n`,
+		),
+	);
+	await checkSelection();
+
+	enter("stale-reset");
+	const rejected = await reopened.press(staleReset, origin);
+	requireCheck(text(rejected) === "Model settings have changed. Open /model to choose again.");
+	await checkSelection();
+
+	enter("reset");
+	const reset = await reopened.press(callback(settings, resetLabel), origin);
+	requireCheck(text(reset)?.startsWith(models.describe(defaults) + "\n"));
+	requireCheck(
+		JSON.stringify((await models.resolveTurn()).foreground) === JSON.stringify(defaults),
+	);
+}
+
+export class ModelSmoke extends DurableObject<Env> {
+	smokeRelease() {
+		return this.env.RELEASE_SHA;
+	}
+
+	async run(release: string): Promise<true | ModelStage> {
+		if (!release || release !== this.env.RELEASE_SHA) {
+			return "release";
+		}
+		return this.ctx.blockConcurrencyWhile(async () => {
+			const { storage } = this.ctx;
+			let stage: ModelStage = "storage";
+			try {
+				await storage.deleteAll();
+				await storage.setAlarm(Date.now() + CLEANUP_DELAY_MS);
+				try {
+					await exerciseModels(storage, this.env, (next) => {
+						stage = next;
+					});
+					return true;
+				} catch {
+					return stage;
+				} finally {
+					stage = "cleanup";
+					await storage.deleteAll();
+					await storage.deleteAlarm();
+				}
+			} catch {
+				return stage;
+			}
+		});
+	}
+
+	async alarm() {
+		await this.ctx.blockConcurrencyWhile(() => this.ctx.storage.deleteAll());
+	}
+}

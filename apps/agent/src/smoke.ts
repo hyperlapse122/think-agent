@@ -4,6 +4,7 @@ import { approvalStages } from "./approval-smoke.ts";
 import { checkpointStages } from "./checkpoint-smoke.ts";
 import { inspectDoctor } from "./doctor.ts";
 import type { EventStage } from "./event-smoke.ts";
+import { modelStages } from "./model-smoke.ts";
 import { primaryModel } from "./model.ts";
 import { deploymentDiagnosticFallbacks } from "./fallback-routes.ts";
 import { statusRelease } from "./release.ts";
@@ -20,8 +21,10 @@ type Fixture =
 	| "approvals"
 	| "mcp-grants"
 	| "skills"
-	| "events";
+	| "events"
+	| "models";
 const fixtureMediaTypes = new Map<string, Fixture>([
+	["application/vnd.think-agent.models-smoke+json", "models"],
 	["application/vnd.think-agent.skills-smoke+json", "skills"],
 	["application/vnd.think-agent.events-smoke+json", "events"],
 	["application/vnd.think-agent.mcp-grants-smoke+json", "mcp-grants"],
@@ -65,13 +68,14 @@ export async function smokeCheck(
 	request: Request,
 	env: Env,
 	runFixture: Record<
-		Exclude<Fixture, "checkpoints" | "approvals" | "events" | "transcript">,
+		Exclude<Fixture, "checkpoints" | "approvals" | "events" | "transcript" | "models">,
 		(release: string) => Promise<boolean>
 	> & {
 		releases: () => Promise<Array<string>>;
 		checkpoints: (release: string) => Promise<boolean | string>;
 		approvals: (release: string) => Promise<boolean | string>;
 		events: (release: string) => Promise<boolean | EventStage>;
+		models: (release: string) => Promise<true | (typeof modelStages)[number]>;
 		transcript: (release: string) => Promise<TranscriptResult>;
 	},
 ) {
@@ -154,7 +158,12 @@ export async function smokeCheck(
 			{ status: ok ? 200 : 503, headers },
 		);
 	}
-	if (fixture === "transcript" || fixture === "approvals" || fixture === "checkpoints") {
+	if (
+		fixture === "transcript" ||
+		fixture === "approvals" ||
+		fixture === "checkpoints" ||
+		fixture === "models"
+	) {
 		const result = await Promise.resolve()
 			.then(() => runFixture[fixture](release))
 			.catch(() => undefined);
@@ -163,6 +172,7 @@ export async function smokeCheck(
 		}
 		const stages = {
 			transcript: transcriptStages,
+			models: modelStages,
 			approvals: approvalStages,
 			checkpoints: checkpointStages,
 		}[fixture];
