@@ -4,6 +4,7 @@ import { Assistant } from "./assistant.ts";
 import { bindNamedTools } from "./capabilities.ts";
 import { Chat, finalText } from "./chat.ts";
 import type { Blocks, SharedTools } from "./chat.ts";
+import { isWebTool } from "./web-tool-policy.ts";
 
 /** A named conversation, in a facet of the Assistant. It owns its messages, and nothing shared. */
 export class Conversation extends Chat {
@@ -82,8 +83,13 @@ export class Conversation extends Chat {
 
 	private async callShared(name: string, input: unknown, id: string, signal?: AbortSignal) {
 		const run = this.currentRun();
+		const webContext =
+			name === "codemode" || isWebTool(name) ? await this.webContext(run) : undefined;
 		const hub = await this.hub();
 		signal?.throwIfAborted();
-		return hub.callSharedTool({ id, conversation: this.conversation, run, name, input }, signal);
+		return hub.callSharedTool(
+			{ id, conversation: this.conversation, run, name, input, webContext },
+			signal,
+		);
 	}
 }

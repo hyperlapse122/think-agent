@@ -212,7 +212,7 @@ it.each([
 				const rendered = browser.mock.calls.length;
 				await expect(
 					runInDurableObject(assistant, async (_instance, { storage }) => {
-						const tools = webTools(env, new UrlGrants(storage.sql));
+						const tools = webTools(env, new UrlGrants(storage.sql), () => true);
 						return tools.web_fetch.execute({ url: pageOnlyUrl }, {});
 					}),
 				).rejects.toThrow("Only exact URLs from the owner or web_search results can be fetched.");

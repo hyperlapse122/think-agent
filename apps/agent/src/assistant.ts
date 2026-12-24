@@ -24,6 +24,8 @@ import type {
 	SharedTools,
 } from "./chat.ts";
 import { bindDelegateTools, bindSharedTools } from "./capabilities.ts";
+import { isWebTool, WEB_TOOLS_DISABLED, WebToolPolicy } from "./web-tool-policy.ts";
+import type { ChatWebContext } from "./web-tool-policy.ts";
 import { namespaceSection } from "./codemode.ts";
 import type { Namespace } from "./codemode.ts";
 import commands from "./commands.json";
@@ -157,6 +159,7 @@ export class Assistant extends Chat implements Hub {
 		string,
 		{ expires: number; input?: string; url?: string }
 	>();
+	private readonly webPolicy = new WebToolPolicy(this.ctx.storage.kv);
 	private readonly models = new ModelSettings(this.ctx.storage.kv, this.env);
 	private readonly grants = new UrlGrants(this.ctx.storage.sql);
 	private readonly events = new EventLog(this.ctx.storage.sql);
@@ -243,7 +246,16 @@ export class Assistant extends Chat implements Hub {
 			},
 		},
 		availableTools: async (names) =>
-			Object.keys(await bindDelegateTools({ env: this.env, grants: this.grants }, names)),
+			Object.keys(
+				await bindDelegateTools(
+					{
+						env: this.env,
+						grants: this.grants,
+						webAllowed: () => this.delegationWebToolsEnabled(),
+					},
+					names,
+				),
+			).filter((name) => !isWebTool(name) || this.delegationWebToolsEnabled()),
 		prepare: async () => {
 			await this.clearAgentToolRuns({ olderThan: Date.now() - KEEP_DELEGATES_MS });
 		},
@@ -755,6 +767,11 @@ export class Assistant extends Chat implements Hub {
 		if (validId && messageId > last) {
 			kv.put(LAST_OWNER_MESSAGE, messageId);
 		}
+		if (text && /^\/web_tools(?:\s|$)/u.test(text)) {
+			return direct && validId && chatId === this.env.TELEGRAM_OWNER_ID
+				? this.webPolicy.command(text, messageId)
+				: "Type /web_tools in your private chat.";
+		}
 		const search = text?.match(/^\/(search(?:_view)?)(?:\s|$)/u);
 		if (search && text) {
 			const verb = search[1];
@@ -957,6 +974,8 @@ export class Assistant extends Chat implements Hub {
 				return action
 					? "Use /context to see usage for the open conversation."
 					: this.ownerContext();
+			case "/web_tools":
+				return "Type /web_tools in your private chat.";
 			case "/compact":
 				return "Type /compact in your private chat.";
 			case "/search":
@@ -1213,6 +1232,14 @@ export class Assistant extends Chat implements Hub {
 
 	async delegationModel(run: string) {
 		return this.delegations.modelFor(run, () => this.resolveModels());
+	}
+
+	delegationWebToolsEnabled() {
+		return this.webPolicy.enabled("delegate");
+	}
+
+	webToolsEnabled(context: ChatWebContext) {
+		return context === "background" || this.webPolicy.enabled(context);
 	}
 
 	delegationToolScope(run: string) {
@@ -1657,6 +1684,7 @@ export class Assistant extends Chat implements Hub {
 			...this.buildTools(
 				{ conversation: MAIN, run: () => this.payer(this.currentRun()) },
 				await this.readNamespaces(),
+				async () => this.webToolsEnabled(await this.webContext(this.currentRun())),
 			),
 			...this.localTools(Boolean(this.servers.capabilityServer())),
 		};
@@ -1680,11 +1708,16 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	/** The tools that every conversation has, for one caller. */
-	private buildTools(caller: Caller, withMemory: boolean): ToolSet {
+	private buildTools(
+		caller: Caller,
+		withMemory: boolean,
+		webAllowed: () => boolean | Promise<boolean>,
+	): ToolSet {
 		return bindSharedTools({
 			env: this.env,
 			grants: this.grants,
 			caller,
+			webAllowed,
 			access: () => this.approvals.turnAccess(caller.conversation, caller.run()),
 			browsers: this.browsers,
 			reminders: (conversation, access) => this.getReminderTools(conversation, access),
@@ -1702,6 +1735,7 @@ export class Assistant extends Chat implements Hub {
 		const tools = this.buildTools(
 			{ conversation: MAIN, run: () => "" },
 			await this.readNamespaces(),
+			() => false,
 		);
 		return {
 			capabilityReports: Boolean(this.servers.capabilityServer()),
@@ -1722,13 +1756,21 @@ export class Assistant extends Chat implements Hub {
 
 	/** Runs a tool for a named conversation. Resolves with its result as JSON. */
 	async callSharedTool(
-		{ id, name, input, conversation, run }: SharedCall,
+		{ id, name, input, conversation, run, webContext = "chat" }: SharedCall,
 		abortSignal?: AbortSignal,
 	): Promise<string> {
+		const webAllowed = () => this.webToolsEnabled(webContext);
+		if (isWebTool(name) && !webAllowed()) {
+			throw new Error(WEB_TOOLS_DISABLED);
+		}
 		const withMemory =
 			Boolean(this.env.SECOND_BRAIN) &&
 			(this.namespaces.length > 0 || (await this.readNamespaces()));
-		const offered = this.buildTools({ conversation, run: () => this.payer(run) }, withMemory)[name];
+		const offered = this.buildTools(
+			{ conversation, run: () => this.payer(run) },
+			withMemory,
+			webAllowed,
+		)[name];
 		if (!offered?.execute) {
 			throw new Error(`There is no tool ${name}.`);
 		}
