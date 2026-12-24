@@ -17,7 +17,10 @@
 		"command": "export",
 		"description": "Sends a conversation as a Markdown file. Add NAME for another one"
 	},
-	{ "command": "approvals", "description": "Lists open approvals. Add approve ID or reject ID" },
+	{
+		"command": "approvals",
+		"description": "Lists open approvals. Add grants to see saved MCP approvals"
+	},
 	{
 		"command": "deliveries",
 		"description": "Lists failed and uncertain messages. Add resend ID or dismiss ID"

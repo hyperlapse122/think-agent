@@ -38,6 +38,7 @@ const clientsSchema = z.record(
 );
 const withoutSlash = (issuer: string) => issuer.replace(/\/$/u, "");
 const codeExchange = new AsyncLocalStorage<McpOAuthProvider>();
+export const mcpDispatch = new AsyncLocalStorage<(() => void) | undefined>();
 const authorizationQueues = new WeakMap<DurableObjectStorage, Map<string, Promise<void>>>();
 
 /** The clients that the owner registered by hand, by issuer. A bad value must not stop the agent. */
@@ -160,6 +161,7 @@ export class McpOAuthProvider extends DurableObjectOAuthClientProvider {
 
 	wrapMcpFetch(next: typeof fetch): typeof fetch {
 		return async (input, init) => {
+			mcpDispatch.getStore()?.();
 			const response = await next(input, init);
 			const selected = this.scopesForServer?.(this.serverId);
 			const scope =

@@ -31,6 +31,7 @@ export class Conversations {
 			unfinished: (name: string) => number;
 			/** Ends that work. */
 			dropWork: (name: string) => Promise<void>;
+			reset: (name: string, clear: () => Promise<void>) => Promise<void>;
 			erase: (name: string) => Promise<void>;
 			sendFile: (name: string, text: string) => Promise<boolean>;
 		},
@@ -250,11 +251,13 @@ export class Conversations {
 	private async reset(name: string) {
 		// First, so that a second press can't delete what the owner writes after this.
 		this.sql.exec("DELETE FROM conversation_resets");
-		const chat = await this.host.open(name);
-		await this.host.dropWork(name);
-		await chat.clearMessages();
-		// The turn that this stopped could still start work until now.
-		await this.host.dropWork(name);
+		await this.host.reset(name, async () => {
+			const chat = await this.host.open(name);
+			await this.host.dropWork(name);
+			await chat.clearMessages();
+			// The turn that this stopped could still start work until now.
+			await this.host.dropWork(name);
+		});
 		return `${name} is empty now.`;
 	}
 

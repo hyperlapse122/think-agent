@@ -13,7 +13,7 @@ import {
 } from "./credential-filter.ts";
 import type { Outgoing } from "./deliveries.ts";
 import { signInKey } from "./mcp-result.ts";
-import { MCP_CALLBACK_PATH, connectionFailure, refreshKey } from "./mcp-oauth.ts";
+import { MCP_CALLBACK_PATH, connectionFailure, mcpDispatch, refreshKey } from "./mcp-oauth.ts";
 import type { RefreshState } from "./mcp-oauth.ts";
 import {
 	describeSkills,
@@ -93,30 +93,48 @@ function signInNeeded(server: string) {
 	);
 }
 
-const binding = z.object({ decision: z.uuid(), target: z.string().min(1) });
+const reuseSchema = z.object({ epoch: z.string(), grant: z.string().optional() });
+export const mcpApprovalBinding = z.object({
+	decision: z.string().min(1),
+	target: z.string().min(1),
+	reuse: reuseSchema.optional(),
+});
+export type McpApprovalBinding = z.infer<typeof mcpApprovalBinding>;
 
 export function mcpAskAction(
-	targetFor: (call: McpCall) => Promise<string>,
-	run: (call: McpCall, target: string) => Promise<string>,
+	bind: (call: McpCall, run: string) => Promise<Omit<McpApprovalBinding, "decision">>,
+	run: (
+		call: McpCall,
+		binding: McpApprovalBinding,
+		requestId: string,
+		signal: AbortSignal,
+	) => Promise<string>,
 ) {
 	return action({
 		description:
-			"Run an MCP tool whose mode is ask. The turn pauses until the owner decides in Telegram.",
+			"Run an MCP tool whose mode is ask. The turn pauses for an owner decision unless this exact call has a reusable approval.",
 		inputSchema: mcpCallSchema,
 		kind: "durable-pause",
 		// Think parks this validated input with the decision and resumes it without reauthorizing.
 		// Only this hook adds the binding. The model schema strips unknown fields.
-		approval: async ({ input }) => {
-			const target = await targetFor(input);
-			Object.assign(input, { decision: crypto.randomUUID(), target });
-			return true;
+		approval: async ({ input, ctx }) => {
+			const binding = await bind(input, ctx.requestId);
+			// Think can replay an inline action without a parked input. Keep its ledger key stable.
+			const decision = binding.reuse?.grant
+				? createHash("sha256")
+						.update(JSON.stringify([ctx.requestId, ctx.toolCallId]))
+						.digest("hex")
+				: crypto.randomUUID();
+			Object.assign(input, binding, { decision });
+			return !binding.reuse?.grant;
 		},
-		idempotencyKey: ({ input }) => binding.parse(input).decision,
+		idempotencyKey: ({ input }) => mcpApprovalBinding.parse(input).decision,
 		approvalRisk: "high",
 		approvalSummary: "Call a connected service",
 		// Longer than the call itself, whose result would otherwise be lost while it still ran.
 		timeoutMs: CONNECT_MS + CALL_MS + 5000,
-		execute: (call) => run(call, binding.parse(call).target),
+		execute: (call, ctx) =>
+			run(mcpCallSchema.parse(call), mcpApprovalBinding.parse(call), ctx.requestId, ctx.signal),
 	});
 }
 
@@ -245,7 +263,7 @@ export class McpServers {
 		}
 	}
 
-	async approvalTarget(call: McpCall) {
+	async approvalStatus(call: McpCall) {
 		await this.host.mcp.waitForConnections({ timeout: CONNECT_MS });
 		return this.currentTarget(call);
 	}
@@ -265,7 +283,7 @@ export class McpServers {
 		) {
 			throw new Error("The MCP tool is unavailable or has changed. Request a new approval.");
 		}
-		return createHash("sha256")
+		const target = createHash("sha256")
 			.update(
 				JSON.stringify([
 					server,
@@ -279,9 +297,15 @@ export class McpServers {
 				]),
 			)
 			.digest("hex");
+		return { target, mode: permission.mode };
 	}
 
-	private async call({ server, tool: name, input }: McpCall, target?: string) {
+	private async call(
+		{ server, tool: name, input }: McpCall,
+		target?: string,
+		check?: (mode: Mode) => void,
+		signal?: AbortSignal,
+	) {
 		const found = (await this.usable()).find(
 			({ offered }) => offered.serverId === server && offered.name === name,
 		);
@@ -294,15 +318,27 @@ export class McpServers {
 			}
 			throw new Error("The owner has not allowed this tool, or its server is unavailable.");
 		}
-		if (target !== undefined) {
-			if (target !== this.currentTarget({ server, tool: name, input })) {
-				throw new Error("The MCP approval is stale. Request a new approval.");
-			}
-		} else if (found.mode !== "auto") {
+		if (target === undefined && found.mode !== "auto") {
 			throw new Error("This tool needs the owner's approval. Call mcp_ask directly.");
 		}
-		const { content, structuredContent, isError } = await this.host.mcp
-			.callTool({ serverId: server, name, arguments: input }, { timeout: CALL_MS })
+		const authorize = () => {
+			signal?.throwIfAborted();
+			if (target !== undefined) {
+				const current = this.currentTarget({ server, tool: name, input });
+				if (target !== current.target) {
+					throw new Error("The MCP approval is stale. Request a new approval.");
+				}
+				check?.(current.mode);
+			}
+		};
+		authorize();
+		const { content, structuredContent, isError } = await mcpDispatch
+			.run(target === undefined ? undefined : authorize, () =>
+				this.host.mcp.callTool(
+					{ serverId: server, name: `${server}.${name}`, arguments: input },
+					{ timeout: CALL_MS, signal },
+				),
+			)
 			.catch(async (error: unknown) => {
 				if (!(error instanceof MCPAuthorizationRequiredError)) {
 					throw error instanceof UnauthorizedError ? signInNeeded(server) : error;
@@ -424,11 +460,11 @@ export class McpServers {
 		});
 	}
 
-	callApproved(call: McpCall, target: string) {
+	callApproved(call: McpCall, target: string, check?: (mode: Mode) => void, signal?: AbortSignal) {
 		if (!target) {
 			throw new Error("Missing MCP approval. Request a new approval.");
 		}
-		return this.call(call, target);
+		return this.call(call, target, check, signal);
 	}
 
 	async ownerCommand(command: string, origin: string): Promise<string> {
@@ -523,6 +559,7 @@ export class McpServers {
 		this.save(name, {
 			url: url.href,
 			tools: {},
+			generation: crypto.randomUUID(),
 			...(scope && { scope }),
 			...(previous && { previous }),
 		});
@@ -537,6 +574,7 @@ export class McpServers {
 			// The Worker answers on another domain now. The SDK keeps the old callback, so add it again.
 			const moved = known && known.callback_url !== new URL(MCP_CALLBACK_PATH, origin).href;
 			if (moved) {
+				this.invalidateApprovals(name);
 				await this.host.removeMcpServer(name);
 				this.kv.delete(refreshKey(name));
 			}

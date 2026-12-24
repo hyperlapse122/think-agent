@@ -19,8 +19,8 @@ import {
 	blockedInstructionFields,
 	INSTRUCTION_BLOCKED,
 } from "./instruction-scan.ts";
-import { mcpCallSchema } from "./mcp.ts";
-import type { McpCall } from "./mcp.ts";
+import { mcpApprovalBinding, mcpCallSchema } from "./mcp.ts";
+import type { McpApprovalBinding, McpCall } from "./mcp.ts";
 import { createModel } from "./model.ts";
 import { modelOptions } from "./model-settings.ts";
 import type { ModelSelection } from "./model-settings.ts";
@@ -176,8 +176,18 @@ export interface Hub {
 	/** Asks the owner about each action once. */
 	askForApprovals(conversation: string, waiting: Array<Waiting>): Promise<void>;
 	tell(message: Outgoing): Promise<boolean>;
-	mcpTarget(call: McpCall): Promise<string>;
-	callMcp(call: McpCall, target: string): Promise<string>;
+	prepareMcpApproval(
+		conversation: string,
+		run: string,
+		call: McpCall,
+	): Promise<Omit<McpApprovalBinding, "decision">>;
+	dispatchMcpApproval(
+		conversation: string,
+		run: string,
+		call: McpCall,
+		binding: McpApprovalBinding,
+		signal: AbortSignal,
+	): Promise<string>;
 	reportCapability(conversation: string, run: string): Promise<string>;
 	openBrowser(conversation: string, request: BrowserRequest): Promise<string>;
 	/** Writes SOUL.md over the revision `etag`, if the owner started the run. Resolves with the new etag. */
@@ -579,17 +589,26 @@ export abstract class Chat extends Think<Env> {
 
 	/** The actions that wait for the owner. */
 	private async waiting(): Promise<Array<Waiting>> {
-		return (await this.pendingApprovals()).map(({ executionId, descriptor }) => ({
-			executionId,
-			run: descriptor.requestId,
-			action: descriptor.action,
-			summary: descriptor.summary,
-			input: JSON.stringify(
-				descriptor.action === "mcp_ask" ? mcpCallSchema.parse(descriptor.input) : descriptor.input,
-				null,
-				2,
-			),
-		}));
+		return (await this.pendingApprovals()).map(({ executionId, descriptor }) => {
+			const call =
+				descriptor.action === "mcp_ask" ? mcpCallSchema.parse(descriptor.input) : undefined;
+			const binding = call ? mcpApprovalBinding.safeParse(descriptor.input).data : undefined;
+			return {
+				executionId,
+				run: descriptor.requestId,
+				action: descriptor.action,
+				summary: descriptor.summary,
+				input: JSON.stringify(call ?? descriptor.input, null, 2),
+				mcp: call &&
+					binding?.reuse && {
+						decision: binding.decision,
+						target: binding.target,
+						epoch: binding.reuse.epoch,
+						server: call.server,
+						tool: call.tool,
+					},
+			};
+		});
 	}
 
 	/** Starts a turn with all tools. A second call with the same ID is a no-op. */

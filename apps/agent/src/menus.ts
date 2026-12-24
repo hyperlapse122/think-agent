@@ -400,6 +400,7 @@ export class Menus {
 				choice("Undo", "/soul undo", { version: String((await soul.read()).etag), confirm: true }),
 			);
 		} else if (verb === "/approvals" && !sub) {
+			choices.push(choice("Saved MCP approvals", "/approvals grants"));
 			for (const row of approvals.pending()) {
 				choices.push(
 					choice("Approve " + row.id, "/approvals approve " + row.id),

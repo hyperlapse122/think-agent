@@ -1,8 +1,16 @@
+import { createHmac } from "node:crypto";
 import type { Outgoing } from "./deliveries.ts";
 import type { TurnAccess } from "./dispatch-policy.ts";
 
 const EXPIRES_MS = 24 * 60 * 60 * 1000;
 const KEEP_MS = 30 * EXPIRES_MS;
+const GRANT_KEY = "mcp:approval-key";
+
+const choices = ["approve", "reject", "conversation", "always"] as const;
+export type ApprovalChoice = (typeof choices)[number];
+export function approvalChoice(value: string | undefined): value is ApprovalChoice {
+	return choices.some((choice) => choice === value);
+}
 
 // Legacy value 1 also covered background turns after browser approval.
 const OWNER_STARTED = 2;
@@ -19,6 +27,15 @@ type Row = {
 	expires: number;
 };
 
+type McpOffer = { decision: string; target: string; server: string; tool: string; epoch: string };
+type Grant = {
+	id: string;
+	conversation: string;
+	scope: "conversation" | "always";
+	server: string;
+	tool: string;
+};
+
 export interface Waiting {
 	executionId: string;
 	/** The turn that paused. */
@@ -27,6 +44,7 @@ export interface Waiting {
 	summary: string;
 	/** As JSON, for the owner to read. */
 	input: string;
+	mcp?: McpOffer;
 }
 
 /**
@@ -34,8 +52,15 @@ export interface Waiting {
  * ID for the Telegram button, the expiry, and that a decision counts once. It holds no input.
  */
 export class Approvals {
+	private get sql() {
+		return this.storage.sql;
+	}
+
+	private readonly resetting = new Map<string, number>();
+
 	constructor(
-		private sql: SqlStorage,
+		private storage: DurableObjectStorage,
+		private owner: string,
 		private send: (conversation: string, message: Outgoing) => Promise<boolean>,
 	) {}
 
@@ -50,13 +75,48 @@ export class Approvals {
 			created INTEGER NOT NULL,
 			expires INTEGER NOT NULL
 		)`);
+		this.sql.exec(`CREATE TABLE IF NOT EXISTS mcp_approval_grants (
+			id TEXT PRIMARY KEY,
+			decision TEXT NOT NULL UNIQUE,
+			owner TEXT NOT NULL,
+			conversation TEXT NOT NULL,
+			fingerprint TEXT NOT NULL,
+			server TEXT NOT NULL,
+			tool TEXT NOT NULL,
+			epoch TEXT NOT NULL,
+			scope TEXT CHECK (scope IN ('conversation', 'always')),
+			revoked INTEGER NOT NULL DEFAULT 0
+		)`);
+		this.sql.exec(
+			"CREATE INDEX IF NOT EXISTS mcp_grants_match ON mcp_approval_grants (owner, fingerprint)",
+		);
+	}
+
+	private fingerprint(target: string) {
+		const { kv } = this.storage;
+		let key = kv.get<string>(GRANT_KEY);
+		if (!key) {
+			key = crypto.randomUUID();
+			kv.put(GRANT_KEY, key);
+		}
+		return createHmac("sha256", key)
+			.update(JSON.stringify([this.owner, target]))
+			.digest("hex");
 	}
 
 	/** Asks the owner about each paused action, once. */
 	async ask(conversation: string, waiting: Array<Waiting>, isAttended: (run: string) => boolean) {
 		const now = Date.now();
-		this.sql.exec("DELETE FROM approvals WHERE created < ?", now - KEEP_MS);
-		for (const { executionId, run, action, summary, input } of waiting) {
+		this.sql.exec(
+			`DELETE FROM approvals WHERE created < ? AND id NOT IN (
+			SELECT id FROM mcp_approval_grants WHERE scope IS NOT NULL AND revoked = 0
+		)`,
+			now - KEEP_MS,
+		);
+		this.sql.exec(`DELETE FROM mcp_approval_grants WHERE (scope IS NULL OR revoked = 1)
+			AND id NOT IN (SELECT id FROM approvals)`);
+		for (const { executionId, run, action, summary, input, mcp } of waiting) {
+			const attended = isAttended(run);
 			this.sql.exec(
 				`INSERT INTO approvals (id, execution, conversation, action, attended, created, expires)
 				VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -65,7 +125,7 @@ export class Approvals {
 				executionId,
 				conversation,
 				action,
-				isAttended(run) ? OWNER_STARTED : 0,
+				attended ? OWNER_STARTED : 0,
 				now,
 				now + EXPIRES_MS,
 			);
@@ -73,6 +133,26 @@ export class Approvals {
 				.exec<Row>("SELECT * FROM approvals WHERE execution = ?", executionId)
 				.one();
 			if (row.state === "pending") {
+				const eligible =
+					mcp &&
+					row.attended === OWNER_STARTED &&
+					attended &&
+					this.mcpEpoch(conversation) === mcp.epoch;
+				if (eligible) {
+					this.sql.exec(
+						`INSERT INTO mcp_approval_grants
+						(id, decision, owner, conversation, fingerprint, server, tool, epoch)
+						VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+						row.id,
+						mcp.decision,
+						this.owner,
+						conversation,
+						this.fingerprint(mcp.target),
+						mcp.server,
+						mcp.tool,
+						mcp.epoch,
+					);
+				}
 				await this.send(conversation, {
 					key: `approval:${row.id}`,
 					kind: "approval",
@@ -80,12 +160,24 @@ export class Approvals {
 						`Approval needed: ${summary}`,
 						input,
 						`Expires in 24 hours. Without buttons, send /approvals approve ${row.id} or /approvals reject ${row.id}.`,
+						...(eligible
+							? [
+									`Reuse applies to this exact call in owner-started turns. “Allow in this conversation” lasts until ${conversation} is reset. “Allow always” lasts until revoked.`,
+									`Use /approvals conversation ${row.id} or /approvals always ${row.id}. Manage saved approvals with /approvals grants.`,
+								]
+							: []),
 					].join("\n\n"),
 					buttons: [
 						[
-							{ text: "Approve", callback_data: `approve:${row.id}` },
+							{ text: "Approve once", callback_data: `approve:${row.id}` },
 							{ text: "Reject", callback_data: `reject:${row.id}` },
 						],
+						...(eligible
+							? [
+									[{ text: "Allow in this conversation", callback_data: `conversation:${row.id}` }],
+									[{ text: "Allow always", callback_data: `always:${row.id}` }],
+								]
+							: []),
 					],
 				});
 			}
@@ -93,7 +185,7 @@ export class Approvals {
 	}
 
 	/** Records the decision. Only the first one for an open request gives a row to act on. */
-	decide(id: string, approve: boolean): { text: string; row?: Row } {
+	decide(id: string, choice: ApprovalChoice): { text: string; row?: Row } {
 		const [row] = this.sql.exec<Row>("SELECT * FROM approvals WHERE id = ?", id).toArray();
 		if (!row) {
 			return { text: "Unknown approval." };
@@ -105,8 +197,122 @@ export class Approvals {
 			// It stays open for expire(), which also closes it in Think.
 			return { text: "Expired. Ask for it again." };
 		}
-		this.set(id, approve ? "approved" : "rejected");
-		return { text: approve ? "Approved." : "Rejected.", row };
+		if (choice === "conversation" || choice === "always") {
+			const epoch = this.mcpEpoch(row.conversation);
+			const once = "This request supports one-time approval. Choose Approve once or Reject.";
+			if (row.attended !== OWNER_STARTED || row.action !== "mcp_ask" || epoch === undefined) {
+				return { text: once };
+			}
+			return this.storage.transactionSync(() => {
+				const grant = this.sql.exec(
+					`UPDATE mcp_approval_grants SET scope = ? WHERE id = ? AND owner = ?
+					AND conversation = ? AND epoch = ? AND scope IS NULL AND revoked = 0`,
+					choice,
+					id,
+					this.owner,
+					row.conversation,
+					epoch,
+				);
+				if (!grant.rowsWritten) {
+					return { text: once };
+				}
+				this.set(id, "approved");
+				return {
+					text:
+						choice === "always"
+							? "Approved. Saved until revoked."
+							: `Approved. Saved for ${row.conversation} until reset or revoked.`,
+					row,
+				};
+			});
+		}
+		this.set(id, choice === "reject" ? "rejected" : "approved");
+		return { text: choice === "reject" ? "Rejected." : "Approved.", row };
+	}
+
+	mcpEpoch(conversation: string) {
+		return this.resetting.has(conversation)
+			? undefined
+			: (this.storage.kv.get<string>(`mcp:epoch:${conversation}`) ?? "");
+	}
+
+	beginMcpReset(conversation: string) {
+		this.drop(conversation);
+		this.resetting.set(conversation, (this.resetting.get(conversation) ?? 0) + 1);
+	}
+
+	endMcpReset(conversation: string) {
+		const remaining = (this.resetting.get(conversation) ?? 1) - 1;
+		if (remaining > 0) {
+			this.resetting.set(conversation, remaining);
+		} else {
+			this.resetting.delete(conversation);
+		}
+	}
+
+	mcpGrant(conversation: string, target: string, id?: string) {
+		return this.sql
+			.exec<{ id: string }>(
+				`SELECT id FROM mcp_approval_grants WHERE owner = ? AND fingerprint = ? AND revoked = 0
+			AND (scope = 'always' OR (scope = 'conversation' AND conversation = ? AND epoch = ?))
+			AND (? IS NULL OR id = ?) ORDER BY scope = 'conversation' DESC, id LIMIT 1`,
+				this.owner,
+				this.fingerprint(target),
+				conversation,
+				this.mcpEpoch(conversation) ?? null,
+				id ?? null,
+				id ?? null,
+			)
+			.toArray()[0]?.id;
+	}
+
+	mcpDecision(conversation: string, decision: string, target: string, mode: "ask" | "auto") {
+		const [grant] = this.sql
+			.exec<{ scope: Grant["scope"] | null; revoked: number }>(
+				`SELECT g.scope, g.revoked FROM mcp_approval_grants g JOIN approvals a ON a.id = g.id
+			WHERE g.owner = ? AND g.conversation = ? AND g.decision = ? AND g.fingerprint = ?
+			AND a.state = 'approved' AND a.attended = ?`,
+				this.owner,
+				conversation,
+				decision,
+				this.fingerprint(target),
+				OWNER_STARTED,
+			)
+			.toArray();
+		return grant !== undefined && (grant.scope === null || (mode === "ask" && !grant.revoked));
+	}
+
+	describeMcpGrants() {
+		const grants = this.sql
+			.exec<Grant>(
+				`SELECT id, conversation, scope, server, tool FROM mcp_approval_grants
+			WHERE owner = ? AND scope IS NOT NULL AND revoked = 0 ORDER BY scope, conversation, server, tool, id`,
+				this.owner,
+			)
+			.toArray();
+		if (!grants.length) {
+			return "No saved MCP approvals. Choose a reuse option on an eligible approval request.";
+		}
+		return [
+			"Saved MCP approvals for exact calls",
+			...grants.map(
+				({ id, server, tool, scope, conversation }) =>
+					`${id} · ${server}/${tool} · ${scope === "always" ? "Always until revoked" : `${conversation} until reset or revoked`}`,
+			),
+			"To revoke one, send /approvals revoke ID.",
+		].join("\n");
+	}
+
+	revokeMcpGrant(id: string) {
+		const result = this.sql.exec(
+			`UPDATE mcp_approval_grants SET revoked = 1
+			WHERE id = ? AND owner = ? AND scope IS NOT NULL AND revoked = 0`,
+			id,
+			this.owner,
+		);
+		return result.rowsWritten
+			? "Saved MCP approval revoked."
+			: "No saved MCP approval with that ID. See /approvals grants.";
 	}
 
 	private decisionFor(conversation: string, execution: string) {
@@ -137,6 +343,11 @@ export class Approvals {
 
 	/** Closes the open requests of a conversation that is being reset. */
 	drop(conversation: string) {
+		this.storage.kv.put(`mcp:epoch:${conversation}`, crypto.randomUUID());
+		this.sql.exec(
+			"UPDATE mcp_approval_grants SET revoked = 1 WHERE conversation = ? AND scope = 'conversation'",
+			conversation,
+		);
 		this.sql.exec(
 			"UPDATE approvals SET state = 'rejected' WHERE state = 'pending' AND conversation = ?",
 			conversation,

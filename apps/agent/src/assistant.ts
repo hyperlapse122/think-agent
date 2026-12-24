@@ -7,7 +7,8 @@ import telegramMessenger from "@cloudflare/think/messengers/telegram";
 import type { TaskStep } from "agents/tasks";
 import { asSchema } from "ai";
 import type { ToolSet } from "ai";
-import { Approvals } from "./approvals.ts";
+import { Approvals, approvalChoice } from "./approvals.ts";
+import type { ApprovalChoice } from "./approvals.ts";
 import { BrowserSessions } from "./browser.ts";
 import type { BrowserRequest } from "./browser.ts";
 import { classifyCapabilityGap } from "./capability-gap.ts";
@@ -20,7 +21,11 @@ import type { Namespace } from "./codemode.ts";
 import commands from "./commands.json";
 import { Conversation } from "./conversation.ts";
 import { Conversations } from "./conversations.ts";
-import { filterCredentialText } from "./credential-filter.ts";
+import {
+	containsCredential,
+	containsCredentialFields,
+	filterCredentialText,
+} from "./credential-filter.ts";
 import { Delegate, Delegations } from "./delegate.ts";
 import type { Caller } from "./delegate.ts";
 import { Deliveries } from "./deliveries.ts";
@@ -37,7 +42,7 @@ import { MCP_CALLBACK_PATH, McpOAuthProvider, refreshKey } from "./mcp-oauth.ts"
 import type { RefreshState } from "./mcp-oauth.ts";
 import { SignInResults, SIGN_IN_FAILURE, SIGN_IN_SUCCESS } from "./mcp-result.ts";
 import { McpServers, signInMessage } from "./mcp.ts";
-import type { McpCall } from "./mcp.ts";
+import type { McpApprovalBinding, McpCall } from "./mcp.ts";
 import { createModel } from "./model.ts";
 import { ModelSettings } from "./model-settings.ts";
 import { Monitors, quietUntil } from "./monitors.ts";
@@ -134,8 +139,10 @@ export class Assistant extends Chat implements Hub {
 	private readonly signIns = new SignInResults(this.ctx.storage.sql, this.servers, (message) =>
 		this.tell(message),
 	);
-	private readonly approvals = new Approvals(this.ctx.storage.sql, (conversation, message) =>
-		this.say(conversation, message),
+	private readonly approvals = new Approvals(
+		this.ctx.storage,
+		this.env.TELEGRAM_OWNER_ID,
+		(conversation, message) => this.say(conversation, message),
 	);
 	private readonly delegations = new Delegations(this.ctx.storage.sql, {
 		grants: this.grants,
@@ -174,11 +181,15 @@ export class Assistant extends Chat implements Hub {
 			this.delegations.runningIn(name) +
 			this.approvals.pending().filter(({ conversation }) => conversation === name).length,
 		dropWork: async (name) => {
-			await this.delegations.drop(name);
 			this.approvals.drop(name);
+			await this.delegations.drop(name);
 			await this.browsers.drop(name);
 		},
-		erase: (name) => this.dynamicAgents.delete(Conversation, name),
+		reset: (name, clear) => this.withMcpReset(name, clear),
+		erase: (name) => {
+			this.approvals.drop(name);
+			return this.dynamicAgents.delete(Conversation, name);
+		},
 		sendFile: (name, text) => sendDocument(this.env, `${name}.md`, text),
 	});
 
@@ -423,12 +434,64 @@ export class Assistant extends Chat implements Hub {
 		this.runs.countTool(run, name);
 	}
 
-	async mcpTarget(call: McpCall) {
-		return this.servers.approvalTarget(call);
+	async prepareMcpApproval(conversation: string, run: string, call: McpCall) {
+		const epoch = this.approvals.mcpEpoch(conversation);
+		const { target, mode } = await this.servers.approvalStatus(call);
+		if (epoch === undefined || epoch !== this.approvals.mcpEpoch(conversation)) {
+			throw new Error("The conversation was reset. Request a new approval.");
+		}
+		if (
+			mode !== "ask" ||
+			this.turnAccess(conversation, run) !== "owner" ||
+			containsCredential(call.tool) ||
+			containsCredentialFields(call.input) ||
+			/[\r\n]/u.test(call.tool)
+		) {
+			return { target };
+		}
+		return { target, reuse: { epoch, grant: this.approvals.mcpGrant(conversation, target) } };
 	}
 
-	async callMcp(call: McpCall, target: string) {
-		return this.servers.callApproved(call, target);
+	async dispatchMcpApproval(
+		conversation: string,
+		run: string,
+		call: McpCall,
+		{ target, decision, reuse }: McpApprovalBinding,
+		signal: AbortSignal,
+	) {
+		return this.servers.callApproved(
+			call,
+			target,
+			reuse &&
+				((mode) => {
+					if (
+						this.approvals.mcpEpoch(conversation) !== reuse.epoch ||
+						this.turnAccess(conversation, run) !== "owner"
+					) {
+						throw new Error("The MCP approval no longer applies. Request a new approval.");
+					}
+					const permitted = reuse.grant
+						? mode === "ask" && this.approvals.mcpGrant(conversation, target, reuse.grant)
+						: this.approvals.mcpDecision(conversation, decision, target, mode);
+					if (!permitted) {
+						throw new Error("The MCP approval no longer applies. Request a new approval.");
+					}
+				}),
+			signal,
+		);
+	}
+
+	override async clearMessages() {
+		await this.withMcpReset(MAIN, () => super.clearMessages());
+	}
+
+	private async withMcpReset(conversation: string, clear: () => Promise<void>) {
+		this.approvals.beginMcpReset(conversation);
+		try {
+			await clear();
+		} finally {
+			this.approvals.endMcpReset(conversation);
+		}
 	}
 
 	async openBrowser(conversation: string, request: BrowserRequest) {
@@ -575,9 +638,19 @@ export class Assistant extends Chat implements Hub {
 				return this.replyOrFile(await this.soul.ownerCommand(text), "SOUL.md");
 			case "/mcp":
 				return this.replyOrFile(await this.servers.ownerCommand(text, origin), "mcp.md");
-			case "/approvals":
-				if (id && (action === "approve" || action === "reject")) {
-					return this.decideApproval(id, action === "approve");
+			case "/approvals": {
+				const extra = text.trim().split(/\s+/u)[3];
+				if (!extra && id && approvalChoice(action)) {
+					return this.decideApproval(id, action);
+				}
+				if (action === "grants" && !id) {
+					return this.replyOrFile(this.approvals.describeMcpGrants(), "mcp-approvals.md");
+				}
+				if (action === "revoke" && id && !extra) {
+					return this.approvals.revokeMcpGrant(id);
+				}
+				if (action) {
+					return "Use /approvals, /approvals grants, or /approvals revoke ID.";
 				}
 				return (
 					this.approvals
@@ -585,6 +658,7 @@ export class Assistant extends Chat implements Hub {
 						.map((row) => `${row.id} ${row.action}`)
 						.join("\n") || "Nothing is waiting for approval."
 				);
+			}
 			default:
 				return this.ownerStatus();
 		}
@@ -605,20 +679,18 @@ export class Assistant extends Chat implements Hub {
 		if (id && action === "reset") {
 			return this.conversations.confirmReset(id);
 		}
-		return id && (action === "approve" || action === "reject")
-			? this.decideApproval(id, action === "approve")
-			: "Unknown button.";
+		return id && approvalChoice(action) ? this.decideApproval(id, action) : "Unknown button.";
 	}
 
-	private async decideApproval(id: string, approve: boolean) {
-		const { text, row } = this.approvals.decide(id, approve);
+	private async decideApproval(id: string, choice: ApprovalChoice) {
+		const { text, row } = this.approvals.decide(id, choice);
 		if (row) {
 			const { execution, conversation } = row;
 			// The scheduler retries it after a restart, and Telegram gets its answer at once.
 			await this.schedule(
 				1,
 				"applyDecision",
-				{ execution, conversation, decision: approve ? "approved" : "rejected" },
+				{ execution, conversation, decision: choice === "reject" ? "rejected" : "approved" },
 				{ idempotent: true },
 			);
 		}

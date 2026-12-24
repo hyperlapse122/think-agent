@@ -283,11 +283,20 @@ it("uses one rotating GitHub credential for concurrent expired calls", async () 
 	await abortAllDurableObjects();
 	const assistant = await getAgentByName(exports.Assistant, "main");
 	const request = { server: "gh", tool: "whoami", input: {} };
-	const target = await assistant.mcpTarget(request);
-	const call = () => assistant.callMcp(request, target);
-	expect(await call()).toBe("the owner");
+	const call = () =>
+		assistant.callSharedTool({
+			id: crypto.randomUUID(),
+			name: "mcp",
+			conversation: "main",
+			run: "client:oauth-test",
+			input: { request: { ...request, operation: "call" } },
+		});
+	expect(await call()).toBe(JSON.stringify("the owner"));
 	issued.accessTokens.clear();
-	expect(await Promise.all([call(), call()])).toEqual(["the owner", "the owner"]);
+	expect(await Promise.all([call(), call()])).toEqual([
+		JSON.stringify("the owner"),
+		JSON.stringify("the owner"),
+	]);
 	expect(issued.tokenRequests.map((r) => r.params.get("grant_type"))).toEqual([
 		"authorization_code",
 		"refresh_token",
@@ -407,12 +416,17 @@ it("schedules an unknown lifetime within a day and shares a refresh with a 401",
 		const before = issued.tokenRequests.length;
 		issued.accessTokens.clear();
 		const request = { server: "idle", tool: "whoami", input: {} };
-		const target = await instance.mcpTarget(request);
 		const [, reply] = await Promise.all([
 			instance.refreshMcp({ server: "idle", due: state.due }),
-			instance.callMcp(request, target),
+			instance.callSharedTool({
+				id: crypto.randomUUID(),
+				name: "mcp",
+				conversation: "main",
+				run: "client:oauth-test",
+				input: { request: { ...request, operation: "call" } },
+			}),
 		]);
-		expect(reply).toBe("the owner");
+		expect(reply).toBe(JSON.stringify("the owner"));
 		expect(issued.tokenRequests).toHaveLength(before + 1);
 	});
 });

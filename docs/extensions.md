@@ -6,7 +6,7 @@ A server's tools stay off until you turn on each one.
 
 1. Send `/mcp add NAME URL`, for example `/mcp add docs https://docs.mcp.cloudflare.com/mcp`. The URL must use https and hold no key. If the server needs a sign-in, the reply has an OAuth link.
 2. Send `/mcp tools NAME` to list its tools.
-3. Turn tools on. `/mcp allow NAME TOOL` asks you before each call. `/mcp trust NAME TOOL` lets the agent call the tool at once, so use it only for tools that read. `*` stands for every tool.
+3. Turn tools on. `/mcp allow NAME TOOL` asks you before each call unless you saved an approval for that exact call. `/mcp trust NAME TOOL` lets the agent call the tool at once, so use it only for tools that read. `*` stands for every tool.
 
 | Command | Result |
 | --- | --- |
@@ -21,6 +21,12 @@ A server's tools stay off until you turn on each one.
 A tool whose description or input changes is off until you allow it again. A pending approval applies only to the original server, tool definition, grant and input. If you replace or disable the server, revoke the tool or change its definition, request a fresh approval. Approvals created before the agent recorded these details also need a fresh request.
 
 Scripts follow the same permissions, and delegated agents can't use MCP. A server that takes only a fixed key isn't supported, because the key would stay in the Telegram chat.
+
+### Reuse an exact approval
+
+**Approve once** authorizes the pending call. For eligible ask-mode calls in an owner-started turn, **Allow in this conversation** also covers matching calls in that conversation until it is reset. **Allow always** covers matching calls in any owner-started conversation until revoked. Both options require the same server, sign-in and tool permission, tool definition, and exact arguments. Unattended turns still ask for one-time approval.
+
+Send `/approvals grants` to see the saved IDs, tools, and scopes. Send `/approvals revoke ID` to stop reuse. Revocation also prevents a matching request that has yet to dispatch. It cannot recall a call that reached the server. To turn off the tool entirely, use `/mcp revoke NAME TOOL`.
 
 ### Sign in with OAuth
 
