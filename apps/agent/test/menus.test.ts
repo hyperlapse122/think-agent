@@ -3,6 +3,7 @@ import { getAgentByName } from "agents";
 import { abortAllDurableObjects } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
+import { createModel } from "../src/model.ts";
 import type { ModelSelection } from "../src/model-settings.ts";
 import type { Meter } from "../src/runs.ts";
 import type { Reply } from "../src/telegram.ts";
@@ -240,16 +241,19 @@ it("keeps the model and effort across tool steps and picks up changes on the nex
 		return pending.promise;
 	};
 	const turn = askAfterRestart(456, "use a tool", sent);
+	await selected.promise;
+	const recovered = createModel(env, { admit: vi.fn(), settle: vi.fn() }).doStream({
+		prompt: [{ role: "user", content: [{ type: "text", text: "an interrupted turn" }] }],
+	});
 	try {
-		await selected.promise;
 		// An interrupted reply from the previous turn arrives while the model is waiting.
 		sent.push(JSON.stringify({ rich_message: { markdown: "pong" } }));
-		const menu = await input("/model primary");
-		await press(button(menu, chosen));
+		await press(button(await input("/model primary"), chosen));
 	} finally {
 		pending.resolve();
 	}
 	await turn;
+	await (await recovered).stream.cancel();
 	expect(usedModels).toEqual([
 		{ id: env.ASSISTANT_MODEL, effort: env.ASSISTANT_EFFORT },
 		{ id: env.ASSISTANT_MODEL, effort: env.ASSISTANT_EFFORT },
