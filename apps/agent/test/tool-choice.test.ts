@@ -11,63 +11,15 @@ import {
 	maxOutput,
 } from "./tool-choice-provider.ts";
 
+import { fixtureResponse, hasProvider } from "./release-fixture.ts";
+
 const url = "https://museum.example.org/visiting";
 const code = "ORCHID-9341";
 const control = "SUNSET-6285";
 const live = process.env.TOOL_CHOICE_LIVE === "1";
 const duration = 30_000;
 
-function hasProvider(
-	bindings: object,
-): bindings is { TOOL_CHOICE_PROVIDER: Pick<Fetcher, "fetch"> } {
-	if (!("TOOL_CHOICE_PROVIDER" in bindings)) {
-		return false;
-	}
-	const binding = bindings.TOOL_CHOICE_PROVIDER;
-	return (
-		typeof binding === "object" &&
-		binding !== null &&
-		"fetch" in binding &&
-		typeof binding.fetch === "function"
-	);
-}
-
 resetFakes();
-
-function fixtureResponse(chooseTool: boolean, answer: string) {
-	const usage = { input_tokens: 120, output_tokens: 16 };
-	const events = [
-		{
-			type: "message_start",
-			message: { id: "msg_fixture", type: "message", role: "assistant", model, content: [], usage },
-		},
-		{
-			type: "content_block_start",
-			index: 0,
-			content_block: chooseTool
-				? { type: "tool_use", id: "toolu_fixture", name: "web_fetch", input: {} }
-				: { type: "text", text: "" },
-		},
-		{
-			type: "content_block_delta",
-			index: 0,
-			delta: chooseTool
-				? { type: "input_json_delta", partial_json: JSON.stringify({ url }) }
-				: { type: "text_delta", text: answer },
-		},
-		{ type: "content_block_stop", index: 0 },
-		{
-			type: "message_delta",
-			delta: { stop_reason: chooseTool ? "tool_use" : "end_turn", stop_sequence: null },
-			usage,
-		},
-		{ type: "message_stop" },
-	];
-	return new Response(
-		events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""),
-		{ headers: { "content-type": "text/event-stream" } },
-	);
-}
 
 type Run = {
 	status: string;
@@ -142,7 +94,7 @@ it.each([
 					throw new Error("The model did not receive the fixture result");
 				}
 				if (!live) {
-					return fixtureResponse(lookup && requests === 1, answer);
+					return fixtureResponse(answer, lookup && requests === 1 ? url : undefined);
 				}
 				if (!hasProvider(env)) {
 					throw new Error("Release provider binding is missing");

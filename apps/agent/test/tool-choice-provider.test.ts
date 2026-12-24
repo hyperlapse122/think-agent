@@ -327,3 +327,45 @@ it("forwards decoded SSE without the upstream compression or framing", async () 
 	expect(response.headers.has("content-length")).toBe(false);
 	expect(await response.text()).toBe(event);
 });
+
+it("keeps recall behind tool choice on the same release ceiling", async () => {
+	const generate = vi.fn(() => new Response(null));
+	const count = vi.fn(() => Response.json({ input_tokens: maxInput }));
+	vi.stubGlobal("fetch", async (url: string) =>
+		url.endsWith("/count_tokens") ? count() : generate(),
+	);
+	const ledger = createReleaseLedger();
+	const toolChoice = releaseProvider("fixture-only", ledger);
+	const recall = releaseProvider("fixture-only", ledger, 2);
+
+	for (let i = 0; i < 6; i++) {
+		expect((await toolChoice(request())).ok).toBe(true);
+	}
+	expect((await toolChoice(request())).status).toBe(400);
+	const rejected = await recall(request());
+	expect(rejected.headers.get("x-choice-stage")).toBe("budget");
+	expect(rejected.status).toBe(413);
+	expect(count).toHaveBeenCalledTimes(6);
+	expect(generate).toHaveBeenCalledTimes(6);
+});
+
+it("allows at most two recall generations after reconciled tool spend", async () => {
+	const generate = vi.fn(() => sse(streamStart, streamDelta, streamStop));
+	vi.stubGlobal("fetch", async (url: string) =>
+		url.endsWith("/count_tokens") ? Response.json({ input_tokens: 60 }) : generate(),
+	);
+	const ledger = createReleaseLedger();
+	const toolChoice = releaseProvider("fixture-only", ledger);
+	const recall = releaseProvider("fixture-only", ledger, 2);
+	const actual = 476_000;
+
+	for (let i = 0; i < 8; i++) {
+		const turn = i < 6 ? toolChoice : recall;
+		const response = await turn(request());
+		expect(response.ok).toBe(true);
+		expect(spend(response)).toEqual({ reserved: worstCase, actual, committed: actual * (i + 1) });
+		await response.body?.cancel();
+	}
+	expect((await recall(request())).status).toBe(400);
+	expect(generate).toHaveBeenCalledTimes(8);
+});

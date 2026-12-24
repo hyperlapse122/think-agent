@@ -13,16 +13,19 @@ def diagnostic:
     (.counted | optional_count)
   ) | {stage, http, counted} + (if .stage == "generation" then {spend: spend} // {} else {} end);
 
+def memory: .scenario | IN("memory-recall", "memory-isolation");
+
 map(select(
-  (.scenario | IN("page-1", "page-2", "control-1", "control-2")) and
+  ((.scenario | IN("page-1", "page-2", "control-1", "control-2")) or memory) and
   (.verdict | IN("pass", "fail")) and
   .model == "claude-sonnet-5-6" and .release == $release and
   (.date | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$")) and
-  (.requests | count) and (.webFetches | count) and
+  (.requests | count) and
+  (if memory then (.recalled | type == "boolean") else (.webFetches | count) end) and
   all(.input, .cached, .output; optional_count) and
   (.assertion | IN(null, "setup", "delivery", "transport", "run", "status", "answer",
-                   "model", "usage", "tools", "page", "search", "requests"))
+                   "model", "usage", "tools", "page", "search", "requests", "retrieval", "isolation"))
 ) | {
-  scenario, verdict, model, release, date, requests, webFetches, input, cached, output,
+  scenario, verdict, model, release, date, requests, input, cached, output,
   assertion, provider: (.provider | map(diagnostic))
-})
+} + (if memory then {recalled} else {webFetches} end))
