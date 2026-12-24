@@ -383,11 +383,23 @@ export class Menus {
 			const { pending, active } = skills.menu();
 			choices.push(
 				choice("Add skill", "/skills add", { ask: "Send the skill URL." }),
+				choice("Skill usage", "/skills usage"),
 				choice("Archived skills", "/skills archived"),
 				...pending.map((p) => choice("Review " + p.name, "/skills review " + p.id)),
 				...active.map((p) => choice("Archive " + p.name, "/skills archive " + p.id)),
 				...active.map((p) => choice("Undo " + p.name, "/skills undo " + p.id, { confirm: true })),
 			);
+		} else if (verb === "/skills" && sub === "usage" && !name) {
+			for (const { id, name, pinned } of skills.usageMenu()) {
+				choices.push(
+					choice(
+						`${pinned ? "Unpin" : "Pin"} ${name}`,
+						`/skills ${pinned ? "unpin" : "pin"} ${id}`,
+					),
+				);
+			}
+		} else if (verb === "/skills" && (sub === "pin" || sub === "unpin")) {
+			return this.render(reply, [], action, "/skills usage");
 		} else if (verb === "/skills" && sub === "archived" && !name) {
 			for (const { id, name } of skills.menu().archived) {
 				choices.push(choice("Restore " + name, "/skills restore " + id));

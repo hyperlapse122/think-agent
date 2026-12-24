@@ -16,6 +16,8 @@ import { boundedBody } from "./owner-media.ts";
 const KEY = "skills:v1";
 const LEGACY_UNDO_KEY = "skills:legacy-undo:v1";
 const LIFECYCLE_KEY = "skills:lifecycle:v1";
+const USAGE_KEY_PREFIX = "skills:usage:v1:";
+const STALE_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_FILE_CHARS = 20_000;
 // Skill content and pending proposals share one KV value.
 const MAX_STATE_CHARS = 600_000;
@@ -107,6 +109,7 @@ type Revision = {
 type Pending = { id: string; base?: string; draft: Draft; editTarget?: string };
 type State = { revisions: Array<Revision>; pending: Array<Pending> };
 type Lifecycle = { from: string; id: string; archived: boolean };
+type Usage = { useCount: number; lastUsedAt?: number; pinned: boolean };
 
 // Reserve one serialized record and its array separator per remaining undo.
 const MAX_UNDO_RECORD_CHARS =
@@ -240,6 +243,29 @@ export class Skills {
 			archived: archivedSkills(state),
 		};
 	}
+
+	private usage(name: string): Usage {
+		return this.kv.get<Usage>(USAGE_KEY_PREFIX + name) ?? { useCount: 0, pinned: false };
+	}
+
+	usageMenu() {
+		const now = Date.now();
+		return this.active(this.state())
+			.filter((draft) => !draftRefusal(draft))
+			.map(({ id, name }) => {
+				const usage = this.usage(name);
+				return {
+					id,
+					name,
+					...usage,
+					stale:
+						!usage.pinned &&
+						usage.lastUsedAt !== undefined &&
+						now - usage.lastUsedAt >= STALE_AFTER_MS,
+				};
+			});
+	}
+
 	private active(state: State) {
 		return latest(state).flatMap((revision) => {
 			const draft = activeDraft(state, revision);
@@ -263,7 +289,7 @@ export class Skills {
 	tool() {
 		return tool({
 			description:
-				"Read by name or pin with revision. read_reference uses revision and path from read. propose replaces the skill. patch uses name, revision, exact match, replacement, reason and optional path. Owner approval required. Store personal facts and preferences in Second Brain.",
+				"Read by name or require a specific revision. read_reference uses revision and path from read. propose replaces the skill. patch uses name, revision, exact match, replacement, reason and optional path. Owner approval required. Store personal facts and preferences in Second Brain.",
 			inputSchema: z.object({
 				request: skillRequest,
 			}),
@@ -298,6 +324,12 @@ export class Skills {
 							: { error: "No reference by that path in this skill." };
 					}
 					const paths = draft.references?.map(({ path }) => path);
+					const usage = this.usage(request.name);
+					this.kv.put(USAGE_KEY_PREFIX + request.name, {
+						...usage,
+						useCount: usage.useCount + 1,
+						lastUsedAt: Date.now(),
+					} satisfies Usage);
 					return {
 						revision: revision.id,
 						procedure: draft.body,
@@ -451,6 +483,23 @@ export class Skills {
 
 	ownerCommand(command: string) {
 		const [, action, id, extra] = command.trim().split(/\s+/u);
+		if (action === "usage" && !id) {
+			return (
+				this.usageMenu()
+					.map(({ id, name, useCount, lastUsedAt, pinned, stale }) =>
+						[
+							name,
+							`Uses ${useCount}`,
+							lastUsedAt === undefined
+								? "No recorded use"
+								: `Last used ${new Date(lastUsedAt).toISOString().slice(0, 19).replace("T", " ")} UTC`,
+							...(pinned ? ["Pinned"] : stale ? ["Stale"] : []),
+							`/skills ${pinned ? "unpin" : "pin"} ${id}`,
+						].join("\n"),
+					)
+					.join("\n\n") || "No active skills."
+			);
+		}
 		const state = this.state();
 		if (action === "archived" && !id) {
 			return (
@@ -467,7 +516,18 @@ export class Skills {
 			);
 		}
 		if (!id || extra) {
-			return "Use /skills pending, /skills add URL, /skills review ID, /skills approve ID, /skills reject ID, /skills undo REVISION, /skills archive REVISION, /skills archived, or /skills restore REVISION.";
+			return "Use /skills usage, /skills pin REVISION, /skills unpin REVISION, /skills pending, /skills add URL, /skills review ID, /skills approve ID, /skills reject ID, /skills undo REVISION, /skills archive REVISION, /skills archived, or /skills restore REVISION.";
+		}
+
+		if (action === "pin" || action === "unpin") {
+			const revision = latest(state).find((entry) => entry.id === id);
+			const draft = activeDraft(state, revision);
+			if (!draft || draftRefusal(draft)) {
+				return "Use an active revision ID from /skills usage.";
+			}
+			const pinned = action === "pin";
+			this.kv.put(USAGE_KEY_PREFIX + draft.name, { ...this.usage(draft.name), pinned });
+			return `${pinned ? "Pinned" : "Unpinned"} ${draft.name}.`;
 		}
 
 		if (action === "archive" || action === "restore") {

@@ -259,6 +259,8 @@ The probe proposes a partial edit against the active revision and verifies that 
 
 The probe archives the package and checks that it appears only in the owner's archived list. Reads, replacement proposals, and undo must fail while it is archived. Restore must issue a fresh revision, retain both references, and reject reads and edits pinned to the previous revision.
 
+The probe also checks that procedure reads increment usage, reference and rejected reads leave the count alone, and pins and counts survive edits, undo, and restore. It tests pin and unpin against the active revision and rejects obsolete or archived revision IDs. All usage data belongs to the scratch object and is cleared with the fixture.
+
 The probe serializes runs, clears its storage before returning, and uses a 60-second alarm to clean up an interrupted run. It uses no owner data or external services. Its evidence covers skill approval, rollback, archive, and restore. The complete learning loop requires separate verification.
 
 To rerun the probe alone, use the checkpoint command above with the header `Accept: application/vnd.think-agent.skills-smoke+json`. HTTP 200 returns `{"release":"<release-sha>","checks":{"skills":"ok"}}`. HTTP 503 returns the same fields with `"skills":"failed"`. Deploy validates the expected release and the exact response shape before it records the release and verdict in the log and step summary.

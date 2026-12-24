@@ -128,6 +128,31 @@ it("archives and restores from the skills menu after a restart", async () => {
 	expect(sent).toHaveLength(0);
 });
 
+it("offers owner pin and unpin controls in the skill usage menu", async () => {
+	const sent = fakeTelegram(
+		() => new Response("---\nname: packing-menu\ndescription: Pack orders\n---\nCount parcels."),
+	);
+	const review = await input("/skills add https://skills.example.com/SKILL.md");
+	const proposal = (typeof review === "string" ? review : review?.text)?.match(
+		/\/skills approve ([a-f\d-]{36})/u,
+	)?.[1];
+	expect(proposal).toBeDefined();
+	await input(`/skills approve ${proposal}`);
+	const usage = await press(button(await input("/skills"), "Skill usage"));
+	expect(usage).toMatchObject({ text: expect.stringContaining("No recorded use") });
+	const pin = button(usage, "Pin packing-menu");
+	await deliver({
+		callback_query: { id: "pin", from: { id: 43 }, message: update(9, "x", 43).message, data: pin },
+	});
+	expect(sent).toHaveLength(0);
+	expect(await press(pin)).toMatchObject({ text: "Pinned packing-menu." });
+	const unpin = button(await input("/skills usage"), "Unpin packing-menu");
+	await abortAllDurableObjects();
+	expect(await press(unpin)).toMatchObject({ text: "Unpinned packing-menu." });
+	expect(button(await input("/skills usage"), "Pin packing-menu")).toBeTruthy();
+	expect(model.prompts).toHaveLength(0);
+});
+
 it("offers a choice before a reset and expires unanswered prompts", async () => {
 	fakeTelegram();
 	await input("/resume main");
