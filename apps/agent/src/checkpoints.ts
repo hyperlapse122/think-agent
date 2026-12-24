@@ -1,6 +1,7 @@
 import type { Workspace } from "@cloudflare/computer";
 import { tool } from "ai";
 import { z } from "zod";
+import { checkToolOutput } from "./tool-output.ts";
 
 const DIR = "/workspace";
 const PREFIX = "checkpoint-";
@@ -66,7 +67,7 @@ export class Checkpoints {
 
 	async diff(name: string) {
 		await this.find(name);
-		const text = await this.git.diff({ dir: DIR, ref: name });
+		const text = checkToolOutput(await this.git.diff({ dir: DIR, ref: name }));
 		return text.length > MAX_DIFF_CHARS
 			? `${text.slice(0, MAX_DIFF_CHARS).toWellFormed()}\n[The diff is cut here.]`
 			: text || "No tracked file changed.";

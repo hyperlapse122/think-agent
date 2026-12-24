@@ -2,7 +2,7 @@ import "../src/index.ts";
 import { getAgentByName } from "agents";
 import { runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { Checkpoints } from "../src/checkpoints.ts";
 import { resetFakes } from "./harness.ts";
 
@@ -70,5 +70,24 @@ it("handles a deletion that Git has recorded, and a file that became a folder", 
 		expect(await new Response(await fs.readFile("/workspace/plan/part.md")).text()).toBe(
 			"in a folder",
 		);
+	});
+});
+
+it("checks the whole checkpoint diff before clipping a credential", async () => {
+	const assistant = await getAgentByName(exports.Assistant, "checkpoint-filter");
+	await runInDurableObject(assistant, async ({ workspace }) => {
+		const checkpoints = new Checkpoints(workspace);
+		const git = workspace.git;
+		const tags = vi.spyOn(git, "tagList").mockResolvedValue(["checkpoint-1"]);
+		const diff = vi.spyOn(git, "diff");
+		try {
+			diff.mockResolvedValueOnce("a".repeat(19_984) + " ghp_" + "b".repeat(36));
+			await expect(checkpoints.diff("checkpoint-1")).rejects.toThrow("credential scan");
+			diff.mockResolvedValueOnce("a".repeat(20_001));
+			expect(await checkpoints.diff("checkpoint-1")).toContain("[The diff is cut here.]");
+		} finally {
+			diff.mockRestore();
+			tags.mockRestore();
+		}
 	});
 });
