@@ -75,6 +75,11 @@ case "$*" in
 			verdict=${EVENTS_PROBE:-ok}
 			[[ -s $mcp_grant_attempts ]]
 			;;
+		*'Accept: application/vnd.think-agent.skills-smoke+json'*)
+			fixture=skills
+			verdict=${SKILLS_PROBE:-ok}
+			[[ -s $MOCK_DIR/events-attempts ]]
+			;;
 		*'Accept: application/vnd.think-agent.transcript-smoke+json'*)
 			fixture=transcript
 			verdict=${TRANSCRIPT_PROBE:-ok}
@@ -170,6 +175,7 @@ run_smoke() {
 	: >"$approval_attempts"
 	: >"$mcp_grant_attempts"
 	: >"$MOCK_DIR/events-attempts"
+	: >"$MOCK_DIR/skills-attempts"
 	: >"$GITHUB_STEP_SUMMARY"
 	WEBHOOK_INFO=$1 bash "$smoke" "$origin" test-sha
 }
@@ -217,7 +223,13 @@ expect_success() {
 		exit 1
 	fi
 	[[ $(wc -l <"$MOCK_DIR/events-attempts") == 1 ]]
-	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`"$'\n'"Approval smoke: \`$approvals\`"$'\n'"MCP grant smoke: \`$grants\`"$'\n'"Event smoke: \`$events\`" ]]
+	local skills='{"release":"test-sha","checks":{"skills":"ok"}}'
+	if [[ $output != *"Skills smoke: $skills"* ]]; then
+		echo "$label should record a release-matched skills pass" >&2
+		exit 1
+	fi
+	[[ $(wc -l <"$MOCK_DIR/skills-attempts") == 1 ]]
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`"$'\n'"Approval smoke: \`$approvals\`"$'\n'"MCP grant smoke: \`$grants\`"$'\n'"Event smoke: \`$events\`"$'\n'"Skills smoke: \`$skills\`" ]]
 	[[ $(wc -l <"$mcp_grant_attempts") == 1 ]]
 	[[ $(wc -l <"$checkpoint_attempts") == 1 && $(wc -l <"$transcript_attempts") == "$expected_transcripts" ]]
 	[[ $(wc -l <"$conversation_attempts") == 1 && $(wc -l <"$approval_attempts") == 1 ]]
@@ -332,5 +344,13 @@ EVENTS_PROBE=staged expect_failure 'Event replay failed' "$healthy" "Event smoke
 for probe in private-stage stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
 	EVENTS_PROBE=$probe expect_failure "$probe" "$healthy" 'Event smoke'
 	[[ $(cat "$GITHUB_STEP_SUMMARY") != *'Event smoke'* ]]
+done
+skills_failure='{"release":"test-sha","checks":{"skills":"failed"}}'
+SKILLS_PROBE=failed expect_failure 'Skills lifecycle failed' "$healthy" "Skills smoke: $skills_failure"
+[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "Skills smoke: \`$skills_failure\`" ]]
+for probe in stale wrong-release unexpected-status extra-fields timeout; do
+	SKILLS_PROBE=$probe expect_failure "$probe" "$healthy" 'Skills smoke'
+	expect_fixture_attempts "$probe" "$MOCK_DIR/skills-attempts"
+	[[ $(cat "$GITHUB_STEP_SUMMARY") != *'Skills smoke'* ]]
 done
 echo 'Deploy smoke checks passed.'

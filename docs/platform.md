@@ -251,6 +251,14 @@ The probe uses one fixed `EventSmoke` Durable Object with its own SQLite storage
 
 To rerun the probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.events-smoke+json`. HTTP 200 returns `{"release":"<release-sha>","checks":{"events":"ok"}}`. HTTP 503 returns `events: "failed"`. Deploy requires the expected release and exact response format. On failure, the log and step summary also include a fixed stage name when available. The Worker retries only a release mismatch reported by the object before any writes, at most twice one second apart. Older objects return only a boolean, so their failures have no stage and fail immediately. Use the live procedure to verify Telegram delivery, calendars, and monitors. [Live acceptance procedure](parity-acceptance.md)
 
+### Approved skill references smoke check
+
+Deploy runs the skills probe after the event probe. The probe uses the shipped Skills tool and owner commands on synthetic packages in a dedicated SQLite Durable Object. It checks that pending skills cannot be read, the owner review contains the full package, and reads return only the requested reference for the active revision. It rejects malformed reference paths and stale reads and approvals after replacement. Undo must issue a fresh revision ID and restore the original references.
+
+The probe serializes runs, clears its storage before returning, and uses a 60-second alarm to clean up an interrupted run. It uses no owner data or external services. Its evidence covers the skill approval and rollback workflow. The complete learning loop requires separate verification.
+
+To rerun the probe alone, use the checkpoint command above with the header `Accept: application/vnd.think-agent.skills-smoke+json`. HTTP 200 returns `{"release":"<release-sha>","checks":{"skills":"ok"}}`. HTTP 503 returns the same fields with `"skills":"failed"`. Deploy validates the expected release and the exact response shape before it records the release and verdict in the log and step summary.
+
 ### Production fallback acceptance
 
 The offline Worker test substitutes responses at the two AI binding calls. It exercises the production model factory, the Workers AI adapter and the status formatter on isolated SQL storage. A transient primary failure triggers one fallback. The test checks the stored model, input, cached input, output and price, then verifies the token and cost totals shown in status. It also checks that budget denial reaches neither provider.
