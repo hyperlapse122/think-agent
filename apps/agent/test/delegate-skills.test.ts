@@ -1,8 +1,8 @@
 import "../src/index.ts";
 import { getAgentByName } from "agents";
-import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
+import { abortAllDurableObjects, reset, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
-import { expect, it, vi } from "vite-plus/test";
+import { beforeEach, expect, it, vi } from "vite-plus/test";
 import { Skills } from "../src/skills.ts";
 import {
 	command,
@@ -19,6 +19,10 @@ vi.mock("../src/model.ts", async () => ({
 }));
 
 resetFakes();
+// The worker shares durable storage across cases, including the active conversation.
+beforeEach(async () => {
+	await reset();
+});
 
 const main = () => getAgentByName(exports.Assistant, "main");
 const procedure = "Use the parcel checklist in references/parcel.md.";
@@ -73,6 +77,36 @@ const start = (...tasks: Array<Task>) => ({
 	input: { request: { operation: "start", goal: "Check parcels", tasks } },
 });
 
+// Detached completions and Think's startTurn submissions depend on alarms.
+// Reproduce a delayed platform wake and drive due jobs inside the same wait.
+async function deferAlarms() {
+	await runInDurableObject(await main(), (agent) => {
+		vi.spyOn(agent, "alarm").mockResolvedValue(undefined);
+	});
+}
+
+function replies(sent: Array<string>, text: string) {
+	return sent.filter((body) => {
+		const reply: { text?: string; rich_message?: { markdown?: string } } = JSON.parse(body);
+		return (reply.rich_message?.markdown ?? reply.text) === text;
+	});
+}
+
+async function expectDelivery(sent: Array<string>, text: string, timeout?: number) {
+	const assistant = await main();
+	await vi.waitFor(
+		async () => {
+			const active = await runInDurableObject(assistant, async (agent) => {
+				await agent.lifecycle.alarm();
+				return agent.tasks.list({ definition: "deliver@v1", status: ["pending", "running"] });
+			});
+			expect(replies(sent, text)).toHaveLength(1);
+			expect(active).toEqual([]);
+		},
+		{ timeout },
+	);
+}
+
 async function rows(...tasks: Array<string>) {
 	return runInDurableObject(await main(), (_, { storage }) =>
 		tasks.map(
@@ -113,6 +147,7 @@ it("scopes simultaneous plain and structured attachments and opens only requeste
 	const fetch = vi
 		.spyOn(env.BROWSER, "quickAction")
 		.mockRejectedValue(new Error("unexpected fetch"));
+	await deferAlarms();
 	const ownerPrompt = "Use the approved packing skill on two parcels";
 	const followUp = "Confirm the attached procedure";
 	model.respond = (prompt) => {
@@ -149,9 +184,7 @@ it("scopes simultaneous plain and structured attachments and opens only requeste
 		return "Unaffiliated parcel result.";
 	};
 	await deliver(update(16_201, ownerPrompt));
-	await vi.waitFor(() => expect(sent.join()).toContain("Parcel results combined."), {
-		timeout: 10_000,
-	});
+	await expectDelivery(sent, "Parcel results combined.", 10_000);
 	const [plain, structured, sibling] = await rows(
 		"Attached plain",
 		"Attached JSON",
@@ -191,7 +224,7 @@ it("scopes simultaneous plain and structured attachments and opens only requeste
 		}),
 	);
 	expect(await command(`/continue ${plain?.work} 1 ${followUp}`)).toContain("Queued continuation");
-	await vi.waitFor(() => expect(sent.join()).toContain("Parcel follow-up delivered."));
+	await expectDelivery(sent, "Parcel follow-up delivered.");
 	expect((await rows(followUp))[0]?.state).toBe("completed");
 	const continued = children().find((prompt) => prompt.includes(followUp));
 	expect(continued).toContain(procedure);
@@ -208,6 +241,7 @@ it("scopes simultaneous plain and structured attachments and opens only requeste
 it("keeps a skill attachment inside the task's explicit tool list", async () => {
 	const sent = fakeTelegram();
 	const skill = await approve("delegate-restrict-references");
+	await deferAlarms();
 	const ownerPrompt = "Use the approved skill with scoped tools";
 	const attempted = new Set<string>();
 	model.respond = (prompt) => {
@@ -216,6 +250,9 @@ it("keeps a skill attachment inside the task's explicit tool list", async () => 
 				{ task: "No skill references", skill, tools: [] },
 				{ task: "Only skill references", skill, tools: ["skill_reference"] },
 			);
+		}
+		if (latestUserContent(prompt).includes("Finish unrelated work.")) {
+			return "Unrelated work finished.";
 		}
 		if (combining(prompt, "No skill references")) {
 			return "Restricted attachments finished.";
@@ -232,17 +269,16 @@ it("keeps a skill attachment inside the task's explicit tool list", async () => 
 		}
 		return "Done.";
 	};
-	model.answer = "Unrelated work finished.";
+
 	await (await main()).startTurn("delegate:unrelated-scope-fixture", "Finish unrelated work.");
-	await vi.waitFor(() => expect(sent.join()).toContain("Unrelated work finished."));
+	await expectDelivery(sent, "Unrelated work finished.");
 	expect(await rows("No skill references", "Only skill references")).toEqual([
 		undefined,
 		undefined,
 	]);
 	await deliver(update(16_210, ownerPrompt));
-	await vi.waitFor(() => expect(sent.join()).toContain("Restricted attachments finished."), {
-		timeout: 10_000,
-	});
+	await expectDelivery(sent, "Restricted attachments finished.", 10_000);
+	expect(replies(sent, "Unrelated work finished.")).toHaveLength(1);
 	const [disabled, enabled] = await rows("No skill references", "Only skill references");
 	expect(disabled?.evidence).toBe('{"calls":[],"truncated":false}');
 	expect(enabled?.evidence).toContain('"tool":"skill_reference","outcome":"succeeded"');
