@@ -428,16 +428,16 @@ function scheduledBinding(storage: DurableObjectStorage, skills: Skills, approva
 			return scheduled.id;
 		},
 		async fire(id: string) {
-			const task = recurring.schedules((id, reminder, at) =>
-				dispatchReminder(id, reminder, at, {
+			const task = recurring.schedules(async (id, reminder, at) => {
+				await dispatchReminder(id, reminder, at, {
 					report: async (conversation, run, text, submitted) => {
 						requireCheck(conversation === CONVERSATION);
 						requireCheck(text === "A scheduled report is due. Request: Check parcels");
 						metadata.set(run, submitted);
 					},
 					message: unsupported,
-				}),
-			)[id];
+				});
+			})[id];
 			requireCheck(task?.handler);
 			occurrenceTime += 1000;
 			const at = occurrenceTime;

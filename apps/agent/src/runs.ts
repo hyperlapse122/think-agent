@@ -5,7 +5,7 @@ import type { BackgroundModelPurpose, ModelSelection } from "./model-settings.ts
 
 const toolCounts = z.record(z.string(), z.number());
 
-const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+export const KEEP_RUNS_MS = 30 * 24 * 60 * 60 * 1000;
 const CHARS_PER_TOKEN = 4;
 const FILE_TOKENS = 3000;
 const ERROR_CHARS = 200;
@@ -182,7 +182,7 @@ export class Runs {
 	/** Starts a run, or picks up the one a restart interrupted. */
 	start(id: string, origin: RunOrigin, parent?: string) {
 		const now = Date.now();
-		this.sql.exec("DELETE FROM runs WHERE started < ?", now - KEEP_MS);
+		this.sql.exec("DELETE FROM runs WHERE started < ?", now - KEEP_RUNS_MS);
 		this.sql.exec(
 			`INSERT INTO runs (id, parent, origin, day, started) VALUES (?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET status = 'running', ended = NULL`,

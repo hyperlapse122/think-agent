@@ -1,11 +1,11 @@
 import "../src/index.ts";
 import { getAgentByName } from "agents";
-import { runInDurableObject } from "cloudflare:test";
+import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import commands from "../src/commands.json";
 import { estimateTokens, Runs } from "../src/runs.ts";
-import { ask, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
+import { ask, command, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
 
 vi.mock("../src/model.ts", async () => ({
 	createModel: (await import("./harness.ts")).createModel,
@@ -23,6 +23,7 @@ it.each([
 	for (const command of [
 		"/help",
 		"/status",
+		"/status jobs old-report",
 		"/stop",
 		"/deliveries",
 		"/approvals",
@@ -33,6 +34,103 @@ it.each([
 		expect(await response.text()).toBe("");
 	}
 	expect(model.prompts).toHaveLength(0);
+});
+
+it("reads exact legacy report evidence without treating a completed run as delivery", async () => {
+	const sent = fakeTelegram();
+	const due = Math.floor(Date.now() / 1000) - 60;
+	await runInDurableObject(await main(), (_, { storage }) => {
+		const runs = new Runs(storage, { run: 1000, day: 1000 }, {}, "UTC");
+		for (const [id, status] of [
+			[`schedule:old-report:${due}`, "completed"],
+			[`schedule:old-report:${due - 60}`, "error"],
+			[`schedule:old-report:${due - 8 * 86_400}`, "completed"],
+			[`schedule:old-report-extra:${due + 1}`, "completed"],
+		] as const) {
+			runs.start(id, "schedule");
+			runs.finish(id, status, "private failure detail");
+		}
+		storage.sql.exec(
+			`INSERT INTO deliveries (key, kind, parts, state, created, updated)
+			 VALUES (?, 'turn', '["private output"]', 'uncertain', ?, ?),
+			        (?, 'alert', '[]', 'sent', ?, ?),
+			        (?, 'turn', '[]', 'sent', ?, ?)`,
+			`turn:schedule:old-report:${due - 60}`,
+			Date.now(),
+			Date.now(),
+			`failed:schedule:old-report:${due}`,
+			Date.now(),
+			Date.now(),
+			`turn:schedule:old-report:${due - 8 * 86_400}`,
+			(due - 8 * 86_400) * 1000,
+			(due - 8 * 86_400) * 1000,
+		);
+	});
+	const report = await command("/status jobs old-report");
+	expect(report).toContain(`Due ${new Date(due * 1000).toISOString()}`);
+	expect(report).toMatch(/Execution: completed[^\n]*\nDelivery: unknown/u);
+	expect(report).toMatch(/Execution: error[^\n]*\nDelivery: uncertain/u);
+	expect(report.match(/^Delivery: unknown$/gmu)).toHaveLength(2);
+	expect(report).not.toContain(new Date((due + 1) * 1000).toISOString());
+	expect(report).not.toContain("private");
+	expect(model.prompts).toHaveLength(0);
+	expect(sent).toHaveLength(1);
+});
+
+it.each(["", "bad:id", "valid-id another", "x".repeat(100)])(
+	"gives job command usage for invalid arguments %j",
+	async (args) => {
+		expect(await command(`/status jobs ${args}`)).toBe(
+			"Use /status jobs ID with the ID of a reminder or scheduled report.",
+		);
+		expect(model.prompts).toHaveLength(0);
+	},
+);
+
+it("keeps UTC cron occurrences distinct across repeats, expiration, cancellation and restart", async () => {
+	const sent = fakeTelegram();
+	const now = Math.floor(Date.now() / 1000);
+	const reminder = { mode: "message", text: "Private cron content" } as const;
+	const id = await runInDurableObject(await main(), async (agent) => {
+		const schedule = await agent.schedule("0 0 * * *", "deliverReminder", reminder);
+		for (const time of [now - 86_401, now - 120, now - 60, now - 60]) {
+			await agent.deliverReminder(reminder, { ...schedule, time, payload: reminder });
+		}
+		return schedule.id;
+	});
+	await vi.waitFor(() =>
+		expect(sent.filter((body) => body.includes(reminder.text))).toHaveLength(2),
+	);
+	const active = await command(`/status jobs ${id}`);
+	expect(active).toContain("Active reminder · UTC cron");
+	expect(active).toContain("Next due ");
+	await runInDurableObject(await main(), (agent) => agent.cancelSchedule(id));
+	await abortAllDurableObjects();
+	const history = await command(`/status jobs ${id}`);
+	expect(history).toContain("No active schedule.");
+	expect(history.match(/^Due /gmu)).toHaveLength(3);
+	expect(history.match(/^Delivery: accepted by Telegram · \d{4}-/gmu)).toHaveLength(2);
+	expect(history).toMatch(/Execution: skipped after the 24-hour cutoff\nDelivery: unknown/u);
+	expect(history).toContain(new Date((now - 120) * 1000).toISOString());
+	expect(history).toContain(new Date((now - 60) * 1000).toISOString());
+	expect(history).not.toContain(reminder.text);
+	expect(model.prompts).toHaveLength(0);
+});
+
+it("caps history and reports when stale evidence is unavailable", async () => {
+	const now = Math.floor(Date.now() / 1000);
+	await runInDurableObject(await main(), (_, { storage }) => {
+		const runs = new Runs(storage, { run: 1000, day: 1000 }, {}, "UTC");
+		for (let index = 0; index < 12; index++) {
+			runs.start(`schedule:many-runs:${now - index}`, "schedule");
+		}
+		runs.start(`schedule:stale-run:${now - 31 * 86_400}`, "schedule");
+	});
+	const bounded = await command("/status jobs many-runs");
+	expect(bounded.match(/^Due /gmu)).toHaveLength(10);
+	expect(bounded).toContain(new Date((now - 9) * 1000).toISOString());
+	expect(bounded).not.toContain(new Date((now - 10) * 1000).toISOString());
+	expect(await command("/status jobs stale-run")).toContain("No active job or retained history");
 });
 
 it("lists every command for the owner without a model call", async () => {

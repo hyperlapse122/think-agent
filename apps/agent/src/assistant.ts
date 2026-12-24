@@ -45,6 +45,8 @@ import type { TurnAccess } from "./dispatch-policy.ts";
 import { doctorReport } from "./doctor.ts";
 import { EventLog } from "./events.ts";
 import type { OwnerEvent } from "./events.ts";
+import { JobHistory } from "./job-history.ts";
+import type { Timing } from "./job-history.ts";
 import {
 	draftLearnedSkill,
 	importLearningProposal,
@@ -66,7 +68,7 @@ import type { BackgroundModelRun } from "./model-settings.ts";
 import { Monitors, quietUntil } from "./monitors.ts";
 import { MEDIA_DAILY_LIMIT, mediaNotice, prepareMedia } from "./owner-media.ts";
 import type { MediaUpdate } from "./owner-media.ts";
-import { dispatchReminder, RecurringReminders, reminderTools } from "./reminders.ts";
+import { dispatchReminder, isReminder, RecurringReminders, reminderTools } from "./reminders.ts";
 import { REPORT_SKILL_FAILURE } from "./report-skill.ts";
 import { statusRelease } from "./release.ts";
 import type { Reminder, ReminderSchedule } from "./reminders.ts";
@@ -140,6 +142,7 @@ export class Assistant extends Chat implements Hub {
 		this.ctx.storage.kv,
 		this.env.OWNER_TIME_ZONE,
 	);
+	private readonly jobs = new JobHistory(this.ctx.storage.sql);
 	private readonly runs = new Runs(
 		this.ctx.storage,
 		{ run: Number(this.env.RUN_TOKEN_BUDGET), day: Number(this.env.DAILY_TOKEN_BUDGET) },
@@ -542,7 +545,11 @@ export class Assistant extends Chat implements Hub {
 	async beginRun(conversation: string, run?: string) {
 		this.conversations.touch(conversation);
 		if (run) {
-			this.runs.start(run, originOf(run));
+			const origin = originOf(run);
+			this.runs.start(run, origin);
+			if (origin === "schedule") {
+				this.jobs.startReport(run, conversation);
+			}
 		}
 		const id = this.payer(run ?? "");
 		const refusal = this.runs.refusal(id);
@@ -610,6 +617,7 @@ export class Assistant extends Chat implements Hub {
 			this.events,
 			this.runs,
 			this.deliveries,
+			this.jobs,
 			this.approvals,
 			this.delegations,
 			this.monitors,
@@ -793,6 +801,31 @@ export class Assistant extends Chat implements Hub {
 				return action === "grants" && !id ? this.replyOrFile(reply, "mcp-approvals.md") : reply;
 			}
 			case "/status":
+				if (action === "jobs") {
+					if (!id || !/^[A-Za-z0-9_-]{1,64}$/u.test(id) || position) {
+						return "Use /status jobs ID with the ID of a reminder or scheduled report.";
+					}
+					const entries = this.recurring.entries();
+					const local = entries[id];
+					if (Object.hasOwn(entries, id) && local) {
+						return this.jobs.report(id, {
+							mode: local.mode,
+							timing: "wall-clock",
+							zone: this.env.OWNER_TIME_ZONE,
+						});
+					}
+					const schedule = await this.getScheduleById(id);
+					return this.jobs.report(
+						id,
+						isReminder(schedule)
+							? {
+									mode: schedule.payload.mode,
+									timing: schedule.type === "cron" ? "UTC cron" : "one-shot",
+									next: schedule.time * 1000,
+								}
+							: undefined,
+					);
+				}
 				if (action === "delegates") {
 					return this.replyOrFile(
 						this.delegations.ownerReport(this.conversations.active(), id),
@@ -1089,7 +1122,9 @@ export class Assistant extends Chat implements Hub {
 
 	override getScheduledTasks(): ThinkScheduledTasks {
 		return {
-			...this.recurring.schedules((id, reminder, at) => this.remind(id, reminder, at)),
+			...this.recurring.schedules((id, reminder, at) =>
+				this.remind(id, reminder, at, "wall-clock"),
+			),
 			...this.monitors.schedules(),
 			...(Number(this.env.CONVERSATION_RETENTION_DAYS) > 0 && {
 				"conversation-retention": {
@@ -1429,15 +1464,30 @@ export class Assistant extends Chat implements Hub {
 		if (reminder.skill && !(await this.getScheduleById(schedule.id))) {
 			return;
 		}
-		await this.remind(schedule.id, reminder, schedule.time * 1000);
+		await this.remind(
+			schedule.id,
+			reminder,
+			schedule.time * 1000,
+			schedule.type === "cron" ? "UTC cron" : "one-shot",
+		);
 	}
 
-	private remind(id: string, reminder: Reminder, at: number) {
-		return dispatchReminder(id, reminder, at, {
-			report: (conversation, run, text, metadata) =>
-				this.startTurnIn(conversation ?? MAIN, run, text, metadata),
-			message: (message) => this.tell(message),
-		});
+	private remind(id: string, reminder: Reminder, at: number, timing: Timing) {
+		return this.jobs.dispatch(
+			id,
+			at,
+			{
+				mode: reminder.mode,
+				timing,
+				zone: timing === "wall-clock" ? this.env.OWNER_TIME_ZONE : undefined,
+			},
+			() =>
+				dispatchReminder(id, reminder, at, {
+					report: (conversation, run, text, metadata) =>
+						this.startTurnIn(conversation ?? MAIN, run, text, metadata),
+					message: (message) => this.tell(message),
+				}),
+		);
 	}
 
 	override getMessengers() {

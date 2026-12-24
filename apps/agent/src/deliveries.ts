@@ -4,15 +4,15 @@ import { messageParts, sendMessage } from "./telegram.ts";
 import type { Buttons } from "./telegram.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const KEEP_SETTLED_MS = 7 * DAY_MS;
+export const KEEP_SETTLED_MS = 7 * DAY_MS;
 // A failed or uncertain message keeps its text, so that the owner can resend it.
-const KEEP_UNRESOLVED_MS = 30 * DAY_MS;
+export const KEEP_UNRESOLVED_MS = 30 * DAY_MS;
 const MAX_REJECTIONS = 5;
 const MAX_WAIT_S = 60 * 60;
 const PART_CHARS = 4000;
 const buttonsSchema = z.array(z.array(z.object({ text: z.string(), callback_data: z.string() })));
 
-type State = "pending" | "sending" | "sent" | "uncertain" | "failed" | "cancelled";
+export type DeliveryState = "pending" | "sending" | "sent" | "uncertain" | "failed" | "cancelled";
 type Row = {
 	id: number;
 	kind: string;
@@ -21,7 +21,7 @@ type Row = {
 	next: number;
 	rejections: number;
 	run: number;
-	state: State;
+	state: DeliveryState;
 	not_before: number | null;
 	created: number;
 };
@@ -261,7 +261,7 @@ export class Deliveries {
 		const now = Date.now();
 		const counts = Object.fromEntries(
 			this.storage.sql
-				.exec<{ state: State; total: number }>(
+				.exec<{ state: DeliveryState; total: number }>(
 					"SELECT state, COUNT(*) AS total FROM deliveries GROUP BY state",
 				)
 				.toArray()
@@ -286,7 +286,7 @@ export class Deliveries {
 		return this.storage.sql.exec<Row>("SELECT * FROM deliveries WHERE id = ?", id).toArray()[0];
 	}
 
-	private set(id: number, state: State) {
+	private set(id: number, state: DeliveryState) {
 		this.storage.sql.exec(
 			"UPDATE deliveries SET state = ?, updated = ? WHERE id = ?",
 			state,

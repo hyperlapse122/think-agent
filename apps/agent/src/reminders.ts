@@ -47,6 +47,10 @@ export type Reminder = Pick<z.infer<typeof inputSchema>, "text" | "mode" | "skil
 };
 export type ScheduledReport = { origin: "schedule"; skill?: Reminder["skill"] };
 
+export function reminderOccurrence(id: string, at: number) {
+	return `${id}:${Math.floor(at / 1000)}`;
+}
+
 export async function dispatchReminder(
 	id: string,
 	{ mode, text, conversation, skill }: Reminder,
@@ -63,9 +67,9 @@ export async function dispatchReminder(
 ) {
 	// The scheduler keeps the original time through an outage. A day later it's no reminder.
 	if (Date.now() - at > MISSED_AFTER_MS) {
-		return;
+		return "expired";
 	}
-	const occurrence = `${id}:${Math.floor(at / 1000)}`;
+	const occurrence = reminderOccurrence(id, at);
 	if (mode === "report") {
 		await host.report(
 			conversation,
@@ -79,6 +83,7 @@ export async function dispatchReminder(
 	} else {
 		await host.message({ key: `reminder:${occurrence}`, kind: "reminder", text });
 	}
+	return "dispatched";
 }
 
 export type ReminderSchedule = Schedule<Reminder>;
@@ -86,7 +91,7 @@ type Recurring = Omit<Reminder, "dueAt"> & {
 	schedule: ThinkWallClockSchedule;
 };
 
-function isReminder(schedule: Schedule<unknown> | undefined): schedule is ReminderSchedule {
+export function isReminder(schedule: Schedule<unknown> | undefined): schedule is ReminderSchedule {
 	return schedule?.callback === callback;
 }
 
