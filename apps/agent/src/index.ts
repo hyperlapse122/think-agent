@@ -108,7 +108,8 @@ export default {
 				? await assistant.menuPress(press.data, origin)
 				: await assistant.ownerPress(press.data);
 			const text = typeof result === "string" ? result : result?.text;
-			if (result && press.messageId && (menu || !text?.includes("no longer"))) {
+			const keepMessage = typeof result === "object" && "keepMessage" in result;
+			if (result && press.messageId && !keepMessage && (menu || !text?.includes("no longer"))) {
 				const outcome = await sendMessage(env, text ?? "", {
 					messageId: press.messageId,
 					kind: "command",

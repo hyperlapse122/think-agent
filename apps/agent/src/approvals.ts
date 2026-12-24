@@ -1,6 +1,8 @@
 import type { Think } from "@cloudflare/think";
 import { createHmac } from "node:crypto";
 import type { Outgoing } from "./deliveries.ts";
+import { FILE_EDIT_ACTION } from "./delegate-files.ts";
+import type { FileEditBinding } from "./delegate-files.ts";
 import type { TurnAccess } from "./dispatch-policy.ts";
 
 const EXPIRES_MS = 24 * 60 * 60 * 1000;
@@ -36,6 +38,7 @@ type Row = {
 	created: number;
 	expires: number;
 	schedule_run: string | null;
+	file_edit: string | null;
 };
 
 type McpOffer = { decision: string; target: string; server: string; tool: string; epoch: string };
@@ -56,6 +59,8 @@ export interface Waiting {
 	/** As JSON, for the owner to read. */
 	input: string;
 	mcp?: McpOffer;
+	toolCallId?: string;
+	fileEdit?: FileEditBinding;
 }
 
 /**
@@ -75,6 +80,8 @@ export class Approvals {
 		private send: (conversation: string, message: Outgoing) => Promise<boolean>,
 		private schedule: (decision: ApprovalDecision) => Promise<void>,
 		private open: (conversation: string) => Promise<ApprovalTarget>,
+		private currentConversation?: () => string,
+		private previewSent?: (key: string) => boolean,
 	) {}
 
 	setUp() {
@@ -96,6 +103,15 @@ export class Approvals {
 		) {
 			this.sql.exec("ALTER TABLE approvals ADD COLUMN schedule_run TEXT");
 		}
+		if (
+			!this.sql
+				.exec("SELECT 1 FROM pragma_table_info('approvals') WHERE name = 'file_edit'")
+				.toArray().length
+		) {
+			this.sql.exec("ALTER TABLE approvals ADD COLUMN file_edit TEXT");
+		}
+		this.sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS approvals_file_edit_run
+			ON approvals (json_extract(file_edit, '$.run')) WHERE file_edit IS NOT NULL`);
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS mcp_approval_grants (
 			id TEXT PRIMARY KEY,
 			decision TEXT NOT NULL UNIQUE,
@@ -128,14 +144,19 @@ export class Approvals {
 	queue() {
 		return (
 			this.pending()
+				.filter(
+					({ id, action }) => action !== FILE_EDIT_ACTION || this.previewSent?.(`approval:${id}`),
+				)
 				.map(({ id, action }) => `${id} ${action}`)
 				.join("\n") || "Nothing is waiting for approval."
 		);
 	}
 
 	async press(data: string) {
-		const [action, id] = data.split(":");
-		return id && approvalChoice(action) ? this.record(id, action) : "Unknown button.";
+		const [action, id, extra] = data.split(":");
+		return id && extra === undefined && approvalChoice(action)
+			? this.record(id, action)
+			: "Unknown button.";
 	}
 
 	async record(id: string, choice: ApprovalChoice) {
@@ -174,11 +195,19 @@ export class Approvals {
 			}
 			await chat.approveExecution(execution);
 		} else if (decision === "rejected") {
-			await chat.rejectExecution(execution, "The owner rejected this action.");
+			await chat.rejectExecution(execution, "The owner rejected this action.", {
+				autoContinue: row.action !== FILE_EDIT_ACTION,
+			});
 		} else {
 			await chat.rejectExecution(execution, "Nobody approved this in 24 hours.", {
 				autoContinue: false,
 			});
+		}
+		if (row.action === FILE_EDIT_ACTION) {
+			this.sql.exec(
+				"UPDATE approvals SET file_edit = json_set(file_edit, '$.dispatched', 1) WHERE id = ?",
+				row.id,
+			);
 		}
 	}
 
@@ -204,14 +233,17 @@ export class Approvals {
 		);
 		this.sql.exec(`DELETE FROM mcp_approval_grants WHERE (scope IS NULL OR revoked = 1)
 			AND id NOT IN (SELECT id FROM approvals)`);
-		for (const { executionId, run, action, summary, input, mcp } of waiting) {
+		for (const { executionId, run, action, summary, input, mcp, fileEdit } of waiting) {
+			if (action === FILE_EDIT_ACTION && !fileEdit) {
+				continue;
+			}
 			const scheduleRun = this.scheduleRun(conversation, run);
 			const attended = !scheduleRun && isAttended(run);
 			this.sql.exec(
-				`INSERT INTO approvals (id, execution, conversation, action, attended, created, expires, schedule_run)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-				ON CONFLICT (execution) DO NOTHING`,
-				crypto.randomUUID().slice(0, 8),
+				`INSERT INTO approvals (id, execution, conversation, action, attended, created, expires, schedule_run, file_edit)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT DO NOTHING`,
+				fileEdit ? crypto.randomUUID() : crypto.randomUUID().slice(0, 8),
 				executionId,
 				conversation,
 				action,
@@ -219,11 +251,12 @@ export class Approvals {
 				now,
 				now + EXPIRES_MS,
 				scheduleRun ?? null,
+				fileEdit ? JSON.stringify(fileEdit) : null,
 			);
 			const row = this.sql
 				.exec<Row>("SELECT * FROM approvals WHERE execution = ?", executionId)
-				.one();
-			if (row.state === "pending") {
+				.toArray()[0];
+			if (row?.state === "pending" && (!fileEdit || row.file_edit === JSON.stringify(fileEdit))) {
 				const eligible =
 					mcp &&
 					row.attended === OWNER_STARTED &&
@@ -281,12 +314,18 @@ export class Approvals {
 		if (!row) {
 			return { text: "Unknown approval." };
 		}
+		if (row.action === FILE_EDIT_ACTION && row.conversation !== this.currentConversation?.()) {
+			return { text: `Open ${row.conversation} to decide this file edit.` };
+		}
 		if (row.state !== "pending") {
 			return { text: `Already ${row.state}.` };
 		}
 		if (row.expires <= Date.now()) {
 			// It stays open for expire(), which also closes it in Think.
 			return { text: "Expired. Ask for it again." };
+		}
+		if (row.action === FILE_EDIT_ACTION && !this.previewSent?.(`approval:${id}`)) {
+			return { text: "The file review has not been delivered. Check /deliveries." };
 		}
 		if (choice === "conversation" || choice === "always") {
 			const epoch = this.mcpEpoch(row.conversation);
@@ -437,6 +476,63 @@ export class Approvals {
 				execution,
 			)
 			.toArray()[0];
+	}
+
+	isFileEdit(id: string) {
+		return (
+			this.sql
+				.exec("SELECT 1 FROM approvals WHERE id = ? AND action = ?", id, FILE_EDIT_ACTION)
+				.toArray().length !== 0
+		);
+	}
+
+	fileEditDecision(conversation: string, run: string, call: string) {
+		const row = this.sql
+			.exec<{ digest: string }>(
+				`SELECT json_extract(file_edit, '$.digest') AS digest FROM approvals
+			WHERE conversation = ? AND action = ? AND state = 'approved' AND expires > ?
+			AND json_extract(file_edit, '$.run') = ? AND json_extract(file_edit, '$.call') = ?`,
+				conversation,
+				FILE_EDIT_ACTION,
+				Date.now(),
+				run,
+				call,
+			)
+			.toArray()[0];
+		return row?.digest;
+	}
+
+	isFileEditContinuation(conversation: string, run: string) {
+		return (
+			run.startsWith(CONTINUATION_PREFIX) &&
+			this.decisionFor(conversation, run.slice(CONTINUATION_PREFIX.length))?.action ===
+				FILE_EDIT_ACTION
+		);
+	}
+
+	fileEditDecisions() {
+		return this.sql
+			.exec<ApprovalDecision>(
+				`SELECT execution, conversation, state AS decision FROM approvals
+			WHERE action = ? AND state != 'pending' AND expires > ?
+			AND json_extract(file_edit, '$.dispatched') IS NULL`,
+				FILE_EDIT_ACTION,
+				Date.now() - EXPIRES_MS,
+			)
+			.toArray();
+	}
+
+	rejectedFileEdit({ conversation, execution, decision }: ApprovalDecision) {
+		const row = this.decisionFor(conversation, execution);
+		if (decision === "approved" || row?.state !== decision || row.action !== FILE_EDIT_ACTION) {
+			return;
+		}
+		return this.sql
+			.exec<{ run: string }>(
+				"SELECT json_extract(file_edit, '$.run') AS run FROM approvals WHERE execution = ?",
+				execution,
+			)
+			.toArray()[0]?.run;
 	}
 
 	matchesDecision(conversation: string, execution: string, decision: Exclude<State, "pending">) {

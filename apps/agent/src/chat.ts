@@ -13,6 +13,8 @@ import {
 	containsCredentialFields,
 	CREDENTIAL_BLOCKED,
 } from "./credential-filter.ts";
+import { delegatedEditAction, editApprovalTurn } from "./delegate-edit-action.ts";
+import { FILE_EDIT_ACTION, FILE_EDIT_TURN, fileEditActionInput } from "./delegate-files.ts";
 import type { Outgoing } from "./deliveries.ts";
 import {
 	blockedInstruction,
@@ -144,7 +146,9 @@ function scanCompaction(messages: Array<SessionMessage>) {
 /** The conversation that the Assistant holds itself. It always exists. */
 export const MAIN = "main";
 
-export type BackgroundTurn = { origin: "monitor" | "delegate_files" } | ScheduledReport;
+export type BackgroundTurn =
+	| { origin: "monitor" | "delegate_files" | "delegate_edit" }
+	| ScheduledReport;
 
 /** The prompt's context blocks whose text comes from the shared tools. */
 export type Blocks = Record<"codemode" | "second_brain" | "skills", string>;
@@ -185,6 +189,13 @@ export interface Hub {
 	endTurn(turn: EndedTurn): Promise<void>;
 	/** Asks the owner about each action once. */
 	askForApprovals(conversation: string, waiting: Array<Waiting>): Promise<void>;
+	isFileEditContinuation(conversation: string, requestId: string): Promise<boolean>;
+	applyDelegatedEdit(
+		conversation: string,
+		run: string,
+		requestId: string,
+		toolCallId: string,
+	): Promise<string>;
 	tell(message: Outgoing): Promise<boolean>;
 	prepareMcpApproval(
 		conversation: string,
@@ -408,12 +419,17 @@ export abstract class Chat extends Think<Env> {
 	}
 
 	override getActions(): ReturnType<Think<Env>["getActions"]> {
-		return bindActions({
-			env: this.env,
-			conversation: this.conversation,
-			hub: () => this.hub(),
-			reportSkillRefusal: (run) => this.reportSkillRefusal(run),
-		});
+		return {
+			...bindActions({
+				env: this.env,
+				conversation: this.conversation,
+				hub: () => this.hub(),
+				reportSkillRefusal: (run) => this.reportSkillRefusal(run),
+			}),
+			[FILE_EDIT_ACTION]: delegatedEditAction(async (run, requestId, toolCallId) =>
+				(await this.hub()).applyDelegatedEdit(this.conversation, run, requestId, toolCallId),
+			),
+		};
 	}
 
 	protected localTools(capabilityReports: boolean): ToolSet {
@@ -441,6 +457,22 @@ export abstract class Chat extends Think<Env> {
 	}: TurnContext): Promise<TurnConfig> {
 		this.capabilitySource = continuation || trigger === "ws-chat" ? undefined : requestId;
 		const hub = await this.hub();
+		const editRun =
+			requestId?.startsWith(FILE_EDIT_TURN) &&
+			(await this.inspectSubmission(requestId))?.metadata?.origin === "delegate_edit"
+				? requestId.slice(FILE_EDIT_TURN.length)
+				: undefined;
+		if (
+			editRun ||
+			(requestId?.startsWith("decision-continue:") &&
+				(await hub.isFileEditContinuation(this.conversation, requestId)))
+		) {
+			return {
+				model: editApprovalTurn(editRun),
+				activeTools: editRun ? [FILE_EDIT_ACTION] : [],
+				maxSteps: 1,
+			};
+		}
 		const refusal = await hub.beginRun(this.conversation, requestId);
 		if (refusal) {
 			throw new Error(refusal);
@@ -499,7 +531,11 @@ export abstract class Chat extends Think<Env> {
 		return {
 			...(instructions !== system && { instructions }),
 			tools: turnTools,
-			...(deliveryOnly && { activeTools: [] }),
+			activeTools: deliveryOnly
+				? []
+				: [...new Set([...Object.keys(tools), ...Object.keys(turnTools)])].filter(
+						(name) => name !== FILE_EDIT_ACTION,
+					),
 			model: createModel(this.env, this.meter(), selection),
 			maxOutputTokens: 16_000,
 			maxSteps: MAX_STEPS,
@@ -617,6 +653,19 @@ export abstract class Chat extends Think<Env> {
 		requestId,
 		abortSignal,
 	}: Parameters<Think<Env>["beforeToolCall"]>[0]) {
+		if (toolName === FILE_EDIT_ACTION) {
+			const parsed = fileEditActionInput.safeParse(input);
+			if (
+				!parsed.success ||
+				requestId !== `${FILE_EDIT_TURN}${parsed.data.run}` ||
+				(await this.inspectSubmission(requestId))?.metadata?.origin !== "delegate_edit"
+			) {
+				return {
+					action: "block" as const,
+					reason: "This action requires an owner-requested edit draft.",
+				};
+			}
+		}
 		const refusal = requestId && (await this.reportSkillRefusal(requestId));
 		if (refusal) {
 			return { action: "block" as const, reason: refusal };
@@ -715,6 +764,7 @@ export abstract class Chat extends Think<Env> {
 				action: descriptor.action,
 				summary: descriptor.summary,
 				input: JSON.stringify(call ?? descriptor.input, null, 2),
+				toolCallId: descriptor.toolCallId,
 				mcp: call &&
 					binding?.reuse && {
 						decision: binding.decision,

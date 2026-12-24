@@ -42,6 +42,10 @@ The parent validates canonical paths, rejects hidden and credential paths, check
 
 The parent rechecks revisions before launch, model calls, reads, result acceptance and continuation. Editing, replacing or deleting a selected file makes its grant unusable. A conversation reset or `/delegate_files revoke WORK` invalidates the original selection and its follow-ups. Revocation cannot recall content already sent to a model or delivered. Telegram retries reuse the recorded work or refusal, including after a conversation change.
 
+An authenticated private command can also designate one selected file per task as an edit target. The child returns a bounded replacement as data. The parent validates and stores it separately per task. The result-combining model receives status without the draft. A local Think turn parks the one-time `action()` without sending source or draft contents to a model. The owner sees the exact current and proposed text in private Telegram. The approval binds the parked call to the originating conversation, task, target, source revision and exact replacement.
+
+Before writing, the parent checks the recorded owner decision, current selection, revocation, cancellation, reset, file safety and permissions. The local Workspace inode revision detects successive writes even when timestamps and bytes match. The parent compares the revision and commits the replacement and receipt in one Durable Object SQLite transaction. Competing approvals for the same source revision can commit only once. Recovery and replay use the persisted receipt, which records the changed path and task without file contents. The preview and result use the existing delivery queue and its uncertain-send reconciliation.
+
 ## Reusable MCP approvals
 
 The Telegram owner can save an exact ask-mode approval when deciding an action from an owner-started turn. **Allow in this conversation** lasts until reset or revocation. **Allow always** applies across owner-started conversations and survives reset. Both survive a restart. The owner can list and revoke them through the authenticated Telegram webhook.
