@@ -63,7 +63,13 @@ export class Menus {
 			.toArray();
 		return row ? z.array(actionSchema).parse(JSON.parse(row.data))[index] : undefined;
 	}
-	private render(reply: Reply, actions: Array<Choice>, current: Action, back?: string): Reply {
+	private render(
+		reply: Reply,
+		actions: Array<Choice>,
+		current: Action,
+		back?: string,
+		pageSize = 8,
+	): Reply {
 		const id = crypto.randomUUID();
 		const list: Array<Action> = [];
 		const buttons: Buttons = typeof reply === "string" ? [] : [...reply.buttons];
@@ -72,14 +78,14 @@ export class Menus {
 			callback_data: `menu:${id}:${list.push(action) - 1}`,
 		});
 		const page = current.page ?? 0;
-		for (const item of actions.slice(page * 8, page * 8 + 8)) {
+		for (const item of actions.slice(page * pageSize, (page + 1) * pageSize)) {
 			buttons.push([button(item)]);
 		}
 		const nav = [];
 		if (page) {
 			nav.push(button({ ...current, label: "Previous", page: page - 1 }));
 		}
-		if ((page + 1) * 8 < actions.length) {
+		if ((page + 1) * pageSize < actions.length) {
 			nav.push(button({ ...current, label: "Next", page: page + 1 }));
 		}
 		if (back) {
@@ -167,6 +173,7 @@ export class Menus {
 			`Delegation: ${overrideLabel(overrides.delegation)}`,
 			`Monitor: ${overrideLabel(overrides.monitor)}`,
 			`Scheduled report: ${overrideLabel(overrides.schedule)}`,
+			models.describeReview(overrides.review),
 		].join("\n");
 		if (isModelPurpose(sub)) {
 			const { saved, warning, revision } = overrides[sub];
@@ -212,6 +219,10 @@ export class Menus {
 					pick: "Choose a model with tool calling for scheduled reports.",
 					empty: "No models with tool calling are available. Try again later.",
 				},
+				review: {
+					pick: "Choose a model for new background skill reviews.",
+					empty: "No skill review models are available. Try again later.",
+				},
 			};
 			const note = choices.length ? messages[sub].pick : messages[sub].empty;
 			return this.render(
@@ -220,6 +231,9 @@ export class Menus {
 					choice("Follow the conversation model", `/model set ${sub} default`, {
 						version: revision,
 					}),
+					...(sub === "review" && saved !== null
+						? [choice("Turn skill review off", "/model set review off", { version: revision })]
+						: []),
 					...choices,
 				],
 				action,
@@ -294,10 +308,12 @@ export class Menus {
 				choice("Choose delegation model", "/model delegation"),
 				choice("Choose monitor model", "/model monitor"),
 				choice("Choose scheduled report model", "/model schedule"),
+				choice("Choose skill review model", "/model review"),
 				choice("Restore deployment defaults", "/model set reset"),
 			],
 			{ command: "/model" },
 			"/help",
+			9,
 		);
 	}
 	private async open(action: Action, origin: string, message?: string): Promise<Reply> {

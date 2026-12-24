@@ -20,6 +20,8 @@ const preferencesSchema = z.object({
 	monitorRevision: z.string().optional(),
 	schedule: overrideModel.optional(),
 	scheduleRevision: z.string().optional(),
+	review: overrideModel.nullable().optional(),
+	reviewRevision: z.string().optional(),
 });
 type Preferences = z.infer<typeof preferencesSchema>;
 export const modelSelectionSchema = z.object({
@@ -37,6 +39,7 @@ export const modelPurposes = {
 	delegation: { label: "Delegation", requiresTools: true },
 	monitor: { label: "Monitor", requiresTools: true },
 	schedule: { label: "Scheduled report", requiresTools: true },
+	review: { label: "Skill review", requiresTools: false },
 } as const;
 export type ModelPurpose = keyof typeof modelPurposes;
 export type BackgroundModelPurpose = Extract<ModelPurpose, "monitor" | "schedule">;
@@ -49,6 +52,12 @@ type ModelOverride = {
 	selection: ModelSelection;
 	revision: string;
 	saved?: z.infer<typeof overrideModel>;
+	warning?: string;
+};
+type ReviewModel = {
+	selection?: ModelSelection;
+	revision: string;
+	saved: Preferences["review"];
 	warning?: string;
 };
 export type TurnModels = {
@@ -320,14 +329,15 @@ export class ModelSettings {
 	async resolveMenu() {
 		const prefs = this.preferences();
 		const foreground = this.resolve(prefs);
-		const [selection, compaction, delegation, monitor, schedule] = await Promise.all([
+		const [selection, compaction, delegation, monitor, schedule, review] = await Promise.all([
 			foreground,
 			this.resolveOverride("compaction", prefs, foreground),
 			this.resolveOverride("delegation", prefs, foreground),
 			this.resolveOverride("monitor", prefs, foreground),
 			this.resolveOverride("schedule", prefs, foreground),
+			this.resolveReview(prefs, foreground),
 		]);
-		return { selection, compaction, delegation, monitor, schedule };
+		return { selection, compaction, delegation, monitor, schedule, review };
 	}
 
 	async resolveDelegation() {
@@ -335,8 +345,52 @@ export class ModelSettings {
 		return (await this.resolveOverride("delegation", prefs, this.resolve(prefs))).selection;
 	}
 
+	get reviewEnabled() {
+		return Number(this.env.SKILL_REVIEW_TOKEN_BUDGET) > 0;
+	}
+
+	async resolveReview(
+		prefs = this.preferences(),
+		foreground?: Promise<ModelSelection>,
+	): Promise<ReviewModel> {
+		const saved = prefs.review;
+		const revision = prefs.reviewRevision ?? "";
+		if (saved === null) {
+			return { saved, revision };
+		}
+		if (saved === undefined) {
+			const { primary, provider } = await (foreground ?? this.resolve(prefs));
+			return { saved, revision, selection: { primary, provider, warnings: [] } };
+		}
+		const { models } = await this.catalog(saved.provider);
+		if (!models.some(({ id }) => id === saved.id)) {
+			return { saved, revision, warning: "unavailable, reviews paused" };
+		}
+		return {
+			saved,
+			revision,
+			selection: {
+				primary: saved.id,
+				provider: saved.provider === "fallback" ? "workers-ai" : undefined,
+				warnings: [],
+			},
+		};
+	}
+
+	describeReview({ saved, warning }: ReviewModel) {
+		if (saved === null) {
+			return "Skill review: Off";
+		}
+		const label = saved
+			? warning
+				? `${saved.id} (${warning})`
+				: this.priceLabel(saved.id)
+			: "Follow the conversation model";
+		return `Skill review: ${label}${this.reviewEnabled ? "" : " (disabled by deployment budget)"}`;
+	}
+
 	private async resolveOverride(
-		purpose: ModelPurpose,
+		purpose: Exclude<ModelPurpose, "review">,
 		prefs: Preferences,
 		foreground: Promise<ModelSelection>,
 	): Promise<ModelOverride> {
@@ -378,8 +432,9 @@ export class ModelSettings {
 		revision: string | undefined,
 	) {
 		const label = modelPurposes[purpose].label.toLowerCase();
+		const off = purpose === "review" && value === "off";
 		const saved =
-			value === "default" ? undefined : overrideModel.safeParse({ id: value, provider });
+			value === "default" || off ? undefined : overrideModel.safeParse({ id: value, provider });
 		if (saved) {
 			if (
 				!saved.success ||
@@ -397,7 +452,7 @@ export class ModelSettings {
 		}
 		this.kv.put(storageKey, {
 			...prefs,
-			[purpose]: saved?.data,
+			[purpose]: off ? null : saved?.data,
 			[revisionKey]: crypto.randomUUID(),
 		});
 	}
@@ -429,6 +484,7 @@ export class ModelSettings {
 				delegationRevision: crypto.randomUUID(),
 				monitorRevision: crypto.randomUUID(),
 				scheduleRevision: crypto.randomUUID(),
+				reviewRevision: crypto.randomUUID(),
 			});
 			return;
 		}

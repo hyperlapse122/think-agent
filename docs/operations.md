@@ -6,7 +6,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | --- | --- |
 | `/help` | Lists the commands |
 | `/doctor` | Checks deployment bindings, secret availability, providers, and MCP connections |
-| `/model` | Choose models for conversations, compaction, delegation, monitors, and scheduled reports. Set fallback and effort or restore deployment defaults. |
+| `/model` | Choose models for conversations, compaction, delegation, monitors, scheduled reports, and background skill review. Set fallback and effort or restore deployment defaults. |
 | `/status` | Release, deliveries, approvals, monitors, recent runs, and today's model costs and cache hits |
 | `/status delegates [ID]` | Shows tool history for delegated tasks in the open conversation |
 | `/stop` | Stops the running answers and the delegated tasks of all conversations |
@@ -81,6 +81,10 @@ In `/model`, select **Choose scheduled report model** to pick a model with tool 
 Each report occurrence saves its model, effort, and fallback when it starts. Tool calls and restarts keep that selection. A dedicated model uses its default effort and the configured fallback when the normal retry and tool checks allow it. Reports already queued before the upgrade use the conversation model. Future occurrences follow the current setting.
 
 If the catalog cannot verify the saved choice, new reports use the conversation model and `/model` marks the saved choice as unavailable. Open `/model` again after a stale menu or catalog failure. Choose an available model or clear the override to recover. `/status` shows the models used under `schedule`.
+
+In `/model`, select **Choose skill review model**, then choose an Anthropic or Workers AI text model. The reviewer accepts models without tool calling. **Follow the conversation model** clears the override. **Turn skill review off** pauses new reviews. **Restore deployment defaults** clears both the model choice and the off setting. The choice applies to new reviews across conversations and survives restarts.
+
+If the saved model is unavailable, new reviews pause. Open `/model` again to choose an available model, follow the conversation model, or turn skill review off. `/status` shows the saved setting and usage under `skill review`. Review still requires a positive deployment token budget. See [background review and approval](extensions.md#review-skill-changes-in-telegram).
 
 To attach a skill, ask in the conversation where the report should run. For example, “Every weekday at 08:00, run a depot inspection report using my approved `depot-inspection` skill.” This works for one-off and recurring reports. “List my scheduled reports” shows each attached skill’s name and revision alongside the schedule. Use `/skills usage` to find active local revisions.
 

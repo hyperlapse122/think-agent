@@ -99,7 +99,11 @@ the request and answer. It checks both for credentials and unsafe instructions,
 and puts new proposals in `/skills pending`. Use `/skills approve ID` to make
 the skill available or `/skills reject ID` to discard it.
 
-The review uses the current primary model with no tools, retries, or fallback.
+In `/model`, select **Choose skill review model** to pick a dedicated model or
+turn review off. By default, review follows the conversation model. Each review
+uses one model with no tools, retries, or fallback. Your review choice applies
+to new reviews. An in-progress review keeps its model. `/learn` uses the
+conversation model.
 It runs alongside reply delivery. Only one review can run at a time. Turns
 that finish while the reviewer is busy are skipped. The separate token budget
 is cumulative across days and deployments and counts input and output tokens

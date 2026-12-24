@@ -7,7 +7,7 @@
 	{ "command": "doctor", "description": "Checks bindings, secrets, providers and MCP servers" },
 	{
 		"command": "model",
-		"description": "Choose models for replies, compaction, delegation, monitors and scheduled reports. Set fallback and effort"
+		"description": "Choose models for replies, compaction, delegation, monitors, scheduled reports, and skill review. Set fallback and effort"
 	},
 	{
 		"command": "stop",
