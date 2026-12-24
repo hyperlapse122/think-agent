@@ -54,7 +54,7 @@ export default {
 				checkpoints: (release) =>
 					ctx.exports.CheckpointSmoke.getByName("checkpoints-smoke").run(release),
 				transcript: (release) =>
-					ctx.exports.TranscriptSmoke.getByName("transcript-smoke").run(release),
+					ctx.exports.TranscriptSmoke.getByName("transcript-smoke").check(release),
 				conversations: async (release) =>
 					(await getAgentByName(ctx.exports.ConversationSmoke, "conversations-smoke")).run(release),
 			});

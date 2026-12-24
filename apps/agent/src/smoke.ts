@@ -6,6 +6,8 @@ import { diagnosticModelProbes } from "./model-settings.ts";
 import { primaryModel } from "./model.ts";
 import { statusRelease } from "./release.ts";
 import { secretsMatch } from "./telegram.ts";
+import { transcriptStages } from "./transcript-smoke.ts";
+import type { TranscriptResult } from "./transcript-smoke.ts";
 import { primarySearch } from "./web.ts";
 
 export const SMOKE_PATH = "/owner/smoke";
@@ -57,8 +59,9 @@ async function checkMemory(brain: NonNullable<Env["SECOND_BRAIN"]>, workspace: s
 export async function smokeCheck(
 	request: Request,
 	env: Env,
-	runFixture: Record<Exclude<Fixture, "events">, (release: string) => Promise<boolean>> & {
+	runFixture: Record<Exclude<Fixture, "events" | "transcript">, (release: string) => Promise<boolean>> & {
 		events: (release: string) => Promise<boolean | EventStage>;
+		transcript: (release: string) => Promise<TranscriptResult>;
 	},
 ) {
 	const headers = { "cache-control": "no-store" };
@@ -119,6 +122,19 @@ export async function smokeCheck(
 				stage: typeof result === "string" ? result : undefined,
 			},
 			{ status: ok ? 200 : 503, headers },
+		);
+	}
+	if (fixture === "transcript") {
+		const result = await Promise.resolve()
+			.then(() => runFixture.transcript(release))
+			.catch(() => undefined);
+		if (result === true) {
+			return Response.json({ release, checks: { transcript: "ok" } }, { headers });
+		}
+		const stage = transcriptStages.find((name) => name === result) ?? "rpc";
+		return Response.json(
+			{ release, checks: { transcript: "failed" }, stage },
+			{ status: 503, headers },
 		);
 	}
 	if (fixture) {

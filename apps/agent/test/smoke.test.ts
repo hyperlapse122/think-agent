@@ -603,6 +603,18 @@ it("runs concurrent and repeated transcript checks in a separate namespace", asy
 	});
 });
 
+function expectTranscriptCleared() {
+	return runInDurableObject(
+		exports.TranscriptSmoke.getByName("transcript-smoke"),
+		async (_, { storage }) => {
+			expect(await storage.getAlarm()).toBeNull();
+			expect(
+				storage.sql.exec("SELECT name FROM sqlite_master WHERE name NOT LIKE '_cf_%'").toArray(),
+			).toEqual([]);
+		},
+	);
+}
+
 it("rebuilds transcript storage after interruption, reuse and restart", async () => {
 	const fixture = exports.TranscriptSmoke.getByName("transcript-smoke");
 	await runInDurableObject(fixture, async (_, { storage }) => {
@@ -610,22 +622,16 @@ it("rebuilds transcript storage after interruption, reuse and restart", async ()
 		await storage.setAlarm(Date.now() + 60_000);
 	});
 	for (let index = 0; index < 4; index++) {
-		if (index === 2) await abortAllDurableObjects();
+		if (index === 2) {
+			await abortAllDurableObjects();
+		}
 		const response = await transcriptSmoke();
 		expect(await response.json()).toEqual({
 			release: env.RELEASE_SHA,
 			checks: { transcript: "ok" },
 		});
 		expect(response.status).toBe(200);
-		await runInDurableObject(
-			exports.TranscriptSmoke.getByName("transcript-smoke"),
-			async (_, { storage }) => {
-				expect(await storage.getAlarm()).toBeNull();
-				expect(
-					storage.sql.exec("SELECT name FROM sqlite_master WHERE name NOT LIKE '_cf_%'").toArray(),
-				).toEqual([]);
-			},
-		);
+		await expectTranscriptCleared();
 	}
 });
 
@@ -644,7 +650,7 @@ it("rejects unauthenticated or stale transcript checks before touching the fixtu
 	for (const response of denied) {
 		expect(await response.text()).toBe("");
 	}
-	expect(await fixture.run("stale")).toBe(false);
+	expect(await fixture.check("stale")).toBe("release");
 	await runInDurableObject(fixture, async (_, { storage }) => {
 		expect(await storage.get("interrupted")).toBe("synthetic marker");
 	});
@@ -653,6 +659,25 @@ it("rejects unauthenticated or stale transcript checks before touching the fixtu
 		expect(await storage.get("interrupted")).toBeUndefined();
 		expect(await storage.getAlarm()).toBeNull();
 	});
+});
+
+it("fails a successful transcript search when cleanup throws and leaves the alarm armed", async () => {
+	const fixture = exports.TranscriptSmoke.getByName("transcript-smoke");
+	await runInDurableObject(fixture, (_, { storage }) => {
+		const clear = storage.deleteAll.bind(storage);
+		vi.spyOn(storage, "deleteAll")
+			.mockImplementationOnce(clear)
+			.mockRejectedValueOnce(new Error("private cleanup failure"));
+	});
+	const response = await transcriptSmoke();
+	expect(response.status).toBe(503);
+	expect(await response.json()).toEqual({
+		release: env.RELEASE_SHA,
+		checks: { transcript: "failed" },
+		stage: "cleanup",
+	});
+	expect(await runDurableObjectAlarm(fixture)).toBe(true);
+	await expectTranscriptCleared();
 });
 
 it("reports a transcript RPC rejection without exposing the error", async () => {
@@ -681,14 +706,6 @@ it("reports a transcript RPC rejection without exposing the error", async () => 
 it.each(["missing", "wrong-role", "extra", "false-positive", "error"])(
 	"fails closed and clears transcript storage on %s",
 	async (failure) => {
-		const fixture = exports.TranscriptSmoke.getByName("transcript-smoke");
-		const expectCleared = () =>
-			runInDurableObject(fixture, async (_, { storage }) => {
-				expect(
-					storage.sql.exec("SELECT name FROM sqlite_master WHERE name NOT LIKE '_cf_%'").toArray(),
-				).toEqual([]);
-				expect(await storage.getAlarm()).toBeNull();
-			});
 		const search = Transcript.prototype.search;
 		const stub = vi.spyOn(Transcript.prototype, "search").mockImplementation(function (
 			this: Transcript,
@@ -723,9 +740,9 @@ it.each(["missing", "wrong-role", "extra", "false-positive", "error"])(
 			checks: { transcript: "failed" },
 			stage: failure === "false-positive" ? "absent" : "korean",
 		});
-		await expectCleared();
+		await expectTranscriptCleared();
 		expect((await transcriptSmoke()).status).toBe(200);
-		await expectCleared();
+		await expectTranscriptCleared();
 	},
 );
 
