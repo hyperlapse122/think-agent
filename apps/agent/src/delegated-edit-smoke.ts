@@ -1,8 +1,15 @@
 import { Workspace } from "@cloudflare/computer";
 import { createGitClient } from "@cloudflare/computer/git";
+import { z } from "zod";
 import type { ApprovalSmokeFacet } from "./approval-smoke.ts";
 import { Approvals } from "./approvals.ts";
 import type { ApprovalDecision } from "./approvals.ts";
+import { WORKSPACE_CHECK } from "./delegate-check.ts";
+import type {
+	WorkspaceCheck,
+	WorkspaceCheckInput,
+	WorkspaceCheckOutcome,
+} from "./delegate-check.ts";
 import {
 	applyApprovedEdit,
 	applyEditDecision,
@@ -12,16 +19,20 @@ import {
 	FILE_EDIT_ACTION,
 	FILE_EDIT_REFUSED,
 	FILE_EDIT_TURN,
+	FILE_SELECTION_REJECTED,
 	readWorkspaceFile,
 	workspaceEditWrites,
 } from "./delegate-files.ts";
-import { Delegations } from "./delegate.ts";
+import { DelegatedToolEvidence } from "./delegate-evidence.ts";
+import { Delegations, workspaceCheckTool } from "./delegate.ts";
 import type { Outgoing } from "./deliveries.ts";
 import { Skills } from "./skills.ts";
 import { ownerPress } from "./telegram.ts";
+import { guardToolOutputs } from "./tool-output.ts";
 import { UrlGrants } from "./web.ts";
 
 export const EDIT_SMOKE_FACET = "delegated-edit-smoke";
+export const CHECK_SMOKE_FACET = "delegated-check-smoke";
 export const editSmokeStages = [
 	"edit-setup",
 	"edit-review",
@@ -30,16 +41,35 @@ export const editSmokeStages = [
 	"edit-revoked",
 	"edit-competing",
 	"edit-receipt",
+	"edit-research",
+	"edit-check",
+	"edit-check-replay",
+	"edit-check-revoked",
+	"edit-report",
 	"edit-replay",
 ] as const;
 type EditStage = (typeof editSmokeStages)[number];
 type ApplyEdit = (run: string, requestId: string, toolCallId: string) => Promise<string>;
 const OWNER = "1";
 const FILE = "/workspace/parcel.txt";
-const BEFORE = '  Parcel "in transit"\r\n\tDock 3\n';
+const BEFORE = '  Parcel "in transit"\r\n\tDock 3';
 const AFTER = '\tParcel "received"\r\nDock 4  \n\n';
 const OTHER_DRAFT = "Parcel delayed.\n";
 const LATER = "Parcel placed on shelf.\n";
+const researchSchema = {
+	type: "object",
+	properties: {
+		status: { type: "string" },
+		dock: { type: "integer" },
+	},
+	required: ["status", "dock"],
+	additionalProperties: false,
+};
+const researchResult = z.object({
+	task: z.literal("Research parcel arrival"),
+	state: z.literal("completed"),
+	result: z.object({ status: z.string(), dock: z.number() }),
+});
 
 function requireCheck(condition: unknown): asserts condition {
 	if (!condition) {
@@ -69,6 +99,7 @@ export async function exerciseDelegatedEdits(
 		"submitMessages" | "snapshot" | "approveExecution" | "rejectExecution"
 	>,
 	installApply: (apply: ApplyEdit) => void,
+	runCheck: (input: WorkspaceCheckInput) => Promise<WorkspaceCheckOutcome>,
 	deadline: number,
 ): Promise<true | EditStage> {
 	let stage: EditStage = "edit-setup";
@@ -110,6 +141,8 @@ export async function exerciseDelegatedEdits(
 			(key) => previewDelivered && notices.has(key),
 		);
 		const launches: Array<string> = [];
+		const combined = new Map<string, string>();
+		const evidence = (run: string) => new DelegatedToolEvidence(storage.kv, `tool-evidence:${run}`);
 		const grants = new UrlGrants(storage.sql);
 		grants.setUp();
 		approvals.setUp();
@@ -121,7 +154,8 @@ export async function exerciseDelegatedEdits(
 			ownerAllowed: (name, run) =>
 				name === conversation && approvals.turnAccess(name, run) === "owner",
 			continuationEpoch: (name) => approvals.mcpEpoch(name),
-			readFile: (path, forEdit) => readWorkspaceFile(workspace, {}, path, forEdit),
+			readFile: (path, forEdit, forCheck) =>
+				readWorkspaceFile(workspace, {}, path, forEdit, forCheck),
 			fileTransaction: (write) => storage.transactionSync(write),
 			fileEdits: {
 				...workspaceEditWrites(storage, () => workspace, {}),
@@ -131,14 +165,18 @@ export async function exerciseDelegatedEdits(
 			selectTaskModel: async () => undefined,
 			start: async (run) => {
 				launches.push(run);
+				evidence(run).reset();
 				return {};
 			},
 			cancel: async () => {
 				throw new Error("Unexpected synthetic cancellation");
 			},
 			finish: () => {},
-			evidence: async () => null,
-			combine: async () => {},
+			evidence: async (run) => evidence(run).read(),
+			combine: async (name, work, prompt) => {
+				requireCheck(name === conversation);
+				combined.set(work, prompt);
+			},
 		});
 		delegations.setUp();
 		const apply = (run: string, request: string, call: string, name = conversation) =>
@@ -259,6 +297,21 @@ export async function exerciseDelegatedEdits(
 		};
 		const receipt = (run: string) =>
 			delegations.recentEditOutcomes().filter((outcome) => outcome.run === run);
+		const queueCheck = async (task: string, check: WorkspaceCheck) => {
+			const request = JSON.stringify({
+				goal: "Verify the approved parcel record",
+				tasks: [{ task, workspaceFiles: [FILE], check }],
+			});
+			const count = launches.length;
+			const reply = await delegations.startWithFiles(conversation, task, request);
+			const run = launches[count];
+			const [row] = delegations.status(conversation).filter((entry) => entry.task === task);
+			requireCheck(run && launches.length === count + 1 && row?.state === "running");
+			requireCheck(reply === `Queued delegated work ${row.id}.`);
+			const scope = delegations.toolScope(run);
+			requireCheck(scope?.length === 1 && scope[0] === WORKSPACE_CHECK);
+			return { run, work: row.id, task, check, request, reply };
+		};
 
 		stage = "edit-review";
 		const denied = await offer("Reject the edit", AFTER);
@@ -322,9 +375,34 @@ export async function exerciseDelegatedEdits(
 			results.get(revoked.run) === FILE_EDIT_REFUSED && read()?.revision === original.revision,
 		);
 
+		stage = "edit-research";
+		const researchCount = launches.length;
+		const research = await delegations.start(
+			"Find the parcel's arrival status",
+			[
+				{
+					task: "Research parcel arrival",
+					tools: [],
+					resultSchema: JSON.stringify(researchSchema),
+				},
+			],
+			{ conversation, run: () => "smoke-research" },
+			undefined,
+		);
+		const researchRun = launches[researchCount];
+		requireCheck("id" in research && research.id && researchRun);
+		requireCheck(launches.length === researchCount + 1);
+		await delegations.finished(researchRun, true, '{"status":"received","dock":4}');
+		const researchSummary = combined.get(research.id)?.split("\n\n").at(-1);
+		requireCheck(researchSummary);
+		const [{ result }] = z.tuple([researchResult]).parse(JSON.parse(researchSummary));
+		const replacement = `\tParcel "${result.status}"\r\nDock ${result.dock}  \n\n`;
+		requireCheck(replacement === AFTER);
+
 		stage = "edit-competing";
-		const winner = await offer("Receive the parcel", AFTER);
+		const winner = await offer("Receive the parcel", replacement);
 		const stale = await offer("Delay the parcel", OTHER_DRAFT);
+		const oldCheck = await queueCheck("Check the original revision", "final-newline");
 		const first = await decide(winner, "approved");
 		const second = await decide(stale, "approved");
 		requireCheck(
@@ -356,6 +434,82 @@ export async function exerciseDelegatedEdits(
 			results.get(stale.run) === FILE_EDIT_REFUSED &&
 				read()?.revision === committed.revision &&
 				receipt(stale.run)[0]?.text === FILE_EDIT_REFUSED,
+		);
+
+		stage = "edit-check";
+		requireCheck(delegations.claimCheck(oldCheck.run) === undefined);
+		await delegations.finished(oldCheck.run, true, "The old revision passed.");
+		requireCheck(
+			delegations.status(conversation, oldCheck.work)[0]?.result === FILE_SELECTION_REJECTED,
+		);
+		const checks = [
+			{ task: "Check the final newline", check: "final-newline", expected: "passed" },
+			{ task: "Check JSON", check: "json", expected: "failed" },
+		] as const;
+		for (const { task, check, expected } of checks) {
+			stage = "edit-check";
+			const { run, work, request, reply } = await queueCheck(task, check);
+			const tool = workspaceCheckTool({
+				claim: () => delegations.claimCheck(run),
+				run: (input) => {
+					requireCheck(
+						read()?.revision === committed.revision &&
+							input.check === check &&
+							input.files.length === 1 &&
+							input.files[0] === committed.text,
+					);
+					return runCheck(input);
+				},
+				finish: (outcome) => delegations.finishCheck(run, outcome),
+			});
+			const guarded = guardToolOutputs({ [WORKSPACE_CHECK]: tool }, evidence(run).record);
+			const input: unknown = {};
+			const output: unknown = await guarded[WORKSPACE_CHECK]?.execute?.(input, {
+				toolCallId: run,
+				messages: [],
+				context: {},
+			});
+			requireCheck(JSON.stringify(output) === JSON.stringify({ status: expected }));
+
+			stage = "edit-check-replay";
+			const count = launches.length;
+			requireCheck(
+				(await delegations.startWithFiles(conversation, task, request)) === reply &&
+					launches.length === count &&
+					delegations.claimCheck(run) === undefined,
+			);
+			await delegations.finished(run, true, "The model claims the check passed.");
+
+			stage = "edit-report";
+			const report = delegations.ownerReport(conversation, work);
+			const state = expected === "passed" ? "completed" : "failed";
+			requireCheck(
+				report ===
+					`Work ${work}, task 1 (${state})\nCheck ${check}: ${expected}.\nworkspace_check succeeded` &&
+					combined
+						.get(work)
+						?.includes(JSON.stringify([{ task, state, result: `Check ${check}: ${expected}.` }])),
+			);
+		}
+		stage = "edit-report";
+		const editReport = delegations.ownerReport(conversation, winner.work);
+		requireCheck(
+			editReport.includes(changed) &&
+				!editReport.includes("Check ") &&
+				read()?.revision === committed.revision,
+		);
+
+		stage = "edit-check-revoked";
+		const blocked = await queueCheck("Revoke the check before execution", "final-newline");
+		requireCheck(
+			delegations.revokeFiles(conversation, blocked.work) ===
+				"Workspace file access revoked for that work and its follow-ups." &&
+				delegations.claimCheck(blocked.run) === undefined &&
+				!delegations.finishCheck(blocked.run, "passed"),
+		);
+		await delegations.finished(blocked.run, true, "The revoked check passed.");
+		requireCheck(
+			delegations.status(conversation, blocked.work)[0]?.result === FILE_SELECTION_REJECTED,
 		);
 
 		stage = "edit-replay";

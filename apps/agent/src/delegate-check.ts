@@ -7,6 +7,7 @@ export const workspaceCheck = z.enum(["json", "nonempty", "final-newline"]);
 export type WorkspaceCheck = z.infer<typeof workspaceCheck>;
 export const workspaceCheckOutcome = z.enum(["passed", "failed", "unavailable"]);
 export type WorkspaceCheckOutcome = z.infer<typeof workspaceCheckOutcome>;
+export type WorkspaceCheckInput = { check: WorkspaceCheck; files: Array<string> };
 
 const BACKEND = "delegated-check";
 
@@ -34,7 +35,7 @@ export default ({ check, files }) => files.every((text) => {
 export async function runWorkspaceCheck(
 	loader: Env["LOADER"],
 	storage: DurableObjectStorage,
-	input: { check: WorkspaceCheck; files: Array<string> },
+	input: WorkspaceCheckInput,
 	signal?: AbortSignal,
 ): Promise<WorkspaceCheckOutcome> {
 	signal?.throwIfAborted();

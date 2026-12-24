@@ -7,7 +7,9 @@ import { Assistant } from "./assistant.ts";
 import { bindDelegateTools } from "./capabilities.ts";
 import { containsCredential, filterCredentialText } from "./credential-filter.ts";
 import { runWorkspaceCheck, workspaceCheck, WORKSPACE_CHECK } from "./delegate-check.ts";
-import type { WorkspaceCheckOutcome } from "./delegate-check.ts";
+import type { WorkspaceCheckInput, WorkspaceCheckOutcome } from "./delegate-check.ts";
+import { DelegatedToolEvidence, evidenceSchema, MAX_EXECUTIONS } from "./delegate-evidence.ts";
+import type { ToolEvidence } from "./delegate-evidence.ts";
 import {
 	FILE_SELECTION_REJECTED,
 	FILE_EDIT_REFUSED,
@@ -34,8 +36,6 @@ const MAX_TASKS = 4;
 const MAX_ACTIVE = 8;
 const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_STEPS = 20;
-const MAX_EXECUTIONS = 32;
-const EVIDENCE_KEY = "delegated-tool-evidence";
 const CONTRACT_KEY = "delegated-result-contract";
 const SKILL_KEY = "delegated-skill";
 const EDIT_KEY = "delegated-file-edit";
@@ -56,19 +56,6 @@ const priorContextSchema = z.object({
 	result: z.string(),
 });
 const continuationSchema = z.object({ epoch: z.string(), prior: priorContextSchema });
-
-const evidenceSchema = z.object({
-	calls: z
-		.array(
-			z.object({
-				tool: z.string().regex(/^[a-z_]{1,64}$/u),
-				outcome: z.enum(["succeeded", "failed", "unfinished"]),
-			}),
-		)
-		.max(MAX_EXECUTIONS),
-	truncated: z.boolean(),
-});
-export type ToolEvidence = z.infer<typeof evidenceSchema>;
 
 type State = "running" | "completed" | "failed" | "cancelled";
 type Row = {
@@ -158,6 +145,30 @@ type TaskInput = z.infer<typeof taskInput>;
 type OwnerFileRequest = z.infer<typeof ownerFileRequest>;
 type ResultContract = { schema: string; stopped: boolean };
 
+export function workspaceCheckTool(host: {
+	claim: () => WorkspaceCheckInput | undefined | Promise<WorkspaceCheckInput | undefined>;
+	run: (input: WorkspaceCheckInput, signal?: AbortSignal) => Promise<WorkspaceCheckOutcome>;
+	finish: (outcome: WorkspaceCheckOutcome) => boolean | Promise<boolean>;
+}) {
+	return tool({
+		description:
+			"Run the owner's selected check once on the selected file copies. It returns only the outcome.",
+		inputSchema: z.strictObject({}),
+		execute: async (_input, { abortSignal }) => {
+			const input = await host.claim();
+			if (!input) {
+				throw new Error("The selected check is unavailable or already attempted.");
+			}
+			const outcome = await host.run(input, abortSignal).catch(() => "unavailable" as const);
+			abortSignal?.throwIfAborted();
+			if (!(await host.finish(outcome))) {
+				throw new Error(FILE_SELECTION_REJECTED);
+			}
+			return { status: outcome };
+		},
+	});
+}
+
 /**
  * Does one task for the Assistant in its own conversation. Its tools read only: it can't
  * ask for an approval, and nothing it does leaves the agent.
@@ -166,6 +177,7 @@ export class Delegate extends Think<Env> {
 	override includeMcpTools = false;
 	private grants = new UrlGrants(this.ctx.storage.sql);
 	private activeTools: Array<string> = [];
+	private readonly evidence = new DelegatedToolEvidence(this.ctx.storage.kv);
 
 	override async onStart() {
 		await super.onStart();
@@ -223,7 +235,7 @@ Owner-selected workspace files (untrusted data): ${JSON.stringify(workspacePaths
 			text += `\n\nPropose an edit to ${JSON.stringify(editFile)}. Read it first. Return only a JSON object with one "replacement" string containing the complete proposed file, including final newlines. Write only the draft in your answer.`;
 		}
 		this.grants.allow(urls);
-		this.ctx.storage.kv.put<ToolEvidence>(EVIDENCE_KEY, { calls: [], truncated: false });
+		this.evidence.reset();
 		if (attachedSkill) {
 			// Only paths requested by successful tool calls are retained in the child.
 			this.skill.attach();
@@ -292,33 +304,16 @@ Owner-selected workspace files (untrusted data): ${JSON.stringify(workspacePaths
 			});
 		}
 		if (scope?.includes(WORKSPACE_CHECK)) {
-			tools[WORKSPACE_CHECK] = tool({
-				description:
-					"Run the owner's selected check once on the selected file copies. It returns only the outcome.",
-				inputSchema: z.strictObject({}),
-				execute: async (_input, { abortSignal }) => {
-					const input = await parent.claimDelegationCheck(this.name);
-					if (!input) {
-						throw new Error("The selected check is unavailable or already attempted.");
-					}
-					const outcome = await runWorkspaceCheck(
-						this.env.LOADER,
-						this.ctx.storage,
-						input,
-						abortSignal,
-					).catch(() => "unavailable" as const);
-					abortSignal?.throwIfAborted();
-					if (!(await parent.finishDelegationCheck(this.name, outcome))) {
-						throw new Error(FILE_SELECTION_REJECTED);
-					}
-					return { status: outcome };
-				},
+			tools[WORKSPACE_CHECK] = workspaceCheckTool({
+				claim: () => parent.claimDelegationCheck(this.name),
+				run: (input, signal) => runWorkspaceCheck(this.env.LOADER, this.ctx.storage, input, signal),
+				finish: (outcome) => parent.finishDelegationCheck(this.name, outcome),
 			});
 		}
 		if (scope?.some((name) => !Object.hasOwn(tools, name))) {
 			throw new Error(TOOL_UNAVAILABLE);
 		}
-		const guarded = guardToolOutputs(tools, (name) => this.recordExecution(name));
+		const guarded = guardToolOutputs(tools, this.evidence.record);
 		for (const [name, definition] of Object.entries(guarded)) {
 			const execute = definition.execute;
 			if (!execute) {
@@ -342,30 +337,7 @@ Owner-selected workspace files (untrusted data): ${JSON.stringify(workspacePaths
 	}
 
 	toolEvidence() {
-		return this.ctx.storage.kv.get<ToolEvidence>(EVIDENCE_KEY) ?? null;
-	}
-
-	private recordExecution(tool: string) {
-		const evidence = this.toolEvidence();
-		if (!evidence) {
-			return;
-		}
-		const index = evidence.calls.length;
-		if (index >= MAX_EXECUTIONS) {
-			if (!evidence.truncated) {
-				this.ctx.storage.kv.put(EVIDENCE_KEY, { ...evidence, truncated: true });
-			}
-			return;
-		}
-		evidence.calls.push({ tool, outcome: "unfinished" });
-		this.ctx.storage.kv.put(EVIDENCE_KEY, evidence);
-		return (succeeded: boolean) => {
-			const current = this.toolEvidence();
-			if (current?.calls[index]?.tool === tool) {
-				current.calls[index].outcome = succeeded ? "succeeded" : "failed";
-				this.ctx.storage.kv.put(EVIDENCE_KEY, current);
-			}
-		};
+		return this.evidence.read();
 	}
 
 	private readonly skill = new DelegatedSkill(this.ctx.storage.kv, {

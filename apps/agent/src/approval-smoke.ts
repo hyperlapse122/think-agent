@@ -5,9 +5,12 @@ import type { LanguageModel } from "ai";
 import { z } from "zod";
 import { Approvals } from "./approvals.ts";
 import type { ApprovalDecision } from "./approvals.ts";
+import { runWorkspaceCheck } from "./delegate-check.ts";
+import type { WorkspaceCheckInput } from "./delegate-check.ts";
 import { delegatedEditAction, editApprovalTurn } from "./delegate-edit-action.ts";
 import { FILE_EDIT_ACTION, FILE_EDIT_TURN } from "./delegate-files.ts";
 import {
+	CHECK_SMOKE_FACET,
 	EDIT_SMOKE_FACET,
 	editSmokeStages,
 	exerciseDelegatedEdits,
@@ -99,12 +102,15 @@ const model: LocalModel = {
 export class ApprovalSmokeFacet extends Think<Env> {
 	private editApply?: (run: string, requestId: string, toolCallId: string) => Promise<string>;
 
-	constructor(ctx: DurableObjectState) {
+	constructor(ctx: DurableObjectState, env: Env) {
 		// The SDK constrains its environment to the generated Worker type.
 		// This facet's only model and action use local code and its own storage.
 		// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Deliberately withhold all bindings from the synthetic facet.
 		super(ctx, Object.freeze({}) as Env);
+		this.loader = env.LOADER;
 	}
+
+	private readonly loader: Env["LOADER"];
 
 	override getModel() {
 		return model;
@@ -169,11 +175,23 @@ export class ApprovalSmokeFacet extends Think<Env> {
 				(apply) => {
 					this.editApply = apply;
 				},
+				async (input) => {
+					const child = await this.dynamicAgents.get(ApprovalSmokeFacet, CHECK_SMOKE_FACET);
+					return child.runDelegatedCheck(input, deadline);
+				},
 				deadline,
 			);
 		} finally {
 			this.editApply = undefined;
 		}
+	}
+
+	async runDelegatedCheck(input: WorkspaceCheckInput, deadline: number) {
+		const remaining = deadline - Date.now();
+		if (this.name !== CHECK_SMOKE_FACET || remaining <= 0) {
+			return "unavailable" as const;
+		}
+		return runWorkspaceCheck(this.loader, this.ctx.storage, input, AbortSignal.timeout(remaining));
 	}
 }
 

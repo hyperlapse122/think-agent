@@ -10,6 +10,8 @@ import { Approvals } from "../src/approvals.ts";
 import { Checkpoints } from "../src/checkpoints.ts";
 import { ConversationSmokeFacet } from "../src/conversation-smoke.ts";
 import { Conversations } from "../src/conversations.ts";
+// oxlint-disable-next-line import/no-namespace -- Vitest spies on the module export across facets.
+import * as delegateCheck from "../src/delegate-check.ts";
 import { readWorkspaceFile } from "../src/delegate-files.ts";
 import { Delegations } from "../src/delegate.ts";
 import { EDIT_SMOKE_FACET } from "../src/delegated-edit-smoke.ts";
@@ -1995,6 +1997,62 @@ async function expectApprovalFixtureClean() {
 function approvalSmoke() {
 	return smoke("client-secret", env.RELEASE_SHA, "approvals");
 }
+
+it.each([
+	["unavailable SDK", "edit-check"],
+	["missing tool evidence", "edit-report"],
+	["accepted replay", "edit-check-replay"],
+	["skipped revocation", "edit-check-revoked"],
+] as const)("fails the integrated approval probe on %s and cleans up", async (fault, stage) => {
+	switch (fault) {
+		case "unavailable SDK":
+			vi.spyOn(delegateCheck, "runWorkspaceCheck").mockResolvedValueOnce("unavailable");
+			break;
+		case "missing tool evidence": {
+			const report = Delegations.prototype.ownerReport;
+			vi.spyOn(Delegations.prototype, "ownerReport").mockImplementation(function (
+				this: Delegations,
+				...args
+			) {
+				return report.apply(this, args).replaceAll("workspace_check succeeded", "");
+			});
+			break;
+		}
+		case "accepted replay": {
+			const claim = Delegations.prototype.claimCheck;
+			const claimed = new Map<string, NonNullable<ReturnType<typeof claim>>>();
+			vi.spyOn(Delegations.prototype, "claimCheck").mockImplementation(function (
+				this: Delegations,
+				run,
+			) {
+				const input = claim.call(this, run);
+				if (input) {
+					claimed.set(run, input);
+				}
+				return input ?? claimed.get(run);
+			});
+			break;
+		}
+		case "skipped revocation": {
+			const revoke = Delegations.prototype.revokeFiles;
+			vi.spyOn(Delegations.prototype, "revokeFiles")
+				.mockImplementationOnce(revoke)
+				.mockReturnValue("Workspace file access revoked for that work and its follow-ups.");
+			break;
+		}
+	}
+	const response = await approvalSmoke();
+	expect(response.status).toBe(503);
+	expect(await response.json()).toEqual({
+		release: env.RELEASE_SHA,
+		checks: { approvals: "failed" },
+		stage,
+	});
+	await expectApprovalFixtureClean();
+	vi.restoreAllMocks();
+	expect((await approvalSmoke()).status).toBe(200);
+	await expectApprovalFixtureClean();
+});
 
 it("fails the approval probe if the delegated edit preview omits the exact source", async () => {
 	const preview = Delegations.prototype.editPreview;
