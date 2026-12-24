@@ -19,15 +19,23 @@ RESPONSE=$(jq -nc --arg release "$GITHUB_SHA" '{
 cat >"$mock/curl" <<'CURL'
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $# == 27 && $1 == --disable && $7 == --retry && $8 == 0 &&
-	$9 == --max-redirs && ${10} == 0 && ${18} == POST && ${20} == @- &&
-	${22} == "If-Match: \"$GITHUB_SHA\"" && ${23} == --output &&
-	${26} == '%{http_code}' ]] || exit 2
-[[ ${27} == https://think.h82.dev/owner/fallback-canary ]]
+output=${24}
+expected=(
+	--disable --silent --proto '=https' --noproxy '*' --retry 0 --max-redirs 0
+	--connect-timeout 5 --max-time 35 --max-filesize 4096
+	--request POST --header @- --header "If-Match: \"$GITHUB_SHA\""
+	--output "$output" --write-out '%{http_code}'
+	'https://think.h82.dev/owner/fallback-canary'
+)
+[[ $# == "${#expected[@]}" ]]
+for arg in "${expected[@]}"; do
+	[[ $1 == "$arg" ]]
+	shift
+done
 read -r auth
 [[ $auth == "Authorization: Bearer $OWNER_CLIENT_SECRET" ]]
 printf '.\n' >> "$CALLS"
-printf '%s' "$RESPONSE" > "${24}"
+printf '%s' "$RESPONSE" > "$output"
 printf '%s' "$STATUS"
 CURL
 chmod +x "$mock/curl"

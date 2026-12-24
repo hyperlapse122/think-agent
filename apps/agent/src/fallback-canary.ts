@@ -11,6 +11,38 @@ const releaseSha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const headers = { "cache-control": "no-store" };
 const failed = { verdict: "failed" } as const;
 
+async function emptyBody(request: Request) {
+	if (request.bodyUsed || request.body?.locked) {
+		return false;
+	}
+	if (!request.body) {
+		return true;
+	}
+	const reader = request.body.getReader();
+	const cancel = () => void reader.cancel().catch(() => {});
+	const timeout = AbortSignal.timeout(2000);
+	timeout.addEventListener("abort", cancel);
+	try {
+		for (let reads = 0; reads < 16; reads++) {
+			const chunk = await reader.read();
+			if (chunk.done) {
+				return !timeout.aborted;
+			}
+			const value: unknown = chunk.value;
+			if (!ArrayBuffer.isView(value) || value.byteLength !== 0) {
+				break;
+			}
+		}
+		cancel();
+		return false;
+	} catch {
+		return false;
+	} finally {
+		timeout.removeEventListener("abort", cancel);
+		reader.releaseLock();
+	}
+}
+
 export async function fallbackCanaryCheck(
 	request: Request,
 	env: Env,
@@ -31,7 +63,7 @@ export async function fallbackCanaryCheck(
 	if (!releaseSha.test(release) || request.headers.get("if-match") !== `"${release}"`) {
 		return new Response(null, { status: 412, headers });
 	}
-	if (url.search || request.body !== null) {
+	if (url.search || !(await emptyBody(request))) {
 		return new Response(null, { status: 400, headers });
 	}
 
