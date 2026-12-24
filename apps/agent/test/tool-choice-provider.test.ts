@@ -2,7 +2,6 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import {
 	choiceModel,
 	createReleaseLedger,
-	maxInput,
 	maxOutput,
 	releaseProvider,
 } from "./tool-choice-provider.ts";
@@ -31,6 +30,8 @@ const request = (body = modelRequest) =>
 
 afterEach(() => vi.unstubAllGlobals());
 
+const maxInput = 11_600;
+const memoryWorstCase = 37_620_000;
 const worstCase = 34_120_000;
 const spend = (response: Response) =>
 	JSON.parse(response.headers.get("x-choice-spend") ?? "null") as unknown;
@@ -336,7 +337,7 @@ it("keeps recall behind tool choice on the same release ceiling", async () => {
 	);
 	const ledger = createReleaseLedger();
 	const toolChoice = releaseProvider("fixture-only", ledger);
-	const recall = releaseProvider("fixture-only", ledger, 2);
+	const recall = releaseProvider("fixture-only", ledger, "memory");
 
 	for (let i = 0; i < 6; i++) {
 		expect((await toolChoice(request())).ok).toBe(true);
@@ -356,32 +357,92 @@ it("allows at most two recall generations after reconciled tool spend", async ()
 	);
 	const ledger = createReleaseLedger();
 	const toolChoice = releaseProvider("fixture-only", ledger);
-	const recall = releaseProvider("fixture-only", ledger, 2);
+	const recall = releaseProvider("fixture-only", ledger, "memory");
 	const actual = 476_000;
 
 	for (let i = 0; i < 8; i++) {
 		const turn = i < 6 ? toolChoice : recall;
 		const response = await turn(request());
 		expect(response.ok).toBe(true);
-		expect(spend(response)).toEqual({ reserved: worstCase, actual, committed: actual * (i + 1) });
+		expect(spend(response)).toEqual({
+			reserved: i < 6 ? worstCase : memoryWorstCase,
+			actual,
+			committed: actual * (i + 1),
+		});
 		await response.body?.cancel();
 	}
 	expect((await recall(request())).status).toBe(400);
 	expect(generate).toHaveBeenCalledTimes(8);
 });
 
-it("admits the observed memory recall and isolation inputs", async () => {
-	const counts = [12_823, 12_701];
-	vi.stubGlobal("fetch", async (url: string) =>
-		url.endsWith("/count_tokens")
-			? Response.json({ input_tokens: counts.shift() })
-			: sse(streamStart, streamDelta, streamStop),
-	);
-	const recall = releaseProvider("fixture-only", createReleaseLedger(), 2);
-	for (const counted of [12_823, 12_701]) {
+it.each([12_823, 12_701, 13_000])(
+	"prices %i memory tokens at the full cache-write rate",
+	async (counted) => {
+		const usage = {
+			input_tokens: 0,
+			cache_creation_input_tokens: counted,
+			cache_read_input_tokens: 0,
+		};
+		vi.stubGlobal("fetch", async (url: string) =>
+			url.endsWith("/count_tokens")
+				? Response.json({ input_tokens: counted })
+				: sse(
+						{ ...streamStart, message: { model: choiceModel, usage } },
+						{ ...streamDelta, usage: { output_tokens: 512 } },
+						streamStop,
+					),
+		);
+		const recall = releaseProvider("fixture-only", createReleaseLedger(), "memory");
 		const response = await recall(request());
 		expect(response.headers.get("x-choice-counted")).toBe(String(counted));
 		expect(response.status).toBe(200);
+		const actual = counted * 2500 + 5_120_000;
+		expect(spend(response)).toEqual({ reserved: memoryWorstCase, actual, committed: actual });
 		await response.body?.cancel();
-	}
+	},
+);
+
+it("rejects 13,001 tokens and retains the full memory reservation at 13,000 with unknown usage", async () => {
+	const outbound = vi
+		.fn()
+		.mockResolvedValueOnce(Response.json({ input_tokens: 13_001 }))
+		.mockResolvedValueOnce(Response.json({ input_tokens: 13_000 }))
+		.mockResolvedValueOnce(sse(streamStart, streamDelta));
+	vi.stubGlobal("fetch", outbound);
+	const ledger = createReleaseLedger(memoryWorstCase);
+	const recall = releaseProvider("fixture-only", ledger, "memory");
+	const rejected = await recall(request());
+	expect(rejected.status).toBe(413);
+	expect(spend(rejected)).toBeNull();
+	const response = await recall(request());
+	expect(response.status).toBe(200);
+	expect(spend(response)).toEqual({
+		reserved: memoryWorstCase,
+		actual: null,
+		committed: memoryWorstCase,
+	});
+	await response.body?.cancel();
+	expect((await releaseProvider("fixture-only", ledger)(request())).status).toBe(413);
+	expect(outbound).toHaveBeenCalledTimes(3);
 });
+
+it.each([0, -1])(
+	"checks the memory reservation after tool spend with %i nanodollars left over",
+	async (margin) => {
+		const outbound = vi.fn(async (url: string) =>
+			url.endsWith("/count_tokens")
+				? Response.json({ input_tokens: 60 })
+				: sse(streamStart, streamDelta, streamStop),
+		);
+		vi.stubGlobal("fetch", outbound);
+		const actual = 476_000;
+		const ledger = createReleaseLedger(actual + memoryWorstCase + margin);
+		const tool = await releaseProvider("fixture-only", ledger)(request());
+		expect(tool.status).toBe(200);
+		await tool.body?.cancel();
+		const response = await releaseProvider("fixture-only", ledger, "memory")(request());
+		expect(response.status).toBe(margin === 0 ? 200 : 413);
+		expect(outbound).toHaveBeenCalledTimes(margin === 0 ? 4 : 2);
+		await response.body?.cancel();
+	},
+);

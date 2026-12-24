@@ -5,7 +5,12 @@ import { getAgentByName } from "agents";
 import { expect, it, vi } from "vite-plus/test";
 import { command, deliver, fakeTelegram, resetFakes, spyOnGateway, update } from "./harness.ts";
 import { fixtureResponse, hasProvider } from "./release-fixture.ts";
-import { choiceModel, maxInput, maxOutput, parseChoiceRequest } from "./tool-choice-provider.ts";
+import {
+	choiceModel,
+	releaseLimits,
+	maxOutput,
+	parseChoiceRequest,
+} from "./tool-choice-provider.ts";
 
 const live = process.env.TOOL_CHOICE_LIVE === "1";
 const duration = 30_000;
@@ -39,7 +44,7 @@ type Trial = {
 	subject: string;
 	id: number;
 	isolation?: boolean;
-	fault?: "wrong-answer" | "missing-retrieval" | "isolation-leak";
+	fault?: "wrong-answer" | "missing-retrieval" | "isolation-leak" | "excess-input";
 };
 
 async function evaluate({ scenario, subject, id, isolation = false, fault }: Trial) {
@@ -84,7 +89,7 @@ async function evaluate({ scenario, subject, id, isolation = false, fault }: Tri
 				return fixtureResponse(
 					fault === "wrong-answer" ? "Incorrect" : expected,
 					undefined,
-					isolation ? 12_701 : 12_823,
+					fault === "excess-input" ? 13_001 : isolation ? 12_701 : 12_823,
 				);
 			}
 			if (!hasProvider(env)) {
@@ -169,10 +174,12 @@ async function evaluate({ scenario, subject, id, isolation = false, fault }: Tri
 		assertion = "status";
 		expect(run?.status).toBe("completed");
 		expect(run?.model).toBe(choiceModel);
+		assertion = "usage";
 		expect(run?.input).toBeGreaterThan(0);
-		expect(run?.input).toBeLessThanOrEqual(maxInput);
+		expect(run?.input).toBeLessThanOrEqual(releaseLimits.memory.maxInput);
 		expect(run?.output).toBeGreaterThan(0);
 		expect(run?.output).toBeLessThanOrEqual(maxOutput);
+		assertion = "tools";
 		expect(JSON.parse(run?.tools ?? "{}")).toEqual({});
 		expect(gateway).toHaveBeenCalledTimes(1);
 
@@ -231,6 +238,7 @@ it.each([
 
 if (!live) {
 	it.each([
+		{ fault: "excess-input", subject: "plaster tower", expected: "usage", id: 1206 },
 		{ fault: "wrong-answer", subject: "cardboard tram", expected: "answer", id: 1203 },
 		{ fault: "missing-retrieval", subject: "wooden planetarium", expected: "retrieval", id: 1204 },
 		{

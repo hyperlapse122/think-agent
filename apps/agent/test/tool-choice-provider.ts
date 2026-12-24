@@ -2,9 +2,12 @@ import { parseJsonEventStream } from "ai";
 import { z } from "zod";
 
 export const choiceModel = "claude-sonnet-5-6";
-export const maxInput = 11_600;
+export const releaseLimits = {
+	toolChoice: { maxInput: 11_600, maxCalls: 6 },
+	memory: { maxInput: 13_000, maxCalls: 2 },
+} as const;
+export type ReleaseProfile = keyof typeof releaseLimits;
 export const maxOutput = 512;
-const maxCalls = 6;
 const provider = "https://api.anthropic.com/v1/messages";
 const releaseBudget = 210_000_000;
 const rates = { input: 2000, write: 2500, read: 200, output: 10_000 };
@@ -49,8 +52,6 @@ const delta = z.object({
 });
 const streamEvent = z.looseObject({ type: z.string() });
 
-export const recallCalls = 2;
-
 type Spend = { reserved: number; actual: number | null; committed: number };
 
 export function createReleaseLedger(limit = releaseBudget) {
@@ -58,8 +59,8 @@ export function createReleaseLedger(limit = releaseBudget) {
 	let committed = 0;
 	let pending = false;
 	return {
-		reserve(outputLimit: number) {
-			const reserved = maxInput * rates.write + outputLimit * rates.output;
+		reserve(profile: ReleaseProfile, outputLimit: number) {
+			const reserved = releaseLimits[profile].maxInput * rates.write + outputLimit * rates.output;
 			if (pending) {
 				return "busy";
 			}
@@ -176,8 +177,9 @@ export function parseChoiceRequest(body: string) {
 export function releaseProvider(
 	apiKey: string | undefined,
 	ledger = createReleaseLedger(),
-	callLimit = maxCalls,
+	profile: ReleaseProfile = "toolChoice",
 ) {
+	const { maxCalls, maxInput } = releaseLimits[profile];
 	let calls = 0;
 	return async (wire: Request) => {
 		let stage = "credential";
@@ -202,7 +204,7 @@ export function releaseProvider(
 		}
 		stage = "request";
 		const body = await wire.text();
-		if (wire.method !== "POST" || ++calls > callLimit || body.length > 40_000) {
+		if (wire.method !== "POST" || ++calls > maxCalls || body.length > 40_000) {
 			return report(400);
 		}
 		try {
@@ -227,7 +229,7 @@ export function releaseProvider(
 				});
 			const { model, messages, tools, tool_choice, system, thinking } = payload;
 			const input = { model, messages, tools, tool_choice, system, thinking };
-			const settle = ledger.reserve(payload.max_tokens);
+			const settle = ledger.reserve(profile, payload.max_tokens);
 			if (typeof settle === "string") {
 				stage = "budget";
 				return report(settle === "busy" ? 429 : 413);
