@@ -13,8 +13,8 @@ import { BrowserSessions } from "./browser.ts";
 import type { BrowserRequest } from "./browser.ts";
 import { classifyCapabilityGap } from "./capability-gap.ts";
 import { fileCapabilityIssue } from "./capability-issues.ts";
-import { Chat, MAIN } from "./chat.ts";
-import type { Blocks, EndedTurn, Hub, SharedCall, SharedTools } from "./chat.ts";
+import { Chat, MAIN, REPORT_SKILL_FAILURE } from "./chat.ts";
+import type { BackgroundTurn, Blocks, EndedTurn, Hub, SharedCall, SharedTools } from "./chat.ts";
 import { bindSharedTools } from "./capabilities.ts";
 import { namespaceSection } from "./codemode.ts";
 import type { Namespace } from "./codemode.ts";
@@ -49,7 +49,7 @@ import { McpServers, signInMessage } from "./mcp.ts";
 import type { McpApprovalBinding, McpCall } from "./mcp.ts";
 import { createModel } from "./model.ts";
 import { ModelSettings } from "./model-settings.ts";
-import type { BackgroundModelPurpose, BackgroundModelRun } from "./model-settings.ts";
+import type { BackgroundModelRun } from "./model-settings.ts";
 import { Monitors, quietUntil } from "./monitors.ts";
 import { MEDIA_DAILY_LIMIT, mediaNotice, prepareMedia } from "./owner-media.ts";
 import type { MediaUpdate } from "./owner-media.ts";
@@ -60,6 +60,7 @@ import { Runs } from "./runs.ts";
 import type { ModelUsage, RunOrigin } from "./runs.ts";
 import { readSecondBrain, secondBrainNamespace } from "./second-brain.ts";
 import { Skills } from "./skills.ts";
+import type { SkillRevision } from "./skills.ts";
 import { Soul } from "./soul.ts";
 import { messageParts, sendDocument, withSafeMarkdown } from "./telegram.ts";
 import type { Reply } from "./telegram.ts";
@@ -190,7 +191,8 @@ export class Assistant extends Chat implements Hub {
 			}
 			return page.content;
 		},
-		run: (conversation, id, prompt) => this.startTurnIn(conversation, id, prompt, "monitor"),
+		run: (conversation, id, prompt) =>
+			this.startTurnIn(conversation, id, prompt, { origin: "monitor" }),
 		alert: async (key, text) => {
 			await this.tell({ key, kind: "alert", text });
 		},
@@ -393,10 +395,10 @@ export class Assistant extends Chat implements Hub {
 		conversation: string,
 		id: string,
 		text: string,
-		origin?: BackgroundModelPurpose,
+		metadata?: BackgroundTurn,
 	) {
 		const chat = await this.open(this.conversations.has(conversation) ? conversation : MAIN);
-		await chat.startTurn(id, text, origin);
+		await chat.startTurn(id, text, metadata);
 	}
 
 	override workspace = new Workspace({
@@ -415,6 +417,14 @@ export class Assistant extends Chat implements Hub {
 	private readonly soul = new Soul(this.env.SOUL);
 	// For the context blocks. getTools() sets it on each turn, before Think reads them.
 	private namespaces: Array<Namespace> = [];
+
+	async readReportSkill(skill: SkillRevision) {
+		return this.skills.readReportSkill(skill);
+	}
+
+	async continuationScheduleRun(conversation: string, run: string) {
+		return this.approvals.scheduleRun(conversation, run);
+	}
 
 	protected block(label: keyof Blocks) {
 		return {
@@ -879,7 +889,8 @@ export class Assistant extends Chat implements Hub {
 		if (source) {
 			delete source.input;
 		}
-		this.runs.finish(requestId, status, this.safeRunError(error));
+		const reason = this.safeRunError(error);
+		this.runs.finish(requestId, status, reason);
 		await this.askForApprovals(conversation, waiting);
 		const run = this.runs.get(requestId);
 		if (run?.status === "budget") {
@@ -906,7 +917,9 @@ export class Assistant extends Chat implements Hub {
 			await this.say(conversation, {
 				key: `failed:${requestId}`,
 				kind: "alert",
-				text: `A ${originOf(requestId)} run failed. Send /status for the reason.`,
+				text: reason?.startsWith(REPORT_SKILL_FAILURE)
+					? reason
+					: `A ${originOf(requestId)} run failed. Send /status for the reason.`,
 			});
 			return;
 		}
@@ -1054,6 +1067,7 @@ export class Assistant extends Chat implements Hub {
 			this.env.OWNER_TIME_ZONE,
 			conversation,
 			access,
+			this.skills,
 		);
 	}
 
@@ -1166,10 +1180,17 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	async deliverReminder(reminder: Reminder, schedule: ReminderSchedule) {
+		if (reminder.skill && !(await this.getScheduleById(schedule.id))) {
+			return;
+		}
 		await this.remind(schedule.id, reminder, schedule.time * 1000);
 	}
 
-	private async remind(id: string, { mode, text, conversation = MAIN }: Reminder, at: number) {
+	private async remind(
+		id: string,
+		{ mode, text, conversation = MAIN, skill }: Reminder,
+		at: number,
+	) {
 		// The scheduler keeps the original time through an outage. A day later it's no reminder.
 		if (Date.now() - at > MISSED_AFTER_MS) {
 			return;
@@ -1180,7 +1201,7 @@ export class Assistant extends Chat implements Hub {
 				conversation,
 				`schedule:${occurrence}`,
 				`A scheduled report is due. Request: ${text}`,
-				"schedule",
+				{ origin: "schedule", ...(skill && { skill }) },
 			);
 		} else {
 			await this.tell({ key: `reminder:${occurrence}`, kind: "reminder", text });

@@ -4,6 +4,8 @@ import type { Schedule } from "agents";
 import { z } from "zod";
 import { ownerRefusal } from "./dispatch-policy.ts";
 import type { TurnAccess } from "./dispatch-policy.ts";
+import { skillRevisionSchema } from "./skills.ts";
+import type { Skills } from "./skills.ts";
 
 const callback = "deliverReminder";
 const RECURRING_KEY = "recurring:v1";
@@ -27,15 +29,20 @@ const inputSchema = z.object({
 	mode: z
 		.enum(["message", "report"])
 		.describe("Send literal text, or start a turn with all tools that does what the text asks"),
+	skill: skillRevisionSchema
+		.optional()
+		.describe(
+			"For a report only, attach a local skill on explicit owner request. Get its name and exact approved revision from the skills tool.",
+		),
 });
 
-export type Reminder = Pick<z.infer<typeof inputSchema>, "text" | "mode"> & {
+export type Reminder = Pick<z.infer<typeof inputSchema>, "text" | "mode" | "skill"> & {
 	dueAt?: string;
 	/** Where a report runs. */
 	conversation?: string;
 };
 export type ReminderSchedule = Schedule<Reminder>;
-type Recurring = Pick<Reminder, "text" | "mode" | "conversation"> & {
+type Recurring = Omit<Reminder, "dueAt"> & {
 	schedule: ThinkWallClockSchedule;
 };
 
@@ -94,12 +101,17 @@ export class RecurringReminders {
 		run: (id: string, reminder: Reminder, at: number) => Promise<void>,
 	): ThinkScheduledTasks {
 		return Object.fromEntries(
-			Object.entries(this.entries()).map(([id, { schedule, ...reminder }]) => [
+			Object.entries(this.entries()).map(([id, { schedule }]) => [
 				id,
 				{
 					schedule,
 					timezone: this.timeZone,
-					handler: ({ scheduledFor }: { scheduledFor: number }) => run(id, reminder, scheduledFor),
+					handler: async ({ scheduledFor }: { scheduledFor: number }) => {
+						const entry = this.entries()[id];
+						if (entry) {
+							await run(id, entry, scheduledFor);
+						}
+					},
 				},
 			]),
 		);
@@ -112,25 +124,40 @@ export function reminderTools(
 	timeZone: string,
 	conversation: string,
 	access: () => TurnAccess,
+	skills: Skills,
 ) {
 	return {
 		schedule_reminder: tool({
 			description: `Create a Telegram reminder or a recurring report only on the owner's explicit request. The owner's time zone is ${timeZone}.`,
 			inputSchema,
-			execute: async ({ when, text, mode }) => {
+			execute: async ({ when, text, mode, skill }) => {
 				const error = ownerRefusal(access(), "reminders");
 				if (error) {
 					return { error };
 				}
+				if (skill) {
+					if (mode !== "report") {
+						return {
+							error: "Only reports can use a skill. Schedule a report or remove the attachment.",
+						};
+					}
+					const checked = skills.readReportSkill(skill);
+					if ("error" in checked) {
+						return {
+							error: `${checked.error} Use /skills usage to find an active revision. Use /skills archived to find skills you can restore.`,
+						};
+					}
+				}
+				const reminder: Reminder = { mode, text, conversation, ...(skill && { skill }) };
 				const value = when.trim();
 				const local = value.toLowerCase().replaceAll(/\s*,\s*/gu, ",");
 				if (isLocalSchedule(local)) {
-					const id = recurring.add({ schedule: local, text, mode, conversation });
+					const id = recurring.add({ schedule: local, ...reminder });
 					if (!id) {
 						return { error: `At most ${MAX_RECURRING} recurring reminders are allowed.` };
 					}
 					await scheduler.reschedule();
-					return { id, schedule: local, timeZone, text, mode };
+					return { id, schedule: local, timeZone, text, mode, ...(skill && { skill }) };
 				}
 				const date = z.iso.datetime({ offset: true }).safeParse(value);
 				if (!date.success && value.split(/\s+/).length !== 5) {
@@ -143,9 +170,7 @@ export function reminderTools(
 				try {
 					return describe(
 						await scheduler.add(timing, {
-							mode,
-							text,
-							conversation,
+							...reminder,
 							...(typeof timing === "string" ? null : { dueAt: timing.toISOString() }),
 						}),
 					);
@@ -159,7 +184,8 @@ export function reminderTools(
 			},
 		}),
 		list_reminders: tool({
-			description: "List the owner's upcoming Telegram reminders and reports.",
+			description:
+				"List the owner's upcoming Telegram reminders and reports, including any attached skill name and revision.",
 			inputSchema: z.object({}),
 			execute: async () => [
 				...(await scheduler.list()).filter(isReminder).map(describe),

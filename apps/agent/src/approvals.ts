@@ -15,6 +15,7 @@ export function approvalChoice(value: string | undefined): value is ApprovalChoi
 
 // Legacy value 1 also covered background turns after browser approval.
 const OWNER_STARTED = 2;
+const CONTINUATION_PREFIX = "decision-continue:";
 
 type State = "pending" | "approved" | "rejected" | "expired";
 export type ApprovalDecision = {
@@ -22,7 +23,9 @@ export type ApprovalDecision = {
 	conversation: string;
 	decision: Exclude<State, "pending">;
 };
-type ApprovalTarget = Pick<Think<Env>, "approveExecution" | "rejectExecution">;
+type ApprovalTarget = Pick<Think<Env>, "approveExecution" | "rejectExecution"> & {
+	reportSkillRefusal?: (run: string) => Promise<string | undefined>;
+};
 type Row = {
 	id: string;
 	execution: string;
@@ -32,6 +35,7 @@ type Row = {
 	state: State;
 	created: number;
 	expires: number;
+	schedule_run: string | null;
 };
 
 type McpOffer = { decision: string; target: string; server: string; tool: string; epoch: string };
@@ -82,8 +86,16 @@ export class Approvals {
 			attended INTEGER NOT NULL,
 			state TEXT NOT NULL DEFAULT 'pending',
 			created INTEGER NOT NULL,
-			expires INTEGER NOT NULL
+			expires INTEGER NOT NULL,
+			schedule_run TEXT
 		)`);
+		if (
+			!this.sql
+				.exec("SELECT 1 FROM pragma_table_info('approvals') WHERE name = 'schedule_run'")
+				.toArray().length
+		) {
+			this.sql.exec("ALTER TABLE approvals ADD COLUMN schedule_run TEXT");
+		}
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS mcp_approval_grants (
 			id TEXT PRIMARY KEY,
 			decision TEXT NOT NULL UNIQUE,
@@ -140,11 +152,26 @@ export class Approvals {
 	}
 
 	async apply({ execution, conversation, decision }: ApprovalDecision) {
-		if (!this.matchesDecision(conversation, execution, decision)) {
+		const row = this.decisionFor(conversation, execution);
+		if (row?.state !== decision) {
 			return;
 		}
 		const chat = await this.open(conversation);
 		if (decision === "approved") {
+			if (row.schedule_run && !chat.reportSkillRefusal) {
+				throw new Error("The scheduled report's attachment could not be checked.");
+			}
+			const refusal = row.schedule_run && (await chat.reportSkillRefusal?.(row.schedule_run));
+			if (refusal) {
+				await chat.rejectExecution(execution, refusal, { autoContinue: false });
+				await this.send(conversation, {
+					key: `approval-stale:${row.id}`,
+					kind: "alert",
+					text: `${refusal} The action awaiting approval was cancelled.`,
+				});
+				this.set(row.id, "rejected");
+				return;
+			}
 			await chat.approveExecution(execution);
 		} else if (decision === "rejected") {
 			await chat.rejectExecution(execution, "The owner rejected this action.");
@@ -178,10 +205,11 @@ export class Approvals {
 		this.sql.exec(`DELETE FROM mcp_approval_grants WHERE (scope IS NULL OR revoked = 1)
 			AND id NOT IN (SELECT id FROM approvals)`);
 		for (const { executionId, run, action, summary, input, mcp } of waiting) {
-			const attended = isAttended(run);
+			const scheduleRun = this.scheduleRun(conversation, run);
+			const attended = !scheduleRun && isAttended(run);
 			this.sql.exec(
-				`INSERT INTO approvals (id, execution, conversation, action, attended, created, expires)
-				VALUES (?, ?, ?, ?, ?, ?, ?)
+				`INSERT INTO approvals (id, execution, conversation, action, attended, created, expires, schedule_run)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT (execution) DO NOTHING`,
 				crypto.randomUUID().slice(0, 8),
 				executionId,
@@ -190,6 +218,7 @@ export class Approvals {
 				attended ? OWNER_STARTED : 0,
 				now,
 				now + EXPIRES_MS,
+				scheduleRun ?? null,
 			);
 			const row = this.sql
 				.exec<Row>("SELECT * FROM approvals WHERE execution = ?", executionId)
@@ -262,7 +291,12 @@ export class Approvals {
 		if (choice === "conversation" || choice === "always") {
 			const epoch = this.mcpEpoch(row.conversation);
 			const once = "This request supports one-time approval. Choose Approve once or Reject.";
-			if (row.attended !== OWNER_STARTED || row.action !== "mcp_ask" || epoch === undefined) {
+			if (
+				row.schedule_run ||
+				row.attended !== OWNER_STARTED ||
+				row.action !== "mcp_ask" ||
+				epoch === undefined
+			) {
 				return { text: once };
 			}
 			return this.storage.transactionSync(() => {
@@ -411,11 +445,22 @@ export class Approvals {
 	}
 
 	turnAccess(conversation: string, run: string): TurnAccess {
-		const prefix = "decision-continue:";
-		if (run.startsWith(prefix)) {
-			return this.continuationAccess(conversation, run.slice(prefix.length));
+		if (run.startsWith(CONTINUATION_PREFIX)) {
+			return this.continuationAccess(conversation, run.slice(CONTINUATION_PREFIX.length));
 		}
 		return run.startsWith("messenger:") || run.startsWith("client:") ? "owner" : "none";
+	}
+
+	scheduleRun(conversation: string, run: string) {
+		if (run.startsWith("schedule:")) {
+			return run;
+		}
+		if (run.startsWith(CONTINUATION_PREFIX)) {
+			return (
+				this.decisionFor(conversation, run.slice(CONTINUATION_PREFIX.length))?.schedule_run ??
+				undefined
+			);
+		}
 	}
 
 	continuationAccess(conversation: string, execution: string): TurnAccess {

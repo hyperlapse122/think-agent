@@ -79,6 +79,10 @@ Each report occurrence saves its model, effort, and fallback when it starts. Too
 
 If the catalog cannot verify the saved choice, new reports use the conversation model and `/model` marks the saved choice as unavailable. Open `/model` again after a stale menu or catalog failure. Choose an available model or clear the override to recover. `/status` shows the models used under `schedule`.
 
+To attach a skill, ask in the conversation where the report should run. For example, “Every weekday at 08:00, run a depot inspection report using my approved `depot-inspection` skill.” This works for one-off and recurring reports. “List my scheduled reports” shows each attached skill’s name and revision alongside the schedule. Use `/skills usage` to find active local revisions.
+
+Each run uses the exact approved revision selected when you scheduled it. It can read that revision’s reference files as needed and uses the usual report permissions, approvals and budgets. If the revision has been replaced, archived, removed or fails a safety check, the agent skips the report and tells you which schedule needs attention. Cancel the old schedule if it is still listed, then ask for a new one with an active revision. If you restore a skill from `/skills archived`, attach the new revision when rescheduling.
+
 Compaction in an active turn uses the settings captured at the start of that turn. Compaction outside a turn uses the current settings. The choice applies to main and named conversations. The menu checks model catalogs without generating text. Compaction usage appears under the model that ran in `/status` and shares the existing budgets.
 
 Restore the defaults to use `ASSISTANT_MODEL`, `ASSISTANT_FALLBACK_MODEL` and `ASSISTANT_EFFORT` again. Add the model ID to `MODEL_PRICES` to price future calls. Token budgets still apply.
