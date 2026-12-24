@@ -14,8 +14,9 @@ import {
 import { boundedBody } from "./owner-media.ts";
 
 const KEY = "skills:v1";
+const LEGACY_UNDO_KEY = "skills:legacy-undo:v1";
 const MAX_FILE_CHARS = 20_000;
-// All skills share one stored value, which must stay below 2 MB.
+// Skill content and pending proposals share one KV value.
 const MAX_STATE_CHARS = 600_000;
 const MAX_APPROVAL_RECORDS = 64;
 const MAX_REVISION_RECORDS = 128;
@@ -102,7 +103,13 @@ export class Skills {
 	constructor(private kv: SyncKvStorage) {}
 
 	private state(): State {
-		return this.kv.get<State>(KEY) ?? { revisions: [], pending: [] };
+		const state = this.kv.get<State>(KEY) ?? { revisions: [], pending: [] };
+		const undo = this.kv.get<Array<Revision>>(LEGACY_UNDO_KEY);
+		if (undo?.length) {
+			const saved = new Set(state.revisions.map(({ id }) => id));
+			state.revisions.push(...undo.filter(({ id }) => !saved.has(id)));
+		}
+		return state;
 	}
 
 	menu() {
@@ -265,6 +272,7 @@ export class Skills {
 			return false;
 		}
 		this.kv.put(KEY, state);
+		this.kv.delete(LEGACY_UNDO_KEY);
 		return true;
 	}
 
@@ -317,7 +325,10 @@ export class Skills {
 			};
 			state.revisions.push(restored);
 			if (!this.save(state, false)) {
-				return "Skill revision capacity reached.";
+				// Old stores could fill before space for undo was reserved.
+				const undo = this.kv.get<Array<Revision>>(LEGACY_UNDO_KEY) ?? [];
+				undo.push(restored);
+				this.kv.put(LEGACY_UNDO_KEY, undo);
 			}
 			return restored.restoredFrom
 				? `Restored ${credentialFreeName(revision.name)} as revision ${restored.id}.`
@@ -360,7 +371,8 @@ export class Skills {
 		}
 		state.pending = state.pending.filter((proposal) => proposal.id !== id);
 		if (action === "reject") {
-			this.kv.put(KEY, state);
+			const primary = this.kv.get<State>(KEY) ?? { revisions: [], pending: [] };
+			this.kv.put(KEY, { revisions: primary.revisions, pending: state.pending });
 			return "Rejected proposal.";
 		}
 		return this.save(state)

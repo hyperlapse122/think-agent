@@ -557,3 +557,66 @@ it("can undo every approved replacement when large packages fill the store", asy
 		expect(JSON.stringify(state.storage.kv.get("skills:v1")).length).toBeLessThanOrEqual(600_000);
 	});
 });
+
+it("can undo legacy URL imports that predate the storage reserve", async () => {
+	const assistant = await getAgentByName(exports.Assistant, "legacy-undo-capacity");
+	await runInDurableObject(assistant, async (_, state) => {
+		const revisions = Array.from({ length: 31 }, (_, index) => {
+			const name = index === 0 ? "labels" : "dispatch";
+			return {
+				id: crypto.randomUUID(),
+				name,
+				parent: undefined as string | undefined,
+				draft: {
+					name,
+					description: "Prepare the parcels",
+					reason: "The owner imported a SKILL.md file.",
+					body: String(index).padEnd(19_500, "x"),
+				},
+			};
+		});
+		for (let index = 2; index < revisions.length; index++) {
+			revisions[index].parent = revisions[index - 1].id;
+		}
+		const pending = [
+			{
+				id: crypto.randomUUID(),
+				base: revisions.at(-1)?.id,
+				draft: { ...revisions[1].draft, body: "Check the address." },
+			},
+		];
+		const legacy = { revisions, pending };
+		revisions[0].draft.body = revisions[0].draft.body.slice(
+			0,
+			19_500 - (JSON.stringify(legacy).length - 599_980),
+		);
+		expect(JSON.stringify(legacy).length).toBe(599_980);
+		state.storage.kv.put("skills:v1", legacy);
+
+		const skills = () => new Skills(state.storage.kv);
+		expect(skills().ownerCommand(`/skills undo ${revisions[0].id}`)).toBe("Deactivated labels.");
+		let active = revisions.at(-1)?.id;
+		const call = { toolCallId: crypto.randomUUID(), messages: [], context: {} };
+		for (let index = revisions.length - 2; index >= 1; index--) {
+			const result = skills().ownerCommand(`/skills undo ${active}`);
+			expect(result).toContain("Restored dispatch");
+			active = result.match(/as revision ([a-f\d-]{36})\./u)?.[1];
+			expect(active).toMatch(/^[a-f\d-]{36}$/u);
+			expect(active).not.toBe(revisions[index].id);
+			expect(
+				await skills()
+					.tool()
+					.execute?.({ request: { operation: "read", name: "dispatch" } }, call),
+			).toEqual({ revision: active, procedure: revisions[index].draft.body });
+			if (index === revisions.length - 2) {
+				expect(skills().ownerCommand(`/skills approve ${pending[0].id}`)).toContain(
+					"skill changed",
+				);
+				expect(skills().ownerCommand(`/skills reject ${pending[0].id}`)).toBe("Rejected proposal.");
+			}
+		}
+		expect(skills().ownerCommand(`/skills undo ${active}`)).toBe("Deactivated dispatch.");
+		expect(skills().catalog()).toBe("");
+		expect(JSON.stringify(state.storage.kv.get("skills:v1")).length).toBeLessThanOrEqual(600_000);
+	});
+});
