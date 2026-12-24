@@ -2663,7 +2663,7 @@ function expectEventFixtureClean() {
 		expect(
 			storage.sql
 				.exec(
-					"SELECT name FROM sqlite_master WHERE name IN ('owner_events', 'owner_event_starts', 'deliveries')",
+					"SELECT name FROM sqlite_master WHERE name IN ('owner_events', 'owner_event_starts', 'deliveries', 'delivery_smoke_cursor')",
 				)
 				.toArray(),
 		).toEqual([]);
@@ -2754,6 +2754,9 @@ it("clears interrupted event smoke storage through its alarm", async () => {
 		storage.sql.exec(
 			"CREATE TABLE owner_events (id TEXT); INSERT INTO owner_events VALUES ('synthetic')",
 		);
+		storage.sql.exec(
+			"CREATE TABLE delivery_smoke_cursor (sequence INTEGER); INSERT INTO delivery_smoke_cursor VALUES (1)",
+		);
 		await storage.setAlarm(Date.now() + 60_000);
 	});
 	expect(await fixture.run("stale")).toBe(false);
@@ -2762,6 +2765,81 @@ it("clears interrupted event smoke storage through its alarm", async () => {
 	});
 	expect(await runDurableObjectAlarm(fixture)).toBe(true);
 	await expectEventFixtureClean();
+});
+
+it.each(["delivery-rollback", "delivery-replay"] as const)(
+	"fails event smoke at %s, clears scratch storage and passes on rerun",
+	async (stage) => {
+		const insert = Deliveries.prototype.insert;
+		const fault = vi.spyOn(Deliveries.prototype, "insert").mockImplementation(function (
+			this: Deliveries,
+			message,
+			initial,
+		) {
+			if (stage === "delivery-rollback" && message.key === "smoke:atomic-delivery") {
+				queueMicrotask(() => insert.call(this, message, initial));
+			}
+			if (stage === "delivery-replay" && message.text === "Synthetic replacement") {
+				return insert.call(this, { ...message, key: "smoke:duplicate" }, initial);
+			}
+			return insert.call(this, message, initial);
+		});
+		const response = await eventSmoke();
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({
+			release: env.RELEASE_SHA,
+			checks: { events: "failed" },
+			stage,
+		});
+		await expectEventFixtureClean();
+		fault.mockRestore();
+		expect((await eventSmoke()).status).toBe(200);
+	},
+);
+
+it("fails event smoke when a committed delivery is skipped on resume", async () => {
+	const fault = vi.spyOn(Deliveries.prototype, "resume").mockResolvedValueOnce(undefined);
+	const response = await eventSmoke();
+	expect(response.status).toBe(503);
+	expect(await response.json()).toEqual({
+		release: env.RELEASE_SHA,
+		checks: { events: "failed" },
+		stage: "delivery-recovery",
+	});
+	await expectEventFixtureClean();
+	fault.mockRestore();
+	expect((await eventSmoke()).status).toBe(200);
+});
+
+it("fails event smoke when a previously sending row is requeued", async () => {
+	const fixture = eventFixture();
+	await runInDurableObject(fixture, async (_instance, { storage }) => {
+		const deliver = Deliveries.prototype.deliver;
+		const fault = vi.spyOn(Deliveries.prototype, "deliver").mockImplementation(function (
+			this: Deliveries,
+			input,
+			step,
+		) {
+			storage.sql.exec(
+				"UPDATE deliveries SET state = 'pending' WHERE id = ? AND state = 'sending'",
+				input.id,
+			);
+			return deliver.call(this, input, step);
+		});
+		try {
+			const response = await eventSmoke();
+			expect(response.status).toBe(503);
+			expect(await response.json()).toEqual({
+				release: env.RELEASE_SHA,
+				checks: { events: "failed" },
+				stage: "delivery-uncertain",
+			});
+		} finally {
+			fault.mockRestore();
+		}
+	});
+	await expectEventFixtureClean();
+	expect((await eventSmoke()).status).toBe(200);
 });
 
 it("reports an event RPC failure without retrying or exposing the error", async () => {
