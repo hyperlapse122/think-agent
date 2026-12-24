@@ -100,7 +100,16 @@ export class Deliveries {
 		);
 	}
 
-	async enqueue(
+	async enqueue(message: Outgoing, initial: "pending" | "failed" | "uncertain" = "pending") {
+		const inserted = this.insert(message, initial);
+		if (initial === "pending") {
+			await this.launchPending(message.key);
+		}
+		return inserted;
+	}
+
+	/** Inserts synchronously so the caller can commit a delivery with its own storage changes. */
+	insert(
 		{ key, kind, text, buttons, notBefore }: Outgoing,
 		initial: "pending" | "failed" | "uncertain" = "pending",
 	) {
@@ -113,9 +122,9 @@ export class Deliveries {
 			now - KEEP_UNRESOLVED_MS,
 		);
 		const [inserted] = this.storage.sql
-			.exec<{ id: number; run: number }>(
-				`INSERT INTO deliveries (key, kind, parts, buttons, not_before, created, updated,state)
-				VALUES (?, ?, ?, ?, ?, ?, ?,?) ON CONFLICT (key) DO NOTHING RETURNING id, run`,
+			.exec<{ id: number }>(
+				`INSERT INTO deliveries (key, kind, parts, buttons, not_before, created, updated, state)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO NOTHING RETURNING id`,
 				key,
 				kind,
 				JSON.stringify(
@@ -130,21 +139,20 @@ export class Deliveries {
 				initial,
 			)
 			.toArray();
-		if (initial === "pending") {
-			// A previous launch may have failed after insertion. A live run joins by id and run.
-			const pending =
-				inserted ??
-				this.storage.sql
-					.exec<{ id: number; run: number }>(
-						"SELECT id, run FROM deliveries WHERE key = ? AND state = 'pending'",
-						key,
-					)
-					.toArray()[0];
-			if (pending) {
-				await this.start(pending.id, pending.run);
-			}
-		}
 		return inserted !== undefined;
+	}
+
+	/** Call after the insert transaction commits. A failed launch leaves the row for resume(). */
+	async launchPending(key: string) {
+		const [pending] = this.storage.sql
+			.exec<{ id: number; run: number }>(
+				"SELECT id, run FROM deliveries WHERE key = ? AND state = 'pending'",
+				key,
+			)
+			.toArray();
+		if (pending) {
+			await this.start(pending.id, pending.run);
+		}
 	}
 
 	/** The body of the delivery task. */

@@ -1,8 +1,9 @@
 import "../src/index.ts";
 import { getAgentByName } from "agents";
 import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
+import { Deliveries } from "../src/deliveries.ts";
 import type { Outgoing } from "../src/deliveries.ts";
 import { deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
 
@@ -56,6 +57,79 @@ const rejected = (code: number, retryAfter?: number) =>
 		{ ok: false, error_code: code, parameters: { retry_after: retryAfter } },
 		{ status: code },
 	);
+
+it("rolls back the originating cursor and delivery together", async () => {
+	await runInDurableObject(await main(), async (_agent, { storage }) => {
+		const start = vi.fn(async () => ({}));
+		const queue = new Deliveries(storage, env, start);
+		const message: Outgoing = { key: "atomic-rollback", kind: "alert", text: "changed" };
+		storage.sql.exec("CREATE TABLE delivery_cursor (sequence INTEGER NOT NULL)");
+		storage.sql.exec("INSERT INTO delivery_cursor VALUES (0)");
+		expect(() =>
+			storage.transactionSync(() => {
+				storage.sql.exec("UPDATE delivery_cursor SET sequence = 1");
+				expect(queue.insert(message)).toBe(true);
+				throw new Error("abort work after insertion");
+			}),
+		).toThrow("abort work after insertion");
+		expect(storage.sql.exec("SELECT sequence FROM delivery_cursor").one()).toEqual({ sequence: 0 });
+		expect(
+			storage.sql.exec("SELECT id FROM deliveries WHERE key = ?", message.key).toArray(),
+		).toEqual([]);
+		await queue.launchPending(message.key);
+		expect(start).not.toHaveBeenCalled();
+
+		storage.sql.exec(`CREATE TRIGGER reject_delivery BEFORE INSERT ON deliveries
+			BEGIN SELECT RAISE(ABORT, 'delivery insert failed'); END`);
+		try {
+			expect(() =>
+				storage.transactionSync(() => {
+					storage.sql.exec("UPDATE delivery_cursor SET sequence = 1");
+					queue.insert(message);
+				}),
+			).toThrow("delivery insert failed");
+			expect(storage.sql.exec("SELECT sequence FROM delivery_cursor").one()).toEqual({
+				sequence: 0,
+			});
+		} finally {
+			storage.sql.exec("DROP TRIGGER reject_delivery");
+		}
+	});
+});
+
+it("recovers a committed delivery and cursor after a post-commit launch fails", async () => {
+	const texts = telegramThat(accepted);
+	const message: Outgoing = { key: "atomic-recovery", kind: "alert", text: "original change" };
+	await runInDurableObject(await main(), (_agent, { storage }) => {
+		const start = vi.fn(async () => {
+			expect(storage.sql.exec("SELECT sequence FROM recovery_cursor").one()).toEqual({
+				sequence: 1,
+			});
+			throw new Error("launch failed");
+		});
+		const queue = new Deliveries(storage, env, start);
+		storage.sql.exec("CREATE TABLE recovery_cursor (sequence INTEGER NOT NULL)");
+		storage.sql.exec("INSERT INTO recovery_cursor VALUES (0)");
+		storage.transactionSync(() => {
+			storage.sql.exec("UPDATE recovery_cursor SET sequence = 1");
+			expect(queue.insert(message)).toBe(true);
+			expect(queue.insert({ ...message, text: "replacement" })).toBe(false);
+		});
+		expect(start).not.toHaveBeenCalled();
+		return expect(queue.launchPending(message.key)).rejects.toThrow("launch failed");
+	});
+	expect(await stateOf(message.key)).toMatchObject({
+		state: "pending",
+		parts: '["original change"]',
+	});
+	expect(texts).toEqual([]);
+	await abortAllDurableObjects();
+	await vi.waitFor(async () => expect(await stateOf(message.key)).toMatchObject({ state: "sent" }));
+	await runInDurableObject(await main(), (_agent, { storage }) => {
+		expect(storage.sql.exec("SELECT sequence FROM recovery_cursor").one()).toEqual({ sequence: 1 });
+	});
+	expect(texts).toEqual(["original change"]);
+});
 
 it("sends one message for a key and forgets its text", async () => {
 	const texts = telegramThat(accepted);
