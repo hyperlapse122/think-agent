@@ -320,6 +320,8 @@ The probe serializes runs, clears its storage before returning, and uses a 60-se
 
 The continuation fixture calls the same delegation method as `/continue` with synthetic message IDs, model catalog and defaults, tool availability, child results and evidence, and in-memory completion delivery. It makes no Telegram, provider or tool requests and consumes no additional release model budget.
 
+The workspace delegation fixture writes synthetic files to the Think Workspace in the scratch object and runs the shipped `/delegate_files` submission, file reads, revocation, and continuation logic against its SQLite storage. Each sibling can read only its own selected file. Replaying a submission with different paths keeps the original selection, and naming more files in a follow-up grants no access to them. Editing a selected file blocks a new continuation. Revoking a grant blocks reads and result acceptance in a running continuation, even after replay. Child launches, tool calls at the parent read boundary, and result delivery are simulated locally. The fixture uses no owner files, model, Telegram, or network calls and adds no release model spend. Offline fault tests require a failed verdict and cleared scratch storage after a permission regression.
+
 To rerun the probe alone, use the checkpoint command above with the header `Accept: application/vnd.think-agent.skills-smoke+json`. HTTP 200 returns `{"release":"<release-sha>","checks":{"skills":"ok"}}`. HTTP 503 returns the same fields with `"skills":"failed"`. Deploy validates the expected release and the exact response shape before it records the release and verdict in the log and step summary.
 
 ### Production fallback acceptance
