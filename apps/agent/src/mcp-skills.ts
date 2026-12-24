@@ -3,6 +3,7 @@ import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
 import type { Skill } from "@modelcontextprotocol/client/ext/skills";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { blockedInstruction, INSTRUCTION_BLOCKED, requireScanned } from "./instruction-scan.ts";
 
 /** The skills of one server that the owner turned on, by URI, each with the entry that was approved. */
 export type ApprovedSkills = Record<string, Skill>;
@@ -67,12 +68,18 @@ function filesOf({ uri, resources }: Skill) {
 				);
 }
 
+function blockedSkill({ uri, frontmatter }: Skill) {
+	return blockedInstruction([uri, frontmatter.name, frontmatter.description].join("\n"));
+}
+
 /** The lines of the prompt for one server's approved skills. */
 export function skillLines(server: string, approved: ApprovedSkills) {
-	return Object.values(approved).map(
-		({ uri, frontmatter }) =>
-			`- server ${server}, uri ${uri}, ${frontmatter.name}: ${oneLine(frontmatter.description, 300)}`,
-	);
+	return Object.values(approved)
+		.filter((skill) => !blockedSkill(skill))
+		.map(
+			({ uri, frontmatter }) =>
+				`- server ${server}, uri ${uri}, ${frontmatter.name}: ${oneLine(frontmatter.description, 300)}`,
+		);
 }
 
 /** The server's listed skills, and the approved ones that it serves without listing. */
@@ -149,7 +156,13 @@ export async function showSkill(
 	if (chosen.length > 1) {
 		return ambiguous(ref, chosen);
 	}
+	if (blockedSkill(skill)) {
+		return INSTRUCTION_BLOCKED;
+	}
 	const { text = "" } = await skills.read(skill, undefined, { timeout });
+	if (blockedInstruction(text)) {
+		return INSTRUCTION_BLOCKED;
+	}
 	return [
 		`${skill.frontmatter.name} [${stateOf(skill, approved)}]`,
 		skill.uri,
@@ -191,14 +204,30 @@ export async function turnOn(
 			({ frontmatter }) =>
 				`${frontmatter.name} can't be turned on: its files can change without notice, so an approval would cover nothing.`,
 		);
-	if (fixed.length === 0) {
+	const allowed = (
+		await Promise.all(
+			fixed.map(async (skill) => {
+				if (blockedSkill(skill)) {
+					return undefined;
+				}
+				const { text, bytes } = await skills.read(skill, undefined, { timeout });
+				const manifest = text ?? utf8(bytes);
+				return manifest !== undefined && !blockedInstruction(manifest) ? skill : undefined;
+			}),
+		)
+	).filter((skill) => skill !== undefined);
+	if (allowed.length !== fixed.length) {
+		refused.push(INSTRUCTION_BLOCKED);
+	}
+	if (allowed.length === 0) {
 		return refused.join("\n");
 	}
 	return {
-		added: Object.fromEntries(fixed.map((skill) => [skill.uri, pinned(skill)])),
-		reply: [`On: ${fixed.map(({ frontmatter }) => frontmatter.name).join(", ")}`, ...refused].join(
-			"\n",
-		),
+		added: Object.fromEntries(allowed.map((skill) => [skill.uri, pinned(skill)])),
+		reply: [
+			`On: ${allowed.map(({ frontmatter }) => frontmatter.name).join(", ")}`,
+			...refused,
+		].join("\n"),
 	};
 }
 
@@ -239,8 +268,12 @@ export async function readSkillFile(
 	path: string | undefined,
 	{ timeout, maxChars }: { timeout: number; maxChars: number },
 ) {
+	if (blockedSkill(skill)) {
+		throw new Error(INSTRUCTION_BLOCKED);
+	}
 	const file = await new SkillsClient(client).read(skill, path, { timeout });
 	const text = file.text ?? utf8(file.bytes);
+	requireScanned([path ?? MANIFEST, ...filesOf(skill), text ?? ""].join("\n"));
 	return {
 		uri: skill.uri,
 		path: path ?? MANIFEST,

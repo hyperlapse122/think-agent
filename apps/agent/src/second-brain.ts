@@ -4,6 +4,12 @@ import type { ContextConfig } from "agents/context";
 import { action } from "@cloudflare/think";
 import { z } from "zod";
 import type { Namespace } from "./codemode.ts";
+import {
+	blockedInstruction,
+	blockedInstructionFields,
+	INSTRUCTION_BLOCKED,
+	requireScanned,
+} from "./instruction-scan.ts";
 
 const NAMESPACE = "second_brain";
 
@@ -53,10 +59,12 @@ export function secondBrainNamespace(
 								`${name} needs the owner's approval. Call the memory_admin tool directly, not from a script.`,
 							);
 						}
+						checkMemoryWrite(name, input);
 						const call = () => brain.call(name, input);
 						const { text, isError } = await (RETRYABLE_READS.has(name)
 							? readSecondBrain(call, abortSignal)
 							: call());
+						requireScanned(text);
 						if (isError) {
 							throw new Error(text);
 						}
@@ -82,6 +90,14 @@ const READS = new Set([
 	"recall",
 	"weekly_review",
 ]);
+
+const NOTE_WRITES = new Set(["remember", "append", "update", "set_summary"]);
+
+function checkMemoryWrite(name: string, input: unknown) {
+	if (NOTE_WRITES.has(name) && blockedInstructionFields(input)) {
+		throw new Error(INSTRUCTION_BLOCKED);
+	}
+}
 
 // Everything here only reads, or changes one note in a way that Second Brain can undo. A tool that
 // isn't listed, such as a new one, needs approval.
@@ -137,7 +153,9 @@ export function memoryAdminAction(brain: SecondBrain) {
 		approvalRisk: "high",
 		approvalSummary: "Change Second Brain",
 		execute: async ({ operation, input }) => {
+			checkMemoryWrite(operation, input);
 			const { text, isError } = await brain.call(operation, input);
+			requireScanned(text);
 			if (isError) {
 				throw new Error(text);
 			}
@@ -178,13 +196,16 @@ const MAX_RECALLED_CHARS = 2500;
 function hits(text: string) {
 	return text.startsWith("Nothing found")
 		? []
-		: text.split(/\n(?=\d+\. \[)/u).map((hit) => {
-				const [title = "", excerpt = ""] = hit.split("\n", 2);
-				return {
-					title: title.replace(/^\d+\. /u, "").replace(/ · score [\d.]+$/u, ""),
-					excerpt,
-				};
-			});
+		: text
+				.split(/\n(?=\d+\. \[)/u)
+				.filter((hit) => !blockedInstruction(hit))
+				.map((hit) => {
+					const [title = "", excerpt = ""] = hit.split("\n", 2);
+					return {
+						title: title.replace(/^\d+\. /u, "").replace(/ · score [\d.]+$/u, ""),
+						excerpt,
+					};
+				});
 }
 
 /** The first texts that fit in `max` characters together. A note is never cut in half. */
@@ -242,11 +263,13 @@ export class Memory {
 	}
 
 	private lastStanding() {
-		return this.kv.get<string>(STANDING_KEY) ?? "";
+		const text = this.kv.get<string>(STANDING_KEY) ?? "";
+		return blockedInstruction(text) ? "" : text;
 	}
 
 	private lastRecalled() {
-		return this.kv.get<string>(RECALLED_KEY);
+		const text = this.kv.get<string>(RECALLED_KEY);
+		return text && !blockedInstruction(text) ? text : undefined;
 	}
 
 	/** Asks once for each message. Think reads the blocks again before every step of a turn. */
@@ -274,7 +297,9 @@ export class Memory {
 		if (text === undefined) {
 			return this.lastStanding();
 		}
-		const all = text.startsWith("No notes match") ? [] : text.split("\n").filter(Boolean);
+		const all = text.startsWith("No notes match")
+			? []
+			: text.split(/\n(?=\[[^\]\r\n]+\])/u).filter((line) => line && !blockedInstruction(line));
 		const listed = fitting(all, MAX_STANDING_CHARS);
 		const more = all.length - listed.length;
 		const standing = [
@@ -320,9 +345,9 @@ export class Memory {
 			if (result && !result.isError) {
 				return result.text;
 			}
-			console.error(`The prompt got no ${name}`, result?.text ?? "It took too long");
-		} catch (error) {
-			console.error(`The prompt got no ${name}`, error);
+			console.error(`The prompt got no ${name}`);
+		} catch {
+			console.error(`The prompt got no ${name}`);
 		}
 		return undefined;
 	}
@@ -330,6 +355,7 @@ export class Memory {
 	/** Searches every workspace, like the recall tool. */
 	private async search(query: string) {
 		const { text, isError } = await readSecondBrain(() => this.brain.call("recall", { query }));
+		requireScanned(text);
 		if (isError) {
 			throw new Error(text);
 		}

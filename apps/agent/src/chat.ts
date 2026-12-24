@@ -1,7 +1,8 @@
 import { Think } from "@cloudflare/think";
 import type { Session, TurnConfig, TurnContext } from "@cloudflare/think";
 import type { ContextConfig } from "agents/context";
-import { createCompactFunction } from "agents/sessions";
+import { createCompactFunction, isCompactionMessage } from "agents/sessions";
+import type { SessionMessage } from "agents/sessions";
 import { generateText, tool } from "ai";
 import { z } from "zod";
 import type { JSONSchema7, ToolSet } from "ai";
@@ -9,6 +10,11 @@ import type { Waiting } from "./approvals.ts";
 import { browserOpenAction } from "./browser.ts";
 import type { BrowserRequest } from "./browser.ts";
 import type { Outgoing } from "./deliveries.ts";
+import {
+	blockedInstruction,
+	blockedInstructionFields,
+	INSTRUCTION_BLOCKED,
+} from "./instruction-scan.ts";
 import { mcpAskAction } from "./mcp.ts";
 import type { McpCall } from "./mcp.ts";
 import { createModel } from "./model.ts";
@@ -24,6 +30,57 @@ const MAX_STEPS = 30;
 // Compaction doesn't count what the blocks added to the messages.
 const MAX_REMINDER_CHARS = 40_000;
 const PROMPT_SHAPE_KEY = "prompt-shape";
+const CONTEXT_REMINDER = `These context blocks changed after the system prompt was written. Their current values below replace the ones in the system prompt.\n\n${"═".repeat(46)}\n`;
+const INSTRUCTION_TOOLS = new Set([
+	"skills",
+	"mcp",
+	"codemode",
+	"search_context",
+	"set_context",
+	"memory_admin",
+]);
+
+function scansTool(name: string) {
+	return INSTRUCTION_TOOLS.has(name) || name.startsWith("second_brain__");
+}
+
+function scanCompaction(messages: Array<SessionMessage>) {
+	const scanned = messages.map((message) => ({
+		...message,
+		parts: message.parts.map((part) => {
+			if (
+				isCompactionMessage(message) &&
+				part.type === "text" &&
+				part.text &&
+				blockedInstruction(part.text)
+			) {
+				return { ...part, text: INSTRUCTION_BLOCKED };
+			}
+			const name =
+				part.type === "dynamic-tool"
+					? part.toolName
+					: part.type.startsWith("tool-")
+						? part.type.slice(5)
+						: undefined;
+			if (!name || !scansTool(name)) {
+				return part;
+			}
+			return {
+				...part,
+				...(blockedInstructionFields(part.input) && { input: {} }),
+				...(blockedInstructionFields(part.output) && { output: INSTRUCTION_BLOCKED }),
+			};
+		}),
+	}));
+	// Sessions marks clipped compaction batches with a non-enumerable symbol.
+	for (const key of Object.getOwnPropertySymbols(messages)) {
+		const descriptor = Object.getOwnPropertyDescriptor(messages, key);
+		if (descriptor) {
+			Object.defineProperty(scanned, key, descriptor);
+		}
+	}
+	return scanned;
+}
 
 /** The conversation that the Assistant holds itself. It always exists. */
 export const MAIN = "main";
@@ -150,7 +207,7 @@ export abstract class Chat extends Think<Env> {
 		await super.onStart();
 		// Think keeps the system prompt it recorded with the conversation, so rebuild it once when
 		// its blocks change.
-		const shape = this.env.SECOND_BRAIN ? "soul+memory+skills" : "soul+skills";
+		const shape = this.env.SECOND_BRAIN ? "soul+memory+skills:scan" : "soul+skills:scan";
 		if (this.ctx.storage.kv.get(PROMPT_SHAPE_KEY) !== shape) {
 			await this.context.refreshSystemPrompt();
 			this.ctx.storage.kv.put(PROMPT_SHAPE_KEY, shape);
@@ -215,26 +272,24 @@ export abstract class Chat extends Think<Env> {
 	}
 
 	override configureSession(session: Session) {
+		const compact = createCompactFunction({
+			summarize: async (prompt) => {
+				const run = this.currentRun();
+				const selection =
+					run && this.turnModels?.id === run
+						? this.turnModels.selection
+						: await (await this.hub()).resolveModels();
+				const { text } = await generateText({
+					model: createModel(this.env, this.meter, selection),
+					prompt,
+					maxOutputTokens: 16_000,
+					...modelOptions(selection),
+				});
+				return blockedInstruction(text) ? "" : text;
+			},
+		});
 		return session
-			.onCompaction(
-				createCompactFunction({
-					summarize: async (prompt) => {
-						const run = this.currentRun();
-						const selection =
-							run && this.turnModels?.id === run
-								? this.turnModels.selection
-								: await (await this.hub()).resolveModels();
-						return (
-							await generateText({
-								model: createModel(this.env, this.meter, selection),
-								prompt,
-								maxOutputTokens: 16_000,
-								...modelOptions(selection),
-							})
-						).text;
-					},
-				}),
-			)
+			.onCompaction((messages) => compact(scanCompaction(messages)))
 			.compactAfter(COMPACT_AFTER_TOKENS);
 	}
 
@@ -269,6 +324,7 @@ export abstract class Chat extends Think<Env> {
 	}
 
 	override async beforeTurn({
+		system,
 		tools,
 		requestId,
 		continuation,
@@ -304,11 +360,100 @@ export abstract class Chat extends Think<Env> {
 			);
 		}
 		return {
+			...(blockedInstruction(system) && { instructions: this.getSystemPrompt() }),
 			model: createModel(this.env, this.meter, selection),
 			maxOutputTokens: 16_000,
 			maxSteps: MAX_STEPS,
 			...modelOptions(selection),
 		};
+	}
+
+	override async beforeStep({ messages }: Parameters<Think<Env>["beforeStep"]>[0]) {
+		const suspect = messages.some(
+			(message) =>
+				message.role === "assistant" &&
+				Array.isArray(message.content) &&
+				message.content.some((part) => part.type === "text" && blockedInstruction(part.text)),
+		);
+		// Model messages lose the overlay ID during conversion. Match assistant text to the stored overlay.
+		const summaries = suspect
+			? new Set([
+					...(await this.session.getCompactions()).map(({ summary }) => summary),
+					...this.messages
+						.filter(isCompactionMessage)
+						.flatMap((message) =>
+							message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])),
+						),
+				])
+			: undefined;
+		let changed = false;
+		const scanned = messages.map((message) => {
+			if (message.role === "user" && Array.isArray(message.content)) {
+				return {
+					...message,
+					content: message.content.map((part) => {
+						if (
+							part.type !== "text" ||
+							!part.text.startsWith(CONTEXT_REMINDER) ||
+							!blockedInstruction(part.text) ||
+							this.messages.some(
+								(item) =>
+									item.role === "user" &&
+									item.parts.some(
+										(original) => original.type === "text" && original.text === part.text,
+									),
+							)
+						) {
+							return part;
+						}
+						changed = true;
+						return { ...part, text: INSTRUCTION_BLOCKED };
+					}),
+				};
+			}
+			if (message.role === "assistant" && Array.isArray(message.content)) {
+				return {
+					...message,
+					content: message.content.map((part) => {
+						if (
+							part.type === "text" &&
+							summaries?.has(part.text) &&
+							blockedInstruction(part.text)
+						) {
+							changed = true;
+							return { ...part, text: INSTRUCTION_BLOCKED };
+						}
+						if (
+							part.type !== "tool-call" ||
+							!scansTool(part.toolName) ||
+							!blockedInstructionFields(part.input)
+						) {
+							return part;
+						}
+						changed = true;
+						return { ...part, input: {} };
+					}),
+				};
+			}
+			if (message.role !== "tool") {
+				return message;
+			}
+			return {
+				...message,
+				content: message.content.map((part) => {
+					if (
+						part.type !== "tool-result" ||
+						!scansTool(part.toolName) ||
+						!blockedInstructionFields(part.output)
+					) {
+						return part;
+					}
+					changed = true;
+					return { ...part, output: { type: "error-text" as const, value: INSTRUCTION_BLOCKED } };
+				}),
+			};
+		});
+		return changed ? { messages: scanned } : undefined;
 	}
 
 	override async afterToolCall({

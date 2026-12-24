@@ -512,9 +512,9 @@ export class McpServers {
 				: `${name} changed meanwhile. Try again.`;
 		} catch (error) {
 			if (error instanceof SkillVerificationError) {
-				return `That skill fails verification: ${error.message}`;
+				return "That skill fails file verification.";
 			}
-			console.error("MCP skills failed", error);
+			console.error("MCP skills failed");
 			return `${name} didn't answer. Try /mcp reconnect ${name}.`;
 		}
 	}
