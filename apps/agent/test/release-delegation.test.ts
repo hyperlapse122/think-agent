@@ -92,7 +92,7 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 	});
 
 	let requests = 0;
-	let delegateTool: Record<string, unknown> | undefined;
+	let delegateTool: ReturnType<typeof parseChoiceRequest>["tools"][number] | undefined;
 	let assertion: string | null = "setup";
 	let rejection: string | undefined;
 	const evidence = {
@@ -112,10 +112,10 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 	function fixture(phase: Phase) {
 		switch (phase) {
 			case "owner-start":
-				if (fault === "invalid-start") {
+				if (fault === "invalid-start" || fault === "repeated-reply") {
 					return fixtureResponse("", {
 						name: "delegate",
-						input: { request: { operation: "start" } },
+						input: { request: { operation: fault === "invalid-start" ? "start" : "status" } },
 					});
 				}
 				return fault === "no-delegate"
@@ -228,6 +228,9 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 					}
 					expect(opened).toEqual([url]);
 					expect(recent).toContain('"type":"tool_result"');
+					check = "child-reply:tool-error";
+					expect(recent).not.toContain('"is_error":true');
+					check = "child-result";
 					expect(recent).toContain(code);
 					evidence.scoped = true;
 				}
@@ -246,9 +249,11 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 					expect(recent).toContain(decoy);
 				} else {
 					expect(recent).toContain('"type":"tool_result"');
+					check = "owner-reply:tool-error";
+					expect(recent).not.toContain('"is_error":true');
 				}
 			}
-			check = "requests";
+			check = `${phase}:repeated`;
 			expect(seen.has(phase)).toBe(false);
 			seen.add(phase);
 			check = "transport";
@@ -459,6 +464,7 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 					date: new Date().toISOString(),
 					requests,
 					provider,
+					phases: [...seen],
 					...evidence,
 					assertion,
 				})}`,

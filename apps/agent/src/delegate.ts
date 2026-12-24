@@ -655,38 +655,47 @@ export class Delegations {
 	tool(caller: Caller) {
 		return tool({
 			description:
-				"Delegate research. Use task strings or {task,resultSchema?,skill?:{name,revision}}. Supply JSON Schema as a string. Attach a local skill revision only at the owner's request.",
-			inputSchema: z.object({
-				request: z
-					.object({
-						operation: z.enum(["start", "status", "cancel"]),
-						goal: z.string().optional(),
-						tasks: z
-							.array(
-								z.union([
-									z.string(),
-									z.strictObject({
-										task: z.string(),
-										resultSchema: z.string().optional(),
-										skill: z.strictObject({ name: z.string(), revision: z.string() }).optional(),
-									}),
-								]),
-							)
-							.optional(),
-						id: z.string().optional(),
-					})
-					.pipe(
-						z.discriminatedUnion("operation", [
-							z.object({
-								operation: z.literal("start"),
-								goal: z.string().trim().min(1).max(1000),
-								tasks: z.array(taskInput).min(1).max(MAX_TASKS),
-							}),
-							z.object({ operation: z.literal("status"), id: z.string().optional() }),
-							z.object({ operation: z.literal("cancel"), id: z.string() }),
-						]),
-					),
-			}),
+				"Start background research. Results arrive later. Attach skills only on owner request.",
+			inputSchema: z
+				.object({
+					request: z
+						.object({
+							operation: z.string(),
+							goal: z.string().optional(),
+							tasks: z
+								.array(
+									z.union([
+										z.string(),
+										z.strictObject({
+											task: z.string(),
+											resultSchema: z.string().optional(),
+											skill: z.strictObject({ name: z.string(), revision: z.string() }).optional(),
+										}),
+									]),
+								)
+								.optional(),
+							id: z.string().optional(),
+						})
+						.meta({
+							anyOf: [
+								{ properties: { operation: { const: "start" } }, required: ["goal", "tasks"] },
+								{ properties: { operation: { const: "status" } } },
+								{ properties: { operation: { const: "cancel" } }, required: ["id"] },
+							],
+						})
+						.pipe(
+							z.discriminatedUnion("operation", [
+								z.object({
+									operation: z.literal("start"),
+									goal: z.string().trim().min(1).max(1000),
+									tasks: z.array(taskInput).min(1).max(MAX_TASKS),
+								}),
+								z.object({ operation: z.literal("status"), id: z.string().optional() }),
+								z.object({ operation: z.literal("cancel"), id: z.string() }),
+							]),
+						),
+				})
+				.meta({ $schema: undefined }),
 			execute: async ({ request }, { abortSignal }) => {
 				if (request.operation === "start") {
 					return this.start(request.goal, request.tasks, caller, abortSignal);
