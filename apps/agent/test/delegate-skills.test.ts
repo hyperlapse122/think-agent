@@ -54,7 +54,12 @@ async function approve(name: string, body = procedure) {
 
 type Task =
 	| string
-	| { task: string; resultSchema?: string; skill: Awaited<ReturnType<typeof approve>> };
+	| {
+			task: string;
+			resultSchema?: string;
+			skill: Awaited<ReturnType<typeof approve>>;
+			tools?: Array<string>;
+	  };
 const start = (...tasks: Array<Task>) => ({
 	toolName: "delegate",
 	input: { request: { operation: "start", goal: "Check parcels", tasks } },
@@ -151,6 +156,51 @@ it("scopes simultaneous plain and structured attachments and opens only requeste
 	);
 	expect(model.tools[plainStep]).not.toContain("skill_reference");
 	expect(await command("/skills usage")).toContain("delegate-packing\nUses 2");
+});
+
+it("keeps a skill attachment inside the task's explicit tool list", async () => {
+	const sent = fakeTelegram();
+	const skill = await approve("delegate-restrict-references");
+	model.toolCalls.push(
+		start(
+			{ task: "No skill references", skill, tools: [] },
+			{ task: "Only skill references", skill, tools: ["skill_reference"] },
+		),
+	);
+	const attempted = new Set<string>();
+	model.respond = (prompt) => {
+		if (combining(prompt, "No skill references")) {
+			return "Restricted attachments finished.";
+		}
+		if (!prompt.includes("You do one task")) {
+			return;
+		}
+		const task = prompt.includes("No skill references")
+			? "No skill references"
+			: "Only skill references";
+		if (!attempted.has(task)) {
+			attempted.add(task);
+			return { toolName: "skill_reference", input: { path } };
+		}
+		return "Done.";
+	};
+	await deliver(update(16_210, "Use the approved skill with scoped tools"));
+	await vi.waitFor(() => expect(sent.join()).toContain("Restricted attachments finished."), {
+		timeout: 10_000,
+	});
+	const [disabled, enabled] = await rows("No skill references", "Only skill references");
+	expect(disabled?.evidence).toBe('{"calls":[],"truncated":false}');
+	expect(enabled?.evidence).toContain('"tool":"skill_reference","outcome":"succeeded"');
+	expect(
+		children()
+			.filter((prompt) => prompt.includes("No skill references"))
+			.join(),
+	).not.toContain(reference);
+	expect(
+		children()
+			.filter((prompt) => prompt.includes("Only skill references"))
+			.join(),
+	).toContain(reference);
 });
 
 it("rejects stale and forged revisions independently of a valid sibling", async () => {

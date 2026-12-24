@@ -15,7 +15,7 @@ import { classifyCapabilityGap } from "./capability-gap.ts";
 import { fileCapabilityIssue } from "./capability-issues.ts";
 import { Chat, MAIN } from "./chat.ts";
 import type { BackgroundTurn, Blocks, EndedTurn, Hub, SharedCall, SharedTools } from "./chat.ts";
-import { bindSharedTools } from "./capabilities.ts";
+import { bindDelegateTools, bindSharedTools } from "./capabilities.ts";
 import { namespaceSection } from "./codemode.ts";
 import type { Namespace } from "./codemode.ts";
 import commands from "./commands.json";
@@ -160,6 +160,8 @@ export class Assistant extends Chat implements Hub {
 	private readonly delegations = new Delegations(this.ctx.storage.sql, {
 		grants: this.grants,
 		skills: this.skills,
+		availableTools: async (names) =>
+			Object.keys(await bindDelegateTools({ env: this.env, grants: this.grants }, names)),
 		prepare: async () => {
 			await this.clearAgentToolRuns({ olderThan: Date.now() - KEEP_DELEGATES_MS });
 		},
@@ -907,6 +909,10 @@ export class Assistant extends Chat implements Hub {
 
 	async delegationModel(run: string) {
 		return this.delegations.modelFor(run, () => this.resolveModels());
+	}
+
+	delegationToolScope(run: string) {
+		return this.delegations.toolScope(run);
 	}
 
 	async admitDelegation(run: string, estimate: number) {

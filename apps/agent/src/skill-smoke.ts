@@ -535,6 +535,7 @@ function syntheticDelegationsHost(
 	return {
 		grants,
 		skills,
+		availableTools: async () => [],
 		prepare: async () => {},
 		ownerAllowed: (conversation: string, run: string) =>
 			conversation === CONVERSATION && approvals.turnAccess(conversation, run) === "owner",
