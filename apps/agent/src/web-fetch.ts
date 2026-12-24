@@ -19,7 +19,6 @@ const rendered = z.object({
 		redirectChain: z.array(z.object({ url: z.string() })).optional(),
 	}),
 });
-const failed = z.object({ errors: z.array(z.object({ code: z.number().optional() })) });
 
 function canRender(url: string) {
 	const parsed = URL.parse(url);
@@ -42,13 +41,11 @@ async function render(browser: BrowserRun, url: string): Promise<WebFetchPage | 
 		// Keeps the next `offset` window on the same rendering of the page.
 		cacheTTL: 300,
 	});
-	const body: unknown = await response.json().catch(() => null);
 	if (!response.ok) {
-		const codes = failed.safeParse(body).data?.errors.map((error) => error.code);
-		console.warn("Browser Run failed", response.status, codes);
+		console.warn("Browser Run failed", response.status);
 		return undefined;
 	}
-	const { result, meta } = rendered.parse(body);
+	const { result, meta } = rendered.parse(await response.json());
 	const header = meta.headers?.["content-type"];
 	const contentType = header?.split(";", 1)[0]?.trim().toLowerCase();
 	if (

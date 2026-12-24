@@ -292,7 +292,7 @@ it("fetches the page directly when Browser Run is over its quota", async () => {
 	);
 	vi.spyOn(env.BROWSER, "quickAction").mockImplementation(async () =>
 		Response.json(
-			{ success: false, errors: [{ code: 1234567890, message: "Bearer synthetic-token" }] },
+			{ success: false, errors: [{ code: 1_234_567_890, message: "Bearer synthetic-token" }] },
 			{ status: 429 },
 		),
 	);

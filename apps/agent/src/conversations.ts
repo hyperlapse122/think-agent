@@ -278,8 +278,8 @@ export class Conversations {
 				if (isOld(name)) {
 					this.sql.exec("DELETE FROM conversations WHERE name = ?", name);
 				}
-			} catch (error) {
-				console.error(`Conversation ${name} was not checked or deleted`, error);
+			} catch {
+				console.error("Conversation was not checked or deleted");
 			}
 		}
 		return deleted;

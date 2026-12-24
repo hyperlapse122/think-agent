@@ -42,7 +42,7 @@ To register a client by hand, create an application at the provider with the red
 { "https://gitlab.com": { "client_id": "...", "client_secret": "..." } }
 ```
 
-`client_secret` is optional. Never send a client secret in Telegram. A value that isn't of this form is logged and ignored.
+`client_secret` is optional. Never send a client secret in Telegram. The agent ignores an invalid configuration and logs an error without the value.
 
 #### Connect GitHub with a GitHub App
 

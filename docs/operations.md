@@ -31,6 +31,8 @@ Send `/doctor` in the owner's private Telegram chat. The report shows which bind
 
 If the bot does not answer, check that `TELEGRAM_WEBHOOK_SECRET` is set on the Worker and matches the secret used to register the webhook. The Worker rejects webhook requests when its secret is unset.
 
+Application logs name the failed operation and omit exceptions, conversation names and upstream response bodies. `Browser Run failed` includes the HTTP status when the service rejects a request. A `429` means the agent tried a direct fetch after a rate limit. For `Second Brain's catalog failed`, check the binding with `/doctor`. Runtime and dependency logs are separate and may contain private details.
+
 ## Deployment smoke check
 
 The production workflow verifies the Worker release SHA, the webhook's rejection of unauthenticated requests, and its registered URL in Telegram. It fails if updates are pending and Telegram recorded a delivery error in the past five minutes. It then reads one item through the configured Second Brain binding, requests a short response from the deployment's primary model through AI Gateway, and runs one Exa search. The probe returns only the release and dependency statuses. With `MEMORY_ENABLED=false`, it expects the memory binding to be absent.
