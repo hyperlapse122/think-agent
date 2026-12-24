@@ -118,6 +118,13 @@ export class Conversations {
 			.one().conversation;
 	}
 
+	replyTarget<Child>(message: string | undefined, agentClass: Child) {
+		const name = this.route(message);
+		return name === MAIN
+			? ({ target: "self" } as const)
+			: ({ target: "subagent", agentClass, name } as const);
+	}
+
 	title(message: string, text: string) {
 		const title = text.replaceAll(/\s+/gu, " ").trim().slice(0, 40).toWellFormed();
 		if (title) {
