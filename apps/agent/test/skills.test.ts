@@ -620,3 +620,25 @@ it("can undo legacy URL imports that predate the storage reserve", async () => {
 		expect(JSON.stringify(state.storage.kv.get("skills:v1")).length).toBeLessThanOrEqual(600_000);
 	});
 });
+
+it("keeps the advertised skills tool within the last passing release size", async () => {
+	const assistant = await getAgentByName(exports.Assistant, "skill-schema");
+	const { tools } = await assistant.sharedTools();
+	const skills = tools.find(({ name }) => name === "skills");
+	expect(skills).toBeDefined();
+	const advertised = JSON.stringify(skills);
+	for (const field of [
+		"list",
+		"read",
+		"read_reference",
+		"propose",
+		"revision",
+		"path",
+		"references",
+		"content",
+	]) {
+		expect(advertised).toContain(`"${field}"`);
+	}
+	// dbada81 fit the provider limits. Serialized size is an offline proxy for token count.
+	expect(advertised.length).toBeLessThanOrEqual(1107);
+});
