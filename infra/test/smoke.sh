@@ -83,7 +83,18 @@ case "$*" in
 	esac
 	if [[ -n $fixture ]]; then
 		echo "$fixture" >>"$MOCK_DIR/$fixture-attempts"
+		if [[ $verdict == transient ]]; then
+			if [[ $(wc -l <"$MOCK_DIR/$fixture-attempts") == 1 ]]; then
+				printf '\n412'
+				exit 0
+			fi
+			verdict=ok
+		fi
 		case $verdict in
+			auth) printf 'private detail\n401' ;;
+			nonempty) printf 'private detail\n412' ;;
+			binary) printf '\0\n412' ;;
+			malformed) printf '\n412 private detail' ;;
 			ok) printf '{"release":"test-sha","checks":{"%s":"ok"}}\n200' "$fixture" ;;
 			failed) printf '{"release":"test-sha","checks":{"%s":"failed"}}\n503' "$fixture" ;;
 			staged) printf '{"release":"test-sha","checks":{"events":"failed"},"stage":"replay"}\n503' ;;
@@ -159,7 +170,7 @@ run_smoke() {
 }
 
 expect_success() {
-	local label=$1 output
+	local label=$1 output expected_transcripts=${3:-1}
 	if ! output=$(run_smoke "$2" 2>&1); then
 		echo "$label should pass" >&2
 		exit 1
@@ -203,7 +214,7 @@ expect_success() {
 	[[ $(wc -l <"$MOCK_DIR/events-attempts") == 1 ]]
 	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`"$'\n'"Approval smoke: \`$approvals\`"$'\n'"MCP grant smoke: \`$grants\`"$'\n'"Event smoke: \`$events\`" ]]
 	[[ $(wc -l <"$mcp_grant_attempts") == 1 ]]
-	[[ $(wc -l <"$checkpoint_attempts") == 1 && $(wc -l <"$transcript_attempts") == 1 ]]
+	[[ $(wc -l <"$checkpoint_attempts") == 1 && $(wc -l <"$transcript_attempts") == "$expected_transcripts" ]]
 	[[ $(wc -l <"$conversation_attempts") == 1 && $(wc -l <"$approval_attempts") == 1 ]]
 }
 
@@ -214,6 +225,12 @@ expect_failure() {
 		exit 1
 	fi
 	[[ $output == *"$3"* && $output != *'private detail'* && $output != *test-secret* ]]
+}
+
+expect_fixture_attempts() {
+	local count=1
+	if [[ $1 == stale ]]; then count=3; fi
+	[[ $(wc -l <"$2") == "$count" ]]
 }
 
 expect_success 'Healthy webhook' "$(webhook_info 0)"
@@ -234,12 +251,15 @@ for probe in auth unexpected timeout wrong-release provider-error; do
 	[[ $(wc -l <"$attempts") == 1 ]]
 	[[ ! -s $checkpoint_attempts && ! -s $transcript_attempts && ! -s $GITHUB_STEP_SUMMARY ]]
 done
+TRANSCRIPT_PROBE=transient expect_success 'Transcript release propagation' "$healthy" 2
+[[ $(wc -l <"$attempts") == 1 ]]
 failure_evidence='{"release":"test-sha","checks":{"checkpoints":"failed"}}'
 CHECKPOINT_PROBE=failed expect_failure 'Checkpoint restore failed' "$healthy" "Checkpoint smoke: $failure_evidence"
 [[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$failure_evidence\`" && ! -s $transcript_attempts ]]
 for probe in stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
 	CHECKPOINT_PROBE=$probe expect_failure "$probe" "$healthy" 'Checkpoint smoke'
-	[[ $(wc -l <"$attempts") == 1 && $(wc -l <"$checkpoint_attempts") == 1 ]]
+	[[ $(wc -l <"$attempts") == 1 ]]
+	expect_fixture_attempts "$probe" "$checkpoint_attempts"
 	[[ ! -s $GITHUB_STEP_SUMMARY && ! -s $transcript_attempts ]]
 done
 checkpoint_evidence='{"release":"test-sha","checks":{"checkpoints":"ok"}}'
@@ -249,6 +269,18 @@ TRANSCRIPT_PROBE=failed expect_failure 'Transcript match failed' "$healthy" "Tra
 [[ $(cat "$GITHUB_STEP_SUMMARY") == "$checkpoint_summary"$'\n'"Transcript smoke: \`$transcript_failure\`" ]]
 for probe in stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
 	TRANSCRIPT_PROBE=$probe expect_failure "$probe" "$healthy" 'Transcript smoke'
+	expect_fixture_attempts "$probe" "$transcript_attempts"
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "$checkpoint_summary" ]]
+done
+TRANSCRIPT_PROBE=stale expect_failure 'Persistent transcript mismatch' "$healthy" 'HTTP 412'
+[[ $(wc -l <"$transcript_attempts") == 3 ]]
+for probe in auth nonempty binary malformed; do
+	case $probe in
+		auth) message='unexpected HTTP status (HTTP 401)' ;;
+		nonempty|binary) message='unexpected HTTP status (HTTP 412)' ;;
+		malformed) message='invalid HTTP status' ;;
+	esac
+	TRANSCRIPT_PROBE=$probe expect_failure "$probe" "$healthy" "Transcript smoke received an $message"
 	[[ $(wc -l <"$transcript_attempts") == 1 ]]
 	[[ $(cat "$GITHUB_STEP_SUMMARY") == "$checkpoint_summary" ]]
 done
@@ -263,7 +295,7 @@ CONVERSATIONS_PROBE=failed expect_failure 'Conversation isolation failed' "$heal
 [[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "Conversations smoke: \`$conversation_failure\`" ]]
 for probe in stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
 	CONVERSATIONS_PROBE=$probe expect_failure "$probe" "$healthy" 'Conversations smoke'
-	[[ $(wc -l <"$conversation_attempts") == 1 ]]
+	expect_fixture_attempts "$probe" "$conversation_attempts"
 	[[ $(cat "$GITHUB_STEP_SUMMARY") != *'Conversations smoke'* ]]
 done
 approval_failure='{"release":"test-sha","checks":{"approvals":"failed"}}'
@@ -286,6 +318,7 @@ EVENTS_PROBE=failed expect_failure 'Event admission failed' "$healthy" "Event sm
 [[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "Event smoke: \`$event_failure\`" ]]
 staged_failure='{"release":"test-sha","checks":{"events":"failed"},"stage":"replay"}'
 EVENTS_PROBE=staged expect_failure 'Event replay failed' "$healthy" "Event smoke: $staged_failure"
+[[ $(wc -l <"$MOCK_DIR/events-attempts") == 1 ]]
 [[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "Event smoke: \`$staged_failure\`" ]]
 for probe in private-stage stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
 	EVENTS_PROBE=$probe expect_failure "$probe" "$healthy" 'Event smoke'
