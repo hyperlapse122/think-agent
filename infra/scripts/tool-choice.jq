@@ -28,19 +28,19 @@ map(select(
   (if memory then (.recalled | type == "boolean")
    elif correction then true
    elif skill then all(.loaded, .isolated; type == "boolean")
-   elif delegation then all(.delegated, .scoped, .childResult; type == "boolean") and (.completions | count)
+   elif delegation then all(.delegated, .scoped, .childResult, .toolEvidence; type == "boolean") and (.completions | count)
    elif page then (.webFetches | count) and all(.publicSource, .marker, .cited, .isolated; type == "boolean")
    else (.webFetches | count) end) and
   all(.input, .cached, .output; optional_count) and
   (.assertion | IN(null, "setup", "delivery", "transport", "run", "status", "answer",
                    "model", "usage", "tools", "page", "search", "requests", "retrieval", "isolation", "citation",
                    "restart", "workspace", "write", "deprecation", "provenance", "skill-load",
-                   "delegation", "scope", "child-result", "completion"))
+                   "delegation", "scope", "child-result", "tool-evidence", "completion"))
 ) | {
   scenario, verdict, model, release, date, requests, input, cached, output,
   assertion, provider: (.provider | map(diagnostic))
 } + (if memory then {recalled} elif skill then {loaded, isolated}
-elif delegation then {delegated, scoped, childResult, completions} elif correction then {
+elif delegation then {delegated, scoped, childResult, toolEvidence, completions} elif correction then {
   phase: (if (.phase | IN("write", "read")) then .phase else null end),
   answerFailure: (if .assertion == "answer" and
     (.answerFailure | IN("no-reply", "delivery-pending", "sync", "multiple-replies", "invalid-reply",

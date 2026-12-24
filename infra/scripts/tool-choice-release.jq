@@ -26,7 +26,7 @@ all(.[] | select(.scenario == "memory-correction");
     .spend.committed <= 210000000))) and
 all(.[] | select(.scenario == "delegation");
   .assertion == null and .requests == 5 and .delegated == true and .scoped == true and
-  .childResult == true and .completions == 1 and
+  .childResult == true and .toolEvidence == true and .completions == 1 and
   (.provider | map(.spend.reserved) == [31560000, 31560000, 6280000, 6280000, 31560000] and all(.[];
     .stage == "generation" and .http == 200 and (.counted | type == "number" and . > 0 and . <= 11600) and
     (.spend.actual | type == "number" and . > 0) and .spend.actual <= .spend.reserved and

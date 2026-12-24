@@ -12,12 +12,19 @@ export function safeToolError(error: unknown) {
 	return containsCredentialFields(error) ? new Error(CREDENTIAL_BLOCKED) : error;
 }
 
-async function* checkedStream(stream: AsyncIterable<unknown>) {
+type ExecutionObserver = (toolName: string) => ((succeeded: boolean) => void) | undefined;
+
+async function* checkedStream(
+	stream: AsyncIterable<unknown>,
+	finish?: (succeeded: boolean) => void,
+) {
 	try {
 		for await (const output of stream) {
 			yield checkToolOutput(output);
 		}
+		finish?.(true);
 	} catch (error) {
+		finish?.(false);
 		throw safeToolError(error);
 	}
 }
@@ -31,7 +38,7 @@ function isStream(output: unknown): output is AsyncIterable<unknown> {
 	);
 }
 
-export function guardToolOutputs(tools: ToolSet): ToolSet {
+export function guardToolOutputs(tools: ToolSet, observe?: ExecutionObserver): ToolSet {
 	return Object.fromEntries(
 		Object.entries(tools).map(([name, { execute, toModelOutput, ...definition }]) => [
 			name,
@@ -39,14 +46,25 @@ export function guardToolOutputs(tools: ToolSet): ToolSet {
 				...definition,
 				...(execute && {
 					execute: (...args: Parameters<typeof execute>) => {
+						const finish = observe?.(name);
 						try {
 							const result: unknown = execute(...args);
 							return isStream(result)
-								? checkedStream(result)
-								: Promise.resolve(result).then(checkToolOutput, (error: unknown) => {
-										throw safeToolError(error);
-									});
+								? checkedStream(result, finish)
+								: Promise.resolve(result)
+										.then(checkToolOutput)
+										.then(
+											(output) => {
+												finish?.(true);
+												return output;
+											},
+											(error: unknown) => {
+												finish?.(false);
+												throw safeToolError(error);
+											},
+										);
 						} catch (error) {
+							finish?.(false);
 							throw safeToolError(error);
 						}
 					},
