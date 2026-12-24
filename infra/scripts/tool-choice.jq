@@ -41,6 +41,11 @@ map(select(
   assertion, provider: (.provider | map(diagnostic))
 } + (if memory then {recalled} elif skill then {loaded, isolated}
 elif delegation then {delegated, scoped, childResult, completions} elif correction then {
+  phase: (if (.phase | IN("write", "read")) then .phase else null end),
+  answerFailure: (if .assertion == "answer" and
+    (.answerFailure | IN("no-reply", "delivery-pending", "sync", "multiple-replies", "invalid-reply",
+                          "empty", "extra-text", "wrong-ack", "stale", "wrong-signal", "wrong-citation",
+                          "missing-citation", "format")) then .answerFailure else null end),
   operation: (if (.operation | IN("codemode", "discovery", "error", "other")) then .operation else null end),
   writes: (if (.writes | type == "object" and (.remembered | count) and (.deprecated | count))
            then (.writes | {remembered, deprecated}) else null end)
