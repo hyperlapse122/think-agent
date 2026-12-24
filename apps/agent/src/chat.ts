@@ -144,7 +144,7 @@ function scanCompaction(messages: Array<SessionMessage>) {
 /** The conversation that the Assistant holds itself. It always exists. */
 export const MAIN = "main";
 
-export type BackgroundTurn = { origin: "monitor" } | ScheduledReport;
+export type BackgroundTurn = { origin: "monitor" | "delegate_files" } | ScheduledReport;
 
 /** The prompt's context blocks whose text comes from the shared tools. */
 export type Blocks = Record<"codemode" | "second_brain" | "skills", string>;
@@ -481,8 +481,12 @@ export abstract class Chat extends Think<Env> {
 			(typeof latest.content === "string"
 				? requestsTaskList(latest.content)
 				: latest.content.some((part) => part.type === "text" && requestsTaskList(part.text)));
-		const turnTools = guardWorkspaceOutputs(tools);
+		const deliveryOnly =
+			requestId?.startsWith("delegate:") &&
+			(await this.inspectSubmission(requestId))?.metadata?.origin === "delegate_files";
+		const turnTools = deliveryOnly ? {} : guardWorkspaceOutputs(tools);
 		if (
+			!deliveryOnly &&
 			requestId &&
 			(wantsTaskList || this.taskList.hasOpenItems()) &&
 			(await hub.taskListAllowed(this.conversation, requestId))
@@ -495,6 +499,7 @@ export abstract class Chat extends Think<Env> {
 		return {
 			...(instructions !== system && { instructions }),
 			tools: turnTools,
+			...(deliveryOnly && { activeTools: [] }),
 			model: createModel(this.env, this.meter(), selection),
 			maxOutputTokens: 16_000,
 			maxSteps: MAX_STEPS,

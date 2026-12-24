@@ -1,0 +1,75 @@
+import type { Workspace } from "@cloudflare/computer";
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { learningRefusal } from "./learn.ts";
+
+export const WORKSPACE_READ = "workspace_read";
+export const FILE_SELECTION_REJECTED =
+	"The workspace file selection is unavailable. Send a new private /delegate_files command with current files.";
+const MAX_FILE_BYTES = 8192;
+
+export const workspacePath = z
+	.string()
+	.max(512)
+	.refine((path) => {
+		const parts = path.split("/");
+		return (
+			parts[0] === "" &&
+			parts[1] === "workspace" &&
+			parts.length >= 3 &&
+			parts.slice(2).every((part) => part && !part.startsWith(".")) &&
+			!/[\\%\p{Cc}\p{Cf}]/u.test(path) &&
+			!/\/(?:credentials?|secrets?|passwords?|tokens?|private[-_]keys?)(?:[./_-]|$)/iu.test(path) &&
+			/\.(?:md|txt)$/iu.test(path)
+		);
+	});
+
+export const workspaceFilePaths = z
+	.array(workspacePath)
+	.max(4)
+	.refine((paths) => new Set(paths).size === paths.length);
+
+export const fileSelectionSchema = z.object({
+	epoch: z.string(),
+	request: z.string(),
+	files: z
+		.array(z.object({ path: workspacePath, revision: z.string() }))
+		.min(1)
+		.max(4),
+});
+export type FileSelection = z.infer<typeof fileSelectionSchema>;
+
+export function readWorkspaceFile(workspace: Workspace, env: Env, path: string) {
+	if (!workspacePath.safeParse(path).success || learningRefusal(path, env)) {
+		return;
+	}
+	try {
+		const fs = workspace.provider();
+		let directory = "";
+		for (const part of path.slice(1).split("/").slice(0, -1)) {
+			directory += "/" + part;
+			if (!fs.lstatSync(directory).isDirectory()) {
+				return;
+			}
+		}
+		const stat = fs.lstatSync(path);
+		if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_FILE_BYTES) {
+			return;
+		}
+		const bytes = fs.readRangeSync(path, 0, MAX_FILE_BYTES + 1);
+		if (bytes.byteLength > MAX_FILE_BYTES) {
+			return;
+		}
+		const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+		if (/\p{Cc}/u.test(text.replaceAll(/[\t\r\n]/gu, "")) || learningRefusal(text, env)) {
+			return;
+		}
+		const revision = createHash("sha256")
+			.update(JSON.stringify([stat.ino, stat.ctimeMs, stat.mtimeMs]))
+			.update(bytes)
+			.digest("hex");
+		return { text, revision };
+	} catch {
+		return;
+	}
+}

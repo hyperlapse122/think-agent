@@ -22,6 +22,7 @@ import commands from "./commands.json";
 import { Conversation } from "./conversation.ts";
 import { Conversations } from "./conversations.ts";
 import { filterCredentialText } from "./credential-filter.ts";
+import { readWorkspaceFile } from "./delegate-files.ts";
 import { Delegate, Delegations, SKILL_REJECTED } from "./delegate.ts";
 import type { Caller } from "./delegate.ts";
 import { Deliveries } from "./deliveries.ts";
@@ -160,6 +161,8 @@ export class Assistant extends Chat implements Hub {
 	private readonly delegations = new Delegations(this.ctx.storage.sql, {
 		grants: this.grants,
 		skills: this.skills,
+		readFile: (path) => readWorkspaceFile(this.workspace, this.env, path),
+		fileTransaction: (write) => this.ctx.storage.transactionSync(write),
 		availableTools: async (names) =>
 			Object.keys(await bindDelegateTools({ env: this.env, grants: this.grants }, names)),
 		prepare: async () => {
@@ -175,7 +178,7 @@ export class Assistant extends Chat implements Hub {
 		selectModel: () => this.models.resolveDelegation(),
 		selectTaskModel: (base, pick) => this.models.resolveDelegatedTask(base, pick),
 		start: async (run, parent, input) => {
-			if (input.prior && !this.runs.get(parent)) {
+			if ((input.prior || input.ownerCommand) && !this.runs.get(parent)) {
 				this.runs.start(parent, "chat");
 				this.runs.finish(parent, "completed");
 			}
@@ -200,14 +203,18 @@ export class Assistant extends Chat implements Hub {
 				return null;
 			}
 		},
-		combine: async (conversation, work, prompt) => {
+		combine: async (conversation, work, prompt, filesSelected) => {
 			const epoch = this.approvals.mcpEpoch(conversation);
 			if (epoch === undefined || !this.conversations.has(conversation)) {
 				return;
 			}
 			const chat = await this.open(conversation);
 			if (this.conversations.has(conversation) && epoch === this.approvals.mcpEpoch(conversation)) {
-				await chat.startTurn(`delegate:${work}`, prompt);
+				await chat.startTurn(
+					`delegate:${work}`,
+					prompt,
+					filesSelected ? { origin: "delegate_files" } : undefined,
+				);
 			}
 		},
 	});
@@ -603,6 +610,9 @@ export class Assistant extends Chat implements Hub {
 		if (!direct && text && /^\/continue(?:\s|$)/u.test(text)) {
 			return "Type /continue in your private chat to approve a follow-up.";
 		}
+		if (!direct && text && /^\/delegate_files(?:\s|$)/u.test(text)) {
+			return "Type /delegate_files in your private chat to select workspace files.";
+		}
 		const reply = await this.menus.input(text, origin, message);
 		if (reply === undefined && text) {
 			this.conversations.title(message, text);
@@ -644,6 +654,20 @@ export class Assistant extends Chat implements Hub {
 					await doctorReport(this.env, this.models, this.servers),
 					"doctor.md",
 				);
+			case "/delegate_files": {
+				if (!message || !/^-?\d+:\d+$/u.test(message)) {
+					return "Send /delegate_files in your private chat.";
+				}
+				const conversation = this.conversations.active();
+				if (action === "revoke" && id && /^[\da-f-]+$/u.test(id) && !position) {
+					return this.delegations.revokeFiles(conversation, id);
+				}
+				return this.delegations.startWithFiles(
+					conversation,
+					message,
+					text.trim().slice(name.length).trim(),
+				);
+			}
 			case "/continue": {
 				const match = /^\/continue\s+([\da-f-]+)\s+([1-9]\d*)\s+([\s\S]+)$/u.exec(text.trim());
 				if (!match || !message || !/^-?\d+:\d+$/u.test(message)) {
@@ -936,7 +960,12 @@ export class Assistant extends Chat implements Hub {
 		this.delegations.snapshotTools(run, names);
 	}
 
+	readDelegationFile(run: string, path: string) {
+		return this.delegations.readFile(run, path);
+	}
+
 	async admitDelegation(run: string, estimate: number) {
+		this.delegations.assertFiles(run);
 		const skill = this.delegations.skillFor(run);
 		if (skill === undefined) {
 			throw new Error(SKILL_REJECTED);

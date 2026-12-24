@@ -23,7 +23,7 @@ A personal agent on Cloudflare Workers, built with [`@cloudflare/think`](https:/
 Ask in plain words. `/model` changes the conversation model, fallback, effort, and models for compaction, delegation, monitors, scheduled reports, and background skill review. `/help` lists the commands. `/status` shows what the agent did and what it cost, and `/stop` stops it. [Operations](docs/operations.md) describes the commands.
 
 - **Reminders and reports.** "Remind me tomorrow at 9 to check the invoice" sends that text. "Every weekday at 08:00, summarize the news on X" runs with all tools. Times repeat in `OWNER_TIME_ZONE`, also through summer time. A run that is more than 24 hours late is skipped.
-- **Delegated research.** The agent hands up to four tasks to agents that work in parallel, search the web and read your notes. The combined result arrives as a new message.
+- **Delegated research.** The agent hands up to four tasks to agents that work in parallel, search the web and read your notes. The combined result arrives as a new message. Owners can also select [workspace files](docs/operations.md#delegate-workspace-files).
 - **Monitors.** "Tell me when this page lists a new release" checks the page every few minutes. The secret iCalendar address of a calendar works too. The model runs only when the page changed. Findings wait until `OWNER_QUIET_HOURS` end.
 - **Browser.** For pages that need clicks, forms or a sign-in, the agent asks for a session of 30 minutes on named domains. See [Operations](docs/operations.md#browser-sessions).
 - **Terminal client.** Follow, continue and stop the `main` conversation outside Telegram. See [Operations](docs/operations.md#terminal-client).
