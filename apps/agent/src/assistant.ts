@@ -71,9 +71,10 @@ import type { MediaUpdate } from "./owner-media.ts";
 import {
 	cancelReminder,
 	dispatchReminder,
+	editReminderText,
 	isReminder,
 	listReminders,
-	RecurringReminders,
+	ReminderState,
 	REMINDER_ID,
 	reminderTools,
 } from "./reminders.ts";
@@ -146,10 +147,7 @@ export class Assistant extends Chat implements Hub {
 	private readonly models = new ModelSettings(this.ctx.storage.kv, this.env);
 	private readonly grants = new UrlGrants(this.ctx.storage.sql);
 	private readonly events = new EventLog(this.ctx.storage.sql);
-	private readonly recurring = new RecurringReminders(
-		this.ctx.storage.kv,
-		this.env.OWNER_TIME_ZONE,
-	);
+	private readonly recurring = new ReminderState(this.ctx.storage, this.env.OWNER_TIME_ZONE);
 	private readonly reminderScheduler: ReminderScheduler = {
 		add: (when, reminder) =>
 			this.schedule(when, "deliverReminder", reminder, {
@@ -637,6 +635,7 @@ export class Assistant extends Chat implements Hub {
 			this.runs,
 			this.deliveries,
 			this.jobs,
+			this.recurring,
 			this.approvals,
 			this.delegations,
 			this.monitors,
@@ -688,8 +687,8 @@ export class Assistant extends Chat implements Hub {
 		if (!direct && text && /^\/delegate_files(?:\s|$)/u.test(text)) {
 			return "Type /delegate_files in your private chat to select workspace files.";
 		}
-		if (!direct && text && /^\/reminders\s+(?:pause|resume|cancel)(?:\s|$)/u.test(text)) {
-			return "Type /reminders pause, resume, or cancel followed by the ID in your private chat.";
+		if (!direct && text && /^\/reminders\s+(?:pause|resume|cancel|edit)(?:\s|$)/u.test(text)) {
+			return "Type /reminders followed by the action in your private chat.";
 		}
 		if (!direct && text) {
 			const id = /^\/approvals\s+\S+\s+(\S+)$/u.exec(text)?.[1];
@@ -848,7 +847,14 @@ export class Assistant extends Chat implements Hub {
 				return action === "grants" && !id ? this.replyOrFile(reply, "mcp-approvals.md") : reply;
 			}
 			case "/reminders":
-				return this.reminderCommand(action, id, position, message);
+				return this.reminderCommand(
+					action,
+					id,
+					action === "edit"
+						? /^\/reminders\s+edit\s+\S+\s+([\s\S]+)$/u.exec(text.trim())?.[1]
+						: position,
+					message,
+				);
 			case "/status":
 				if (action === "jobs") {
 					if (!id || !REMINDER_ID.test(id) || position) {
@@ -1426,21 +1432,23 @@ export class Assistant extends Chat implements Hub {
 					.join("\n");
 			});
 			return this.replyOrFile(
-				[...rows, "Use /reminders pause ID, /reminders resume ID, or /reminders cancel ID."].join(
-					"\n\n",
-				),
+				[
+					...rows,
+					"Use /reminders edit ID TEXT, /reminders pause ID, /reminders resume ID, or /reminders cancel ID.",
+				].join("\n\n"),
 				"reminders.txt",
 			);
 		}
-		if (action !== "pause" && action !== "resume" && action !== "cancel") {
-			return "Use /reminders to list jobs, or add pause ID, resume ID, or cancel ID.";
+		if (action !== "pause" && action !== "resume" && action !== "cancel" && action !== "edit") {
+			return "Use /reminders to list jobs, or add edit ID TEXT, pause ID, resume ID, or cancel ID.";
 		}
-		if (!id || !REMINDER_ID.test(id) || extra) {
-			return `Use /reminders ${action} ID. Find the ID in /reminders.`;
+		const usage = `/reminders ${action} ID${action === "edit" ? " TEXT" : ""}`;
+		if (!id || !REMINDER_ID.test(id) || (action === "edit" ? !extra : extra)) {
+			return `Use ${usage}. Find the ID in /reminders.`;
 		}
 		const sequence = Number(/^-?\d+:(\d+)$/u.exec(message ?? "")?.[1]);
 		if (!Number.isSafeInteger(sequence) || sequence <= 0) {
-			return `Type /reminders ${action} ID in your private chat.`;
+			return `Type ${usage} in your private chat.`;
 		}
 		const missing = "No reminder or scheduled report matches that ID. Check /reminders.";
 		if (action === "cancel") {
@@ -1448,27 +1456,45 @@ export class Assistant extends Chat implements Hub {
 				? `Cancelled ${id}.`
 				: missing;
 		}
-		if (!this.recurring.get(id)) {
-			const schedule = await this.getScheduleById(id);
-			if (!isReminder(schedule)) {
+		return this.recurring.mutate(async () => {
+			const local = this.recurring.get(id);
+			const schedule = local ? undefined : await this.reminderScheduler.get(id);
+			if (!local && !isReminder(schedule)) {
 				return missing;
 			}
-			if (schedule.type !== "cron") {
+			if (action === "edit") {
+				const checked = editReminderText(extra ?? "");
+				if ("error" in checked) {
+					return checked.error;
+				}
+				const due = schedule && schedule.type !== "cron" ? schedule.time * 1000 : undefined;
+				switch (this.recurring.edit(id, checked.text, sequence, due)) {
+					case "superseded":
+						return `A newer edit already updated ${id}. Check /reminders.`;
+					case "replayed":
+						return `This edit was already saved for ${id}.`;
+					case "due":
+						return `${id} is already due. Check /status jobs ${id}.`;
+					case "updated":
+						return `Updated ${id}. Future occurrences will use the new text.`;
+				}
+			}
+			if (schedule && schedule.type !== "cron") {
 				return "Only recurring reminders and reports can be paused or resumed.";
 			}
-		}
-		const pause = action === "pause";
-		const result = this.recurring.setStatus(id, pause ? "paused" : "active", sequence);
-		switch (result) {
-			case "superseded":
-				return `A newer command already set the state of ${id}. Check /reminders.`;
-			case "unchanged":
-				return `${id} is already ${pause ? "paused" : "active"}.`;
-			case "changed":
-				return pause
-					? `Paused ${id}. Use /reminders resume ${id} when you're ready.`
-					: `Resumed ${id}. It will run at its next scheduled time.`;
-		}
+			const pause = action === "pause";
+			const result = this.recurring.setStatus(id, pause ? "paused" : "active", sequence);
+			switch (result) {
+				case "superseded":
+					return `A newer command already set the state of ${id}. Check /reminders.`;
+				case "unchanged":
+					return `${id} is already ${pause ? "paused" : "active"}.`;
+				case "changed":
+					return pause
+						? `Paused ${id}. Use /reminders resume ${id} when you're ready.`
+						: `Resumed ${id}. It will run at its next scheduled time.`;
+			}
+		});
 	}
 
 	// @ts-expect-error -- Think awaits getTools(), but types it as synchronous.
@@ -1580,10 +1606,7 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	async deliverReminder(reminder: Reminder, schedule: ReminderSchedule) {
-		if (
-			(schedule.type === "cron" || reminder.skill) &&
-			!isReminder(await this.getScheduleById(schedule.id))
-		) {
+		if (!isReminder(await this.getScheduleById(schedule.id))) {
 			return;
 		}
 		await this.remind(
@@ -1595,10 +1618,11 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	private remind(id: string, reminder: Reminder, at: number, timing: Timing) {
-		// Admission is synchronous. A pause leaves deliveries and report turns admitted here alone.
+		// Resolve edits and pause state before admitting the occurrence.
 		if (timing !== "one-shot" && !this.recurring.allowsOccurrence(id, at)) {
 			return;
 		}
+		const text = this.recurring.text(id, reminder.text, at);
 		return this.jobs.dispatch(
 			id,
 			at,
@@ -1608,7 +1632,7 @@ export class Assistant extends Chat implements Hub {
 				zone: timing === "wall-clock" ? this.env.OWNER_TIME_ZONE : undefined,
 			},
 			() =>
-				dispatchReminder(id, reminder, at, {
+				dispatchReminder(id, { ...reminder, text }, at, {
 					report: (conversation, run, text, metadata) =>
 						this.startTurnIn(conversation ?? MAIN, run, text, metadata),
 					message: (message) => this.tell(message),

@@ -9,7 +9,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/model` | Choose models for conversations, compaction, delegation, monitors, scheduled reports, and background skill review. Set fallback and effort or restore deployment defaults. |
 | `/status` | Release, deliveries, approvals, monitors, recent runs, and today's model costs and cache hits |
 | `/status jobs ID` | Shows recent occurrences of one reminder or scheduled report |
-| `/reminders [pause ID\|resume ID\|cancel ID]` | Lists reminders and scheduled reports, or changes a job by ID |
+| `/reminders [edit ID TEXT\|pause ID\|resume ID\|cancel ID]` | Lists reminders and scheduled reports, or changes a job by ID |
 | `/status delegates [ID]` | Shows tool history for delegated tasks in the open conversation |
 | `/stop` | Stops the running answers and the delegated tasks of all conversations |
 | `/stop delegate WORK TASK` | Stops one delegated task in the open conversation |
@@ -97,6 +97,16 @@ In `/model`, select **Choose scheduled report model** to pick a model with tool 
 3. Send `/reminders resume ID` to run it again at the next scheduled time. Occurrences due through the moment of resumption are skipped.
 
 Pause and resume keep the job ID, history, report conversation, and attached skill revision. A callback is admitted when it reads the saved pause state immediately before recording the occurrence. A delivery or report admitted before a pause can still finish. Use `/reminders cancel ID` to remove a job, including one that is paused or scheduled to run once.
+
+### Edit a reminder or report
+
+In your private Telegram chat, send `/reminders` to find the job ID. Send `/reminders edit ID TEXT` with the full replacement text. For example, `/reminders edit abc123 Water the basil` replaces the text of reminder `abc123`.
+
+You can edit one-shot jobs before they are due and recurring jobs while they are active or paused. The new text applies to occurrences due after the edit. Delayed occurrences keep the text that applied when they were due, and work already in progress keeps its original text.
+
+The edit keeps the ID, timing, pause state, history, and destination. A report keeps the exact approved skill revision and uses the same permissions and approvals. Use 1 to 3500 characters. Text that fails a credential or instruction scan is rejected.
+
+If you ask to schedule an edited one-shot or UTC cron job again with its original text, the agent shows the current text and how to edit it. If you ask to schedule it with the current text, the agent returns the existing job.
 
 ### Check reminder and report history
 
