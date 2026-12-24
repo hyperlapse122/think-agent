@@ -39,6 +39,10 @@
 		"description": "Review, undo, archive, or restore local skills"
 	},
 	{
+		"command": "learn",
+		"description": "Propose a skill from an HTTPS URL, workspace file, or the open conversation"
+	},
+	{
 		"command": "mcp",
 		"description": "Lists MCP servers. Connect one with add NAME URL, tools NAME and allow NAME TOOL"
 	}

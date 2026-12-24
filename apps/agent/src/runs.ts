@@ -18,7 +18,7 @@ export type RunOrigin =
 	| "approval"
 	| "other";
 export type RunStatus = "running" | "completed" | "error" | "aborted" | "budget";
-export type AuxiliaryPurpose = "compaction" | "capability check";
+export type AuxiliaryPurpose = "compaction" | "capability check" | "skill learning";
 
 export interface ModelUsage {
 	model: string;

@@ -118,6 +118,29 @@ export class Transcript {
 			.one().total;
 	}
 
+	learningText(session: string, maxBytes: number, permitted: (text: string) => boolean) {
+		const selected: Array<string> = [];
+		const encoder = new TextEncoder();
+		let remaining = maxBytes;
+		for (const row of this.sql.exec<Row>(
+			`SELECT ${COLUMNS} FROM cf_agents_session_messages
+			WHERE session_id = ? AND type = 'message' AND role = 'user'
+				AND id NOT LIKE '%:input' AND content_chunks = 0
+				AND length(CAST(content AS BLOB)) <= ?
+			ORDER BY seq DESC LIMIT 24`,
+			session,
+			maxBytes * 2,
+		)) {
+			const text = this.text(row).trim();
+			const size = encoder.encode(text).byteLength + 2;
+			if (text && size <= remaining && permitted(text)) {
+				selected.push(text);
+				remaining -= size;
+			}
+		}
+		return selected.reverse().join("\n\n");
+	}
+
 	/** The whole conversation as Markdown, including what a summary replaced. */
 	markdown(timeZone: string) {
 		const sections = [];

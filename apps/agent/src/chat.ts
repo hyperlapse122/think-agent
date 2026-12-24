@@ -19,6 +19,7 @@ import {
 	blockedInstructionFields,
 	INSTRUCTION_BLOCKED,
 } from "./instruction-scan.ts";
+import { LEARN_MAX_BYTES, learningRefusal } from "./learn.ts";
 import { mcpApprovalBinding, mcpCallSchema } from "./mcp.ts";
 import type { McpApprovalBinding, McpCall } from "./mcp.ts";
 import { createModel } from "./model.ts";
@@ -665,6 +666,15 @@ export abstract class Chat extends Think<Env> {
 			messages: this.transcript.count(),
 			turns: (await this.harness.session().pending()).length,
 		};
+	}
+
+	learningText() {
+		const text = this.transcript.learningText(
+			this.session.sessionId,
+			LEARN_MAX_BYTES,
+			(entry) => !learningRefusal(entry, this.env),
+		);
+		return learningRefusal(text, this.env) ? "" : text;
 	}
 
 	exportText() {

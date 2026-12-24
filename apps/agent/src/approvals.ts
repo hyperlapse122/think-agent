@@ -292,8 +292,12 @@ export class Approvals {
 		return { text: choice === "reject" ? "Rejected." : "Approved.", row };
 	}
 
+	resetInProgress(conversation: string) {
+		return this.resetting.has(conversation);
+	}
+
 	mcpEpoch(conversation: string) {
-		return this.resetting.has(conversation)
+		return this.resetInProgress(conversation)
 			? undefined
 			: (this.storage.kv.get<string>(`mcp:epoch:${conversation}`) ?? "");
 	}
