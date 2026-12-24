@@ -27,6 +27,7 @@ import type { ModelSelection } from "./model-settings.ts";
 import type { Meter, ModelUsage } from "./runs.ts";
 import { Memory } from "./second-brain.ts";
 import { Soul, soulBlock } from "./soul.ts";
+import { requestsTaskList, TaskList } from "./task-list.ts";
 import { guardWorkspaceOutputs, scanModelToolOutputs } from "./tool-output.ts";
 import { Transcript } from "./transcript.ts";
 
@@ -46,6 +47,7 @@ const INSTRUCTION_TOOLS = new Set([
 	"search_context",
 	"set_context",
 	"memory_admin",
+	"task_list",
 ]);
 
 function scansTool(name: string) {
@@ -65,9 +67,10 @@ function scanSkillSection(text: string) {
 		: text;
 }
 
-function skillCredential(name: string, input: unknown) {
+function toolInputHasCredential(name: string, input: unknown) {
 	return (
-		(name === "skills" || (name === "mcp" && isSkillRead(input))) && containsCredentialFields(input)
+		(name === "task_list" || name === "skills" || (name === "mcp" && isSkillRead(input))) &&
+		containsCredentialFields(input)
 	);
 }
 
@@ -110,7 +113,7 @@ function scanCompaction(messages: Array<SessionMessage>) {
 			return {
 				...part,
 				...(instructionTool &&
-				(blockedInstructionFields(part.input) || skillCredential(name, part.input))
+				(blockedInstructionFields(part.input) || toolInputHasCredential(name, part.input))
 					? { input: {} }
 					: null),
 				...("errorText" in part && containsCredentialFields(part.errorText)
@@ -190,6 +193,7 @@ export interface Hub {
 	): Promise<string>;
 	reportCapability(conversation: string, run: string): Promise<string>;
 	openBrowser(conversation: string, request: BrowserRequest): Promise<string>;
+	taskListAllowed(conversation: string, run: string): Promise<boolean>;
 	/** Writes SOUL.md over the revision `etag`, if the owner started the run. Resolves with the new etag. */
 	saveSoul(
 		conversation: string,
@@ -253,6 +257,7 @@ export abstract class Chat extends Think<Env> {
 	private capabilitySource: string | undefined;
 	private turnModels: { id: string | undefined; selection: ModelSelection } | undefined;
 	private readonly transcript = new Transcript(this.ctx.storage.sql);
+	private readonly taskList = new TaskList(this.ctx.storage.kv);
 
 	/** Charges each model call to the turn it runs for. */
 	private readonly meter: Meter = {
@@ -383,6 +388,7 @@ export abstract class Chat extends Think<Env> {
 	override async beforeTurn({
 		system,
 		tools,
+		messages,
 		requestId,
 		continuation,
 		trigger,
@@ -417,11 +423,28 @@ export abstract class Chat extends Think<Env> {
 			);
 		}
 		const scanned = scanSkillSection(system);
+		const latest = messages.at(-1);
+		const wantsTaskList =
+			latest?.role === "user" &&
+			(typeof latest.content === "string"
+				? requestsTaskList(latest.content)
+				: latest.content.some((part) => part.type === "text" && requestsTaskList(part.text)));
+		const turnTools = guardWorkspaceOutputs(tools);
+		if (
+			requestId &&
+			(wantsTaskList || this.taskList.hasOpenItems()) &&
+			(await hub.taskListAllowed(this.conversation, requestId))
+		) {
+			turnTools.task_list = this.taskList.tool(async () => {
+				const allowed = await hub.taskListAllowed(this.conversation, requestId);
+				return allowed && this.currentRun() === requestId;
+			});
+		}
 		return {
 			...(blockedInstruction(system)
 				? { instructions: this.getSystemPrompt() }
 				: scanned !== system && { instructions: scanned }),
-			tools: guardWorkspaceOutputs(tools),
+			tools: turnTools,
 			model: createModel(this.env, this.meter, selection),
 			maxOutputTokens: 16_000,
 			maxSteps: MAX_STEPS,
@@ -501,7 +524,8 @@ export abstract class Chat extends Think<Env> {
 						if (
 							part.type !== "tool-call" ||
 							!scansTool(part.toolName) ||
-							(!blockedInstructionFields(part.input) && !skillCredential(part.toolName, part.input))
+							(!blockedInstructionFields(part.input) &&
+								!toolInputHasCredential(part.toolName, part.input))
 						) {
 							return part;
 						}
@@ -531,7 +555,7 @@ export abstract class Chat extends Think<Env> {
 	}
 
 	override beforeToolCall({ toolName, input }: Parameters<Think<Env>["beforeToolCall"]>[0]) {
-		if (skillCredential(toolName, input)) {
+		if (toolInputHasCredential(toolName, input)) {
 			return { action: "substitute" as const, input: {}, output: { error: CREDENTIAL_BLOCKED } };
 		}
 		if (toolName === "mcp_ask") {
@@ -584,7 +608,12 @@ export abstract class Chat extends Think<Env> {
 
 	override async clearMessages() {
 		await super.clearMessages();
+		this.taskList.clear();
 		this.memory?.forgetShown();
+	}
+
+	taskProgress() {
+		return this.taskList.progress();
 	}
 
 	/** The actions that wait for the owner. */

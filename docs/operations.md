@@ -10,6 +10,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/status` | Release, deliveries, approvals, monitors, recent runs, and today's model costs and cache hits |
 | `/stop` | Stops the running answers and the delegated tasks of all conversations |
 | `/resume`, `/new`, `/reset`, `/export` | See [Conversations](#conversations) |
+| `/tasks` | See [Task lists](#task-lists) |
 | `/deliveries` | Lists failed and uncertain messages. Add `resend ID` or `dismiss ID` |
 | `/approvals` | Lists open approvals. Add `approve ID` or `reject ID` |
 | `/browser` | See [Browser sessions](#browser-sessions) |
@@ -69,8 +70,9 @@ The agent starts in the conversation `main`. Each conversation has its own messa
 | --- | --- |
 | `/resume` | Lists the conversations and when you last used each |
 | `/new [NAME]` | Starts a new conversation. Use `/resume NAME` to reopen one. A name is one word |
-| `/reset [NAME]` | Says what a reset deletes, with a button that deletes the messages and drops unfinished work |
+| `/reset [NAME]` | Asks you to confirm deletion of the messages and task list. Also drops unfinished work |
 | `/export [NAME]` | Sends the messages as a Markdown file |
+| `/tasks` | Shows progress on the open conversation's task list |
 
 `/reset` and `/export` let you choose a conversation when you leave out the name. The open one is marked. The reset button works once, for 10 minutes, and only on the newest warning. `/reset NAME confirm` resets without a button.
 
@@ -81,6 +83,14 @@ A scheduled report, a monitor or a delegated task answers in the conversation th
 Set `CONVERSATION_RETENTION_DAYS` to delete named conversations that nobody used for so many days. The agent tells you which ones it deleted. It keeps `main`, the open conversation, and one with unfinished work.
 
 A restart can interrupt an answer in a named conversation after its first words arrived. Telegram then shows an apology, and the full answer is only in the conversation. Ask for it again, or use `/export`.
+
+### Task lists
+
+Ask the agent to keep a checklist or task list for multi-step work. In Korean, use `작업 목록` or `체크리스트`. The agent can update an open list when you ask it to continue. Use `/tasks` at any time to see which items are pending, in progress, or done.
+
+Each conversation has one list, with up to 12 items of 160 characters each. Finished items stay visible until you ask the agent to replace or clear the list. The list survives restarts and conversation summaries. A reset or retention deletion clears it.
+
+Only owner-started turns can read or update a list through the assistant. The list tracks progress during those turns. It does not start or schedule work on its own.
 
 ## Character
 
