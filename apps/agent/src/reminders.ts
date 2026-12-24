@@ -90,6 +90,13 @@ export type ReminderSchedule = Schedule<Reminder>;
 type Recurring = Omit<Reminder, "dueAt"> & {
 	schedule: ThinkWallClockSchedule;
 };
+type ReminderControl = {
+	messageId: number;
+	resumedAt?: number;
+	status: "active" | "paused";
+};
+
+export const REMINDER_ID = /^[A-Za-z0-9_-]{1,64}$/u;
 
 export function isReminder(schedule: Schedule<unknown> | undefined): schedule is ReminderSchedule {
 	return schedule?.callback === callback;
@@ -104,7 +111,7 @@ function describe(schedule: ReminderSchedule) {
 	};
 }
 
-type Scheduler = {
+export type ReminderScheduler = {
 	add: (when: Date | string, reminder: Reminder) => Promise<ReminderSchedule>;
 	list: () => Promise<Array<Schedule<unknown>>>;
 	get: (id: string) => Promise<Schedule<unknown> | undefined>;
@@ -113,15 +120,49 @@ type Scheduler = {
 	reschedule: () => Promise<void>;
 };
 
-/** Reminders that repeat at a local time, which cron in UTC can't follow through summer time. */
 export class RecurringReminders {
 	constructor(
 		private kv: SyncKvStorage,
-		private timeZone: string,
+		readonly timeZone: string,
 	) {}
 
 	entries() {
 		return this.kv.get<Record<string, Recurring>>(RECURRING_KEY) ?? {};
+	}
+
+	get(id: string) {
+		const entries = this.entries();
+		return Object.hasOwn(entries, id) ? entries[id] : undefined;
+	}
+
+	private control(id: string) {
+		return this.kv.get<ReminderControl>(`reminder-control:${id}`);
+	}
+
+	status(id: string) {
+		return this.control(id)?.status ?? "active";
+	}
+
+	allowsOccurrence(id: string, at: number) {
+		const control = this.control(id);
+		return control?.status !== "paused" && at > (control?.resumedAt ?? 0);
+	}
+
+	setStatus(id: string, status: ReminderControl["status"], messageId: number) {
+		const previous = this.control(id);
+		if (previous?.messageId === messageId) {
+			return "unchanged";
+		}
+		if (previous && messageId < previous.messageId) {
+			return "superseded";
+		}
+		const changed = status !== (previous?.status ?? "active");
+		const resumedAt =
+			changed && status === "active"
+				? Math.max(Date.now(), previous?.resumedAt ?? 0)
+				: previous?.resumedAt;
+		this.kv.put(`reminder-control:${id}`, { status, messageId, resumedAt });
+		return changed ? "changed" : "unchanged";
 	}
 
 	add(entry: Recurring) {
@@ -135,15 +176,22 @@ export class RecurringReminders {
 	}
 
 	remove(id: string) {
-		const { [id]: removed, ...rest } = this.entries();
-		if (removed) {
-			this.kv.put(RECURRING_KEY, rest);
+		const entries = this.entries();
+		if (!Object.hasOwn(entries, id)) {
+			return false;
 		}
-		return removed !== undefined;
+		delete entries[id];
+		this.kv.put(RECURRING_KEY, entries);
+		this.clearControl(id);
+		return true;
+	}
+
+	clearControl(id: string) {
+		this.kv.delete(`reminder-control:${id}`);
 	}
 
 	schedules(
-		run: (id: string, reminder: Reminder, at: number) => Promise<void>,
+		run: (id: string, reminder: Reminder, at: number) => void | Promise<void>,
 	): ThinkScheduledTasks {
 		return Object.fromEntries(
 			Object.entries(this.entries()).map(([id, { schedule }]) => [
@@ -152,7 +200,7 @@ export class RecurringReminders {
 					schedule,
 					timezone: this.timeZone,
 					handler: async ({ scheduledFor }: { scheduledFor: number }) => {
-						const entry = this.entries()[id];
+						const entry = this.get(id);
 						if (entry) {
 							await run(id, entry, scheduledFor);
 						}
@@ -163,8 +211,47 @@ export class RecurringReminders {
 	}
 }
 
+export async function listReminders(scheduler: ReminderScheduler, recurring: RecurringReminders) {
+	return [
+		...(await scheduler.list()).filter(isReminder).map((schedule) => {
+			const { nextRun, ...entry } = describe(schedule);
+			const status = recurring.status(entry.id);
+			return {
+				...entry,
+				status,
+				...(recurring.allowsOccurrence(entry.id, schedule.time * 1000) && { nextRun }),
+			};
+		}),
+		...Object.entries(recurring.entries()).map(([id, entry]) => ({
+			id,
+			timeZone: recurring.timeZone,
+			...entry,
+			status: recurring.status(id),
+		})),
+	];
+}
+
+export async function cancelReminder(
+	scheduler: ReminderScheduler,
+	recurring: RecurringReminders,
+	id: string,
+) {
+	if (!REMINDER_ID.test(id)) {
+		return false;
+	}
+	if (recurring.remove(id)) {
+		await scheduler.reschedule();
+		return true;
+	}
+	if (isReminder(await scheduler.get(id)) && (await scheduler.cancel(id))) {
+		recurring.clearControl(id);
+		return true;
+	}
+	return false;
+}
+
 export function reminderTools(
-	scheduler: Scheduler,
+	scheduler: ReminderScheduler,
 	recurring: RecurringReminders,
 	timeZone: string,
 	conversation: string,
@@ -230,27 +317,20 @@ export function reminderTools(
 		}),
 		list_reminders: tool({
 			description:
-				"List the owner's upcoming Telegram reminders and reports, including any attached skill name and revision.",
+				"List the owner's Telegram reminders and scheduled reports, including paused jobs and any attached skill name and revision.",
 			inputSchema: z.object({}),
-			execute: async () => [
-				...(await scheduler.list()).filter(isReminder).map(describe),
-				...Object.entries(recurring.entries()).map(([id, entry]) => ({ id, timeZone, ...entry })),
-			],
+			execute: () => listReminders(scheduler, recurring),
 		}),
 		cancel_reminder: tool({
 			description:
-				"Cancel an upcoming reminder or report using its ID only on the owner's explicit request.",
+				"Cancel a reminder or scheduled report, including a paused job, by ID on the owner's explicit request.",
 			inputSchema: z.object({ id: z.string() }),
 			execute: async ({ id }) => {
 				const error = ownerRefusal(access(), "reminders");
 				if (error) {
 					return { error };
 				}
-				if (recurring.remove(id)) {
-					await scheduler.reschedule();
-					return { cancelled: true };
-				}
-				return { cancelled: isReminder(await scheduler.get(id)) && (await scheduler.cancel(id)) };
+				return { cancelled: await cancelReminder(scheduler, recurring, id) };
 			},
 		}),
 	};

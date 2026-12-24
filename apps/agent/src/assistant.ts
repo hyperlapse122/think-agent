@@ -68,10 +68,18 @@ import type { BackgroundModelRun } from "./model-settings.ts";
 import { Monitors, quietUntil } from "./monitors.ts";
 import { MEDIA_DAILY_LIMIT, mediaNotice, prepareMedia } from "./owner-media.ts";
 import type { MediaUpdate } from "./owner-media.ts";
-import { dispatchReminder, isReminder, RecurringReminders, reminderTools } from "./reminders.ts";
+import {
+	cancelReminder,
+	dispatchReminder,
+	isReminder,
+	listReminders,
+	RecurringReminders,
+	REMINDER_ID,
+	reminderTools,
+} from "./reminders.ts";
 import { REPORT_SKILL_FAILURE } from "./report-skill.ts";
 import { statusRelease } from "./release.ts";
-import type { Reminder, ReminderSchedule } from "./reminders.ts";
+import type { Reminder, ReminderSchedule, ReminderScheduler } from "./reminders.ts";
 import { Runs } from "./runs.ts";
 import type { ModelUsage, RunOrigin } from "./runs.ts";
 import { readSecondBrain, secondBrainNamespace } from "./second-brain.ts";
@@ -142,6 +150,17 @@ export class Assistant extends Chat implements Hub {
 		this.ctx.storage.kv,
 		this.env.OWNER_TIME_ZONE,
 	);
+	private readonly reminderScheduler: ReminderScheduler = {
+		add: (when, reminder) =>
+			this.schedule(when, "deliverReminder", reminder, {
+				idempotent: true,
+				retry: { maxAttempts: 3, baseDelayMs: 1000, maxDelayMs: 5000 },
+			}),
+		list: () => this.listSchedules(),
+		get: (id) => this.getScheduleById(id),
+		cancel: (id) => this.cancelSchedule(id),
+		reschedule: () => this.internal_reconcileScheduledTasks(),
+	};
 	private readonly jobs = new JobHistory(this.ctx.storage.sql);
 	private readonly runs = new Runs(
 		this.ctx.storage,
@@ -669,6 +688,9 @@ export class Assistant extends Chat implements Hub {
 		if (!direct && text && /^\/delegate_files(?:\s|$)/u.test(text)) {
 			return "Type /delegate_files in your private chat to select workspace files.";
 		}
+		if (!direct && text && /^\/reminders\s+(?:pause|resume|cancel)(?:\s|$)/u.test(text)) {
+			return "Type /reminders pause, resume, or cancel followed by the ID in your private chat.";
+		}
 		if (!direct && text) {
 			const id = /^\/approvals\s+\S+\s+(\S+)$/u.exec(text)?.[1];
 			if (id && this.approvals.isFileEdit(id)) {
@@ -800,18 +822,20 @@ export class Assistant extends Chat implements Hub {
 				const reply = await this.approvals.ownerCommand(text);
 				return action === "grants" && !id ? this.replyOrFile(reply, "mcp-approvals.md") : reply;
 			}
+			case "/reminders":
+				return this.reminderCommand(action, id, position, message);
 			case "/status":
 				if (action === "jobs") {
-					if (!id || !/^[A-Za-z0-9_-]{1,64}$/u.test(id) || position) {
+					if (!id || !REMINDER_ID.test(id) || position) {
 						return "Use /status jobs ID with the ID of a reminder or scheduled report.";
 					}
-					const entries = this.recurring.entries();
-					const local = entries[id];
-					if (Object.hasOwn(entries, id) && local) {
+					const local = this.recurring.get(id);
+					if (local) {
 						return this.jobs.report(id, {
 							mode: local.mode,
 							timing: "wall-clock",
 							zone: this.env.OWNER_TIME_ZONE,
+							status: this.recurring.status(id),
 						});
 					}
 					const schedule = await this.getScheduleById(id);
@@ -821,7 +845,10 @@ export class Assistant extends Chat implements Hub {
 							? {
 									mode: schedule.payload.mode,
 									timing: schedule.type === "cron" ? "UTC cron" : "one-shot",
-									next: schedule.time * 1000,
+									status: this.recurring.status(id),
+									next: this.recurring.allowsOccurrence(id, schedule.time * 1000)
+										? schedule.time * 1000
+										: undefined,
 								}
 							: undefined,
 					);
@@ -1333,23 +1360,90 @@ export class Assistant extends Chat implements Hub {
 
 	private getReminderTools(conversation: string, access: () => TurnAccess) {
 		return reminderTools(
-			{
-				add: (when, reminder) =>
-					this.schedule(when, "deliverReminder", reminder, {
-						idempotent: true,
-						retry: { maxAttempts: 3, baseDelayMs: 1000, maxDelayMs: 5000 },
-					}),
-				list: () => this.listSchedules(),
-				get: (id) => this.getScheduleById(id),
-				cancel: (id) => this.cancelSchedule(id),
-				reschedule: () => this.internal_reconcileScheduledTasks(),
-			},
+			this.reminderScheduler,
 			this.recurring,
 			this.env.OWNER_TIME_ZONE,
 			conversation,
 			access,
 			this.skills,
 		);
+	}
+
+	private async reminderCommand(
+		action: string | undefined,
+		id: string | undefined,
+		extra: string | undefined,
+		message: string | undefined,
+	) {
+		if (!action || (action === "list" && !id)) {
+			const entries = await listReminders(this.reminderScheduler, this.recurring);
+			if (!entries.length) {
+				return "No reminders or scheduled reports. Ask me to schedule one.";
+			}
+			const rows = entries.map((entry) => {
+				const status = entry.status === "paused" ? "Paused" : "Active";
+				const kind = entry.mode === "report" ? "scheduled report" : "reminder";
+				const text = filterCredentialText(entry.text).replaceAll(/\s+/gu, " ");
+				const preview = text.length > 120 ? `${text.slice(0, 119).toWellFormed()}…` : text;
+				const timing =
+					"schedule" in entry
+						? `${entry.schedule} · ${entry.timeZone}`
+						: entry.cron
+							? `${entry.cron} UTC`
+							: entry.nextRun;
+				return [
+					`${entry.id} · ${status} ${kind}`,
+					preview,
+					timing,
+					entry.skill && `Skill ${entry.skill.name} · ${entry.skill.revision}`,
+				]
+					.filter(Boolean)
+					.join("\n");
+			});
+			return this.replyOrFile(
+				[...rows, "Use /reminders pause ID, /reminders resume ID, or /reminders cancel ID."].join(
+					"\n\n",
+				),
+				"reminders.txt",
+			);
+		}
+		if (action !== "pause" && action !== "resume" && action !== "cancel") {
+			return "Use /reminders to list jobs, or add pause ID, resume ID, or cancel ID.";
+		}
+		if (!id || !REMINDER_ID.test(id) || extra) {
+			return `Use /reminders ${action} ID. Find the ID in /reminders.`;
+		}
+		const sequence = Number(/^-?\d+:(\d+)$/u.exec(message ?? "")?.[1]);
+		if (!Number.isSafeInteger(sequence) || sequence <= 0) {
+			return `Type /reminders ${action} ID in your private chat.`;
+		}
+		const missing = "No reminder or scheduled report matches that ID. Check /reminders.";
+		if (action === "cancel") {
+			return (await cancelReminder(this.reminderScheduler, this.recurring, id))
+				? `Cancelled ${id}.`
+				: missing;
+		}
+		if (!this.recurring.get(id)) {
+			const schedule = await this.getScheduleById(id);
+			if (!isReminder(schedule)) {
+				return missing;
+			}
+			if (schedule.type !== "cron") {
+				return "Only recurring reminders and reports can be paused or resumed.";
+			}
+		}
+		const pause = action === "pause";
+		const result = this.recurring.setStatus(id, pause ? "paused" : "active", sequence);
+		switch (result) {
+			case "superseded":
+				return `A newer command already set the state of ${id}. Check /reminders.`;
+			case "unchanged":
+				return `${id} is already ${pause ? "paused" : "active"}.`;
+			case "changed":
+				return pause
+					? `Paused ${id}. Use /reminders resume ${id} when you're ready.`
+					: `Resumed ${id}. It will run at its next scheduled time.`;
+		}
 	}
 
 	// @ts-expect-error -- Think awaits getTools(), but types it as synchronous.
@@ -1461,7 +1555,10 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	async deliverReminder(reminder: Reminder, schedule: ReminderSchedule) {
-		if (reminder.skill && !(await this.getScheduleById(schedule.id))) {
+		if (
+			(schedule.type === "cron" || reminder.skill) &&
+			!isReminder(await this.getScheduleById(schedule.id))
+		) {
 			return;
 		}
 		await this.remind(
@@ -1473,6 +1570,10 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	private remind(id: string, reminder: Reminder, at: number, timing: Timing) {
+		// Admission is synchronous. A pause leaves deliveries and report turns admitted here alone.
+		if (timing !== "one-shot" && !this.recurring.allowsOccurrence(id, at)) {
+			return;
+		}
 		return this.jobs.dispatch(
 			id,
 			at,

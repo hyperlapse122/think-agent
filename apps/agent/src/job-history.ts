@@ -8,7 +8,13 @@ import type { RunStatus } from "./runs.ts";
 
 export type Timing = "one-shot" | "UTC cron" | "wall-clock";
 type Dispatch = "observed" | "dispatched" | "expired" | "error";
-type Job = { mode: Reminder["mode"]; timing: Timing; zone?: string; next?: number };
+type Job = {
+	mode: Reminder["mode"];
+	timing: Timing;
+	zone?: string;
+	next?: number;
+	status?: "active" | "paused";
+};
 type Occurrence = {
 	due: number;
 	dispatch: Dispatch | null;
@@ -160,12 +166,14 @@ export class JobHistory {
 		if (!active && rows.length === 0) {
 			return "No active job or retained history matches that ID. Check the ID in your reminders and reports.";
 		}
+		const paused = active?.status === "paused";
 		const status = active
-			? `Active ${label(active.mode)} · ${active.timing}${active.zone ? ` · ${active.zone}` : ""}`
+			? `${paused ? "Paused" : "Active"} ${label(active.mode)} · ${active.timing}${active.zone ? ` · ${active.zone}` : ""}`
 			: "No active schedule.";
 		return [
 			`Job ${id}`,
 			status,
+			...(paused ? [`Use /reminders resume ${id} to start it again.`] : []),
 			...(active?.next === undefined ? [] : [`Next due ${new Date(active.next).toISOString()}`]),
 			...(rows.length ? rows.map(formatOccurrence) : ["No recorded occurrences."]),
 		].join("\n\n");
