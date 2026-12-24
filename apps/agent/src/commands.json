@@ -36,7 +36,7 @@
 	},
 	{
 		"command": "skills",
-		"description": "Manages skills with pending, add URL, review ID, approve ID, reject ID or undo REVISION"
+		"description": "Review, undo, archive, or restore local skills"
 	},
 	{
 		"command": "mcp",

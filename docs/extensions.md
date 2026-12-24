@@ -108,7 +108,9 @@ the entire procedure and the references to keep.
 The prompt and skill list show only approved names and descriptions. Reading
 an approved procedure returns its revision ID and reference paths. The
 assistant can then use `read_reference` with that ID and one path to read the
-approved text. An update or undo invalidates the previous ID for new reads.
+approved text. An update, undo, archive, or restore invalidates the previous
+revision ID. A read by name returns the current approved revision. Include a
+revision ID with `read` to require that specific active revision.
 
 To change part of a local skill, ask the assistant to read the active revision
 and propose a `patch` with the skill name, revision, exact text to match,
@@ -129,6 +131,17 @@ identifies the edited target and includes the complete resulting skill.
 - `/skills reject ID` removes a pending proposal.
 - `/skills undo REVISION` takes the current revision ID and restores the previous
   procedure as a fresh revision, or deactivates the first revision.
+- `/skills archive REVISION` hides an active local skill and invalidates its
+  pending proposals. Open `/skills` to archive by name.
+- `/skills archived` lists archived names and their restore IDs.
+- `/skills restore REVISION` restores the approved instructions and references
+  after running the current safety checks. Use the ID from `/skills archived`.
+
+An archived name stays reserved for its approved skill. Restore it before
+proposing or importing an update. The assistant sees archived skills neither in
+its prompt nor through the skills tool. Restore starts a fresh revision history
+for undo. An undo can return to the restored version after a later edit, or
+deactivate the restored version itself.
 
 Only the authenticated owner in a private Telegram chat can use these commands.
 Commands bypass model inference. Approvals and undo persist in the assistant's
@@ -143,6 +156,8 @@ undo successive replacements even when the store cannot accept new proposals.
 If a legacy store was already too full to reserve that space, undo records
 use a separate bounded KV value until the records fit together. The same
 revision count applies, and the original procedures stay in the skill store.
+Archive and restore reuse the skill's revision slot. A bounded set of metadata
+records holds lifecycle changes for full stores without using undo space.
 
 ## When the credential scan blocks a skill
 

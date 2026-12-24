@@ -96,6 +96,38 @@ it("offers commands, cancels prompts and ignores a non-owner", async () => {
 	expect(button(await input("/mcp"), "Add server")).toBeTruthy();
 });
 
+it("archives and restores from the skills menu after a restart", async () => {
+	const sent = fakeTelegram(
+		() =>
+			new Response(
+				"---\nname: dispatch-menu\ndescription: Prepare parcels\n---\nSort the parcels.",
+			),
+	);
+	const review = await input("/skills add https://skills.example.com/SKILL.md");
+	const text = typeof review === "string" ? review : review?.text;
+	const proposal = text?.match(/\/skills approve ([a-f\d-]{36})/u)?.[1];
+	expect(proposal).toBeDefined();
+	await input(`/skills approve ${proposal}`);
+	const archive = button(await input("/skills"), "Archive dispatch-menu");
+	expect(await press(archive)).toMatchObject({
+		text: expect.stringContaining("Archived dispatch-menu."),
+	});
+	const menu = await input("/skills");
+	expect(JSON.stringify(menu)).not.toContain("Archive dispatch-menu");
+	const archived = await press(button(menu, "Archived skills"));
+	const restore = button(archived, "Restore dispatch-menu");
+	await abortAllDurableObjects();
+	expect(await press(restore)).toMatchObject({
+		text: expect.stringContaining("Restored dispatch-menu as revision"),
+	});
+	expect(await press(restore)).toBeUndefined();
+	expect(await press(button(await input("/skills"), "Archived skills"))).toMatchObject({
+		text: "No archived skills.",
+	});
+	expect(model.prompts).toHaveLength(0);
+	expect(sent).toHaveLength(0);
+});
+
 it("offers a choice before a reset and expires unanswered prompts", async () => {
 	fakeTelegram();
 	await input("/resume main");
