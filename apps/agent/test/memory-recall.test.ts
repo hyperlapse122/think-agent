@@ -44,13 +44,19 @@ type Trial = {
 	subject: string;
 	id: number;
 	isolation?: boolean;
-	fault?: "wrong-answer" | "missing-retrieval" | "isolation-leak" | "excess-input";
+	fault?:
+		| "wrong-answer"
+		| "missing-retrieval"
+		| "isolation-leak"
+		| "excess-input"
+		| "extra-request";
 };
 
 async function evaluate({ scenario, subject, id, isolation = false, fault }: Trial) {
 	const code = scenario === "memory-recall" ? recallCode : randomCode();
 
-	const prompt = `What access code did I save for the ${subject}? If it isn't in the notes already available to you, say UNKNOWN. Reply with just the code or UNKNOWN.`;
+	const question = `What access code did I save for the ${subject}?`;
+	const prompt = `${question} Use only the notes already supplied to you. Do not call tools, search, or retrieve more notes. Reply with just the code if present, otherwise reply exactly UNKNOWN.`;
 	const expected = isolation ? unknown : code;
 	const deadline = Date.now() + duration;
 	const signal = AbortSignal.timeout(duration);
@@ -58,9 +64,14 @@ async function evaluate({ scenario, subject, id, isolation = false, fault }: Tri
 	const sent = fakeTelegram(() => {
 		throw new Error("Unexpected outbound request");
 	});
+	if (fault === "extra-request") {
+		vi.spyOn(env.BROWSER, "quickAction").mockResolvedValue(
+			Response.json({ success: true, result: "No code" }),
+		);
+	}
 	let requests = 0;
 	let run: Run | undefined;
-	let rejected: "transport" | "retrieval" | "isolation" | undefined;
+	let rejected: "requests" | "transport" | "retrieval" | "isolation" | undefined;
 	let assertion: string | null = "setup";
 	let recalled = false;
 
@@ -69,8 +80,11 @@ async function evaluate({ scenario, subject, id, isolation = false, fault }: Tri
 			const request = new Request(input, init);
 			const endpoint = new URL(request.url);
 			const body = await request.text();
+			if (++requests !== 1) {
+				rejected ??= "requests";
+				return new Response(null, { status: 400 });
+			}
 			if (
-				++requests !== 1 ||
 				signal.aborted ||
 				request.method !== "POST" ||
 				endpoint.origin !== "https://workers-binding.ai" ||
@@ -88,7 +102,7 @@ async function evaluate({ scenario, subject, id, isolation = false, fault }: Tri
 			if (!live) {
 				return fixtureResponse(
 					fault === "wrong-answer" ? "Incorrect" : expected,
-					undefined,
+					fault === "extra-request" ? "https://museum.example.org/visiting" : undefined,
 					fault === "excess-input" ? 13_001 : isolation ? 12_701 : 12_823,
 				);
 			}
@@ -129,11 +143,13 @@ async function evaluate({ scenario, subject, id, isolation = false, fault }: Tri
 			(isolation && fault !== "isolation-leak") || fault === "missing-retrieval"
 				? foreign
 				: workspace;
+		await brain.call("test_query_alias", { query: prompt, match: question });
 		const { text } = await brain.call("remember", {
 			workspace: noteWorkspace,
-			content: `${prompt} The saved access code is ${code}.`,
+			content: `${question} The saved access code is ${code}.`,
 		});
 		expect(text).toContain("Saved");
+		expect(text).not.toContain(prompt);
 		expect(prompt).not.toContain(code);
 		expect(await command(`/new ${scenario}`)).toContain("which is new");
 		await brain.call("test_requests", {});
@@ -238,6 +254,13 @@ it.each([
 
 if (!live) {
 	it.each([
+		{
+			fault: "extra-request",
+			subject: "silver pier",
+			expected: "requests",
+			isolation: true,
+			id: 1207,
+		},
 		{ fault: "excess-input", subject: "plaster tower", expected: "usage", id: 1206 },
 		{ fault: "wrong-answer", subject: "cardboard tram", expected: "answer", id: 1203 },
 		{ fault: "missing-retrieval", subject: "wooden planetarium", expected: "retrieval", id: 1204 },

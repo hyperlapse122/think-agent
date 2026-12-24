@@ -46,6 +46,7 @@ const catalog = {
 };
 
 const notes = [];
+const queryAliases = new Map();
 let unavailable = false;
 let recallFails = false;
 let requests = [];
@@ -82,6 +83,10 @@ export class ThinkAgentEntrypoint extends WorkerEntrypoint {
 			recallFails = input.recall ?? false;
 			return { text: "" };
 		}
+		if (name === "test_query_alias") {
+			queryAliases.set(input.query, input.match);
+			return { text: "" };
+		}
 		if (name === "test_requests") {
 			const text = JSON.stringify(requests);
 			requests = [];
@@ -113,10 +118,11 @@ export class ThinkAgentEntrypoint extends WorkerEntrypoint {
 			};
 		}
 		if (name === "recall") {
+			const query = queryAliases.get(input.query) ?? input.query;
 			const found = notes.filter(
 				(note) =>
 					(!input.workspace || note.workspace === input.workspace) &&
-					note.content.toLowerCase().includes(input.query.toLowerCase()),
+					note.content.toLowerCase().includes(query.toLowerCase()),
 			);
 			return {
 				text:
