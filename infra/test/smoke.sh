@@ -30,15 +30,18 @@ case "$*" in
 	if [[ $* == *'-X GET'* ]]; then
 		[[ ! -s $attempts ]]
 		echo get >>"$MOCK_DIR/reads"
+		read_count=$(wc -l <"$MOCK_DIR/reads")
+		[[ $* == *"--max-time $((35 - 2 * (read_count - 1))) "* ]]
 		case ${READINESS:-ready} in
-			transient) if [[ $(wc -l <"$MOCK_DIR/reads") == 1 ]]; then printf '{"release":"test-sha","readiness":"skew"}\n200'; exit 0; fi ;;
+			transient) if ((read_count <= ${SKEW_READS:-1})); then printf '{"release":"test-sha","readiness":"skew"}\n200'; exit 0; fi ;;
 			skew) printf '{"release":"test-sha","readiness":"skew"}\n200'; exit 0 ;;
-			worker) if [[ $(wc -l <"$MOCK_DIR/reads") == 1 ]]; then printf '\n412'; exit 0; fi ;;
+			worker) if ((read_count == 1)); then printf '\n412'; exit 0; fi ;;
 			wrong) printf '{"release":"old","readiness":"ready"}\n200'; exit 0 ;;
 			extra) printf '{"release":"test-sha","readiness":"skew","error":"private detail"}\n200'; exit 0 ;;
 			multiple) printf '{"release":"test-sha","readiness":"ready"}\nnull\n200'; exit 0 ;;
+			transport) exit 7 ;;
 			timeout) exit 28 ;;
-			401|404|412|503|200) printf 'private detail\n%s' "$READINESS"; exit 0 ;;
+			401|403|404|412|503|200) printf 'private detail\n%s' "$READINESS"; exit 0 ;;
 		esac
 		printf '{"release":"test-sha","readiness":"ready"}\n200'
 		exit 0
@@ -166,8 +169,14 @@ case "$*" in
 	;;
 esac
 MOCK
-printf '#!/usr/bin/env bash\nexit 0\n' >"$mock_dir/sleep"
-chmod +x "$mock_dir/curl" "$mock_dir/sleep"
+chmod +x "$mock_dir/curl"
+cat >"$mock_dir/clock" <<'MOCK'
+unset SECONDS
+SECONDS=0
+sleep() {
+	SECONDS=$((SECONDS + $1))
+}
+MOCK
 export attempts="$mock_dir/attempts"
 export MOCK_DIR="$mock_dir"
 export checkpoint_attempts="$mock_dir/checkpoints-attempts"
@@ -200,7 +209,7 @@ run_smoke() {
 	: >"$MOCK_DIR/events-attempts"
 	: >"$MOCK_DIR/skills-attempts"
 	: >"$GITHUB_STEP_SUMMARY"
-	WEBHOOK_INFO=$1 bash "$smoke" "$origin" test-sha
+	BASH_ENV="$mock_dir/clock" WEBHOOK_INFO=$1 bash "$smoke" "$origin" test-sha
 }
 
 expect_success() {
@@ -286,10 +295,21 @@ for state in transient worker; do
 	READINESS=$state expect_success "$state" "$healthy"
 	[[ $(wc -l <"$MOCK_DIR/reads") == 2 && $(wc -l <"$attempts") == 1 ]]
 done
-for state in wrong extra multiple timeout 401 404 412 503 200 skew; do
-	READINESS=$state expect_failure "$state" "$healthy" 'Smoke object readiness'
+READINESS=transient SKEW_READS=17 expect_success 'Ready on the last poll' "$healthy"
+[[ $(wc -l <"$MOCK_DIR/reads") == 18 && $(wc -l <"$attempts") == 1 ]]
+for state in wrong extra multiple timeout transport 401 403 404 412 503 200 skew; do
 	count=1
-	if [[ $state == skew ]]; then count=6; fi
+	elapsed=0
+	case $state in
+		skew) reason=skew_deadline; count=18; elapsed=34 ;;
+		timeout|transport) reason=transport ;;
+		401|403) reason=auth ;;
+		404) reason=http ;;
+		503) reason=unavailable ;;
+		*) reason=malformed ;;
+	esac
+	READINESS=$state expect_failure "$state" "$healthy" \
+		"Smoke object readiness verification failed (reason=$reason elapsed=${elapsed}s attempts=$count)"
 	[[ $(wc -l <"$MOCK_DIR/reads") == "$count" ]]
 	[[ ! -s $attempts && ! -s $checkpoint_attempts && ! -s $GITHUB_STEP_SUMMARY ]]
 done
