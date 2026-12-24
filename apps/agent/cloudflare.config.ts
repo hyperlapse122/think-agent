@@ -62,6 +62,7 @@ export default defineConfig({
 			),
 			RUN_TOKEN_BUDGET: bindings.text(String(settings.RUN_TOKEN_BUDGET)),
 			DAILY_TOKEN_BUDGET: bindings.text(String(settings.DAILY_TOKEN_BUDGET)),
+			SKILL_REVIEW_TOKEN_BUDGET: bindings.text(String(settings.SKILL_REVIEW_TOKEN_BUDGET)),
 			MODEL_PRICES: bindings.json(settings.MODEL_PRICES),
 			WEB_SEARCH_FALLBACK: bindings.text(settings.WEB_SEARCH_FALLBACK ?? ""),
 			CONVERSATION_RETENTION_DAYS: bindings.text(

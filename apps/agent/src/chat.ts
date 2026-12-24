@@ -19,7 +19,7 @@ import {
 	blockedInstructionFields,
 	INSTRUCTION_BLOCKED,
 } from "./instruction-scan.ts";
-import { readLearningTranscript } from "./learn.ts";
+import { readLearningTranscript, SKILL_REVIEW_MAX_BYTES } from "./learn.ts";
 import { mcpApprovalBinding, mcpCallSchema } from "./mcp.ts";
 import type { McpApprovalBinding, McpCall } from "./mcp.ts";
 import { createModel } from "./model.ts";
@@ -156,6 +156,7 @@ export interface EndedTurn {
 	error?: string;
 	text: string;
 	waiting: Array<Waiting>;
+	reviewReply?: string;
 }
 
 export interface SharedTools {
@@ -635,8 +636,24 @@ export abstract class Chat extends Think<Env> {
 		}
 	}
 
-	override async onChatResponse({ message, requestId, status, error }: ChatResponse) {
+	override async onChatResponse({ message, requestId, status, error, continuation }: ChatResponse) {
 		const waiting = await this.waiting();
+		const text = finalText(message);
+		const reviewReply =
+			Number(this.env.SKILL_REVIEW_TOKEN_BUDGET) > 0 &&
+			status === "completed" &&
+			!continuation &&
+			text &&
+			message.parts.at(-1)?.type === "text" &&
+			message.parts.some(({ type }) => type.startsWith("tool-") || type === "dynamic-tool") &&
+			message.parts.every((part) =>
+				"toolCallId" in part
+					? part.state === "output-available" &&
+						!(typeof part.output === "object" && part.output !== null && "error" in part.output)
+					: true,
+			)
+				? message.id
+				: undefined;
 		await (
 			await this.hub()
 		).endTurn({
@@ -644,8 +661,9 @@ export abstract class Chat extends Think<Env> {
 			requestId,
 			status,
 			error,
-			text: finalText(message),
+			text,
 			waiting,
+			reviewReply,
 		});
 		// A turn that waits for the owner goes on later, and must find its prompt unchanged.
 		if (!waiting.some(({ run }) => run === requestId)) {
@@ -731,6 +749,10 @@ export abstract class Chat extends Think<Env> {
 
 	learningText() {
 		return readLearningTranscript(this.transcript, this.session.sessionId, this.env);
+	}
+
+	reviewRequest(reply: string) {
+		return this.transcript.reviewRequest(this.session.sessionId, reply, SKILL_REVIEW_MAX_BYTES);
 	}
 
 	exportText() {

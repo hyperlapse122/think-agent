@@ -67,6 +67,7 @@ const schema = z.object({
 	SECOND_BRAIN_WORKER: z.string().default("second-brain"),
 	RUN_TOKEN_BUDGET: z.coerce.number().int().positive().default(1_000_000),
 	DAILY_TOKEN_BUDGET: z.coerce.number().int().positive().default(5_000_000),
+	SKILL_REVIEW_TOKEN_BUDGET: z.coerce.number().int().nonnegative().default(0),
 	MODEL_PRICES: z
 		.string()
 		.default("{}")

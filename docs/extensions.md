@@ -92,6 +92,23 @@ The MCP files extension isn't supported. It is an experimental draft that no SDK
 
 ## Review skill changes in Telegram
 
+Set `SKILL_REVIEW_TOKEN_BUDGET` to a positive number to opt into background
+review. The default is zero. After a direct owner turn that completes tool work
+and gives a final answer, the reviewer can draft one reusable procedure from
+the request and answer. It checks both for credentials and unsafe instructions,
+and puts new proposals in `/skills pending`. Use `/skills approve ID` to make
+the skill available or `/skills reject ID` to discard it.
+
+The review uses the current primary model with no tools, retries, or fallback.
+It runs alongside reply delivery. Only one review can run at a time. Turns
+that finish while the reviewer is busy are skipped. The separate token budget
+is cumulative across days and deployments and counts input and output tokens
+in full. The reviewer reserves capacity before each call and keeps that charge
+if usage is missing. The ordinary daily and per-run limits also apply.
+Stopping or resetting a conversation cancels its review. An interrupted review
+is skipped on restart. It uses the existing conversation store and saves only
+review bookkeeping and proposals.
+
 The prompt names the active skills. The assistant can use `skills` to read one on demand,
 or propose a complete replacement or partial edit with a reason. Ask it to propose an
 improvement after testing a workflow. Store durable user facts, preferences,

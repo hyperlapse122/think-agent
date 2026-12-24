@@ -118,6 +118,23 @@ export class Transcript {
 			.one().total;
 	}
 
+	reviewRequest(session: string, reply: string, maxBytes: number) {
+		const [row] = this.sql
+			.exec<Row>(
+				`SELECT request.* FROM cf_agents_session_messages AS answer
+				JOIN cf_agents_session_messages AS request
+					ON request.id = answer.parent_id AND request.session_id = answer.session_id
+				WHERE answer.session_id = ? AND answer.id = ? AND answer.role = 'assistant'
+					AND request.role = 'user' AND request.type = 'message' AND request.content_chunks = 0
+					AND length(CAST(request.content AS BLOB)) <= ?`,
+				session,
+				reply,
+				maxBytes,
+			)
+			.toArray();
+		return row ? this.text(row).trim() : "";
+	}
+
 	learningText(session: string, maxBytes: number, permitted: (text: string) => boolean) {
 		const selected: Array<string> = [];
 		const encoder = new TextEncoder();

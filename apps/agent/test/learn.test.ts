@@ -14,6 +14,15 @@ vi.mock("../src/model.ts", async () => ({
 
 resetFakes();
 
+it("has no background review spend by default after completing tool work", async () => {
+	const sent = fakeTelegram();
+	model.toolCalls.push({ toolName: "skills", input: { request: { operation: "list" } } });
+	await ask(3800, "Review the parcel checklist", sent);
+	expect(model.prompts).toHaveLength(2);
+	expect(model.background).toHaveLength(0);
+	expect(await command("/skills pending")).toBe("No pending proposals.");
+});
+
 const skill = (body: string) =>
 	`---\nname: parcel-check\ndescription: Check parcels\n---\n\n${body}\n`;
 const sourceUrl = "https://skills.example.com/SKILL.md";
