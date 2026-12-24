@@ -15,7 +15,7 @@ import {
 	blockedInstructionFields,
 	INSTRUCTION_BLOCKED,
 } from "./instruction-scan.ts";
-import { mcpAskAction } from "./mcp.ts";
+import { mcpAskAction, mcpCallSchema } from "./mcp.ts";
 import type { McpCall } from "./mcp.ts";
 import { createModel } from "./model.ts";
 import { modelOptions } from "./model-settings.ts";
@@ -124,7 +124,8 @@ export interface Hub {
 	/** Asks the owner about each action once. */
 	askForApprovals(conversation: string, waiting: Array<Waiting>): Promise<void>;
 	tell(message: Outgoing): Promise<boolean>;
-	callMcp(call: McpCall): Promise<string>;
+	mcpTarget(call: McpCall): Promise<string>;
+	callMcp(call: McpCall, target: string): Promise<string>;
 	reportCapability(conversation: string, run: string): Promise<string>;
 	openBrowser(conversation: string, request: BrowserRequest): Promise<string>;
 	/** Writes SOUL.md over the revision `etag`, if the owner started the run. Resolves with the new etag. */
@@ -299,7 +300,10 @@ export abstract class Chat extends Think<Env> {
 			browser_open: browserOpenAction(async (request) =>
 				(await this.hub()).openBrowser(this.conversation, request),
 			),
-			mcp_ask: mcpAskAction(async (call) => (await this.hub()).callMcp(call)),
+			mcp_ask: mcpAskAction(
+				async (call) => (await this.hub()).mcpTarget(call),
+				async (call, target) => (await this.hub()).callMcp(call, target),
+			),
 			...(brain && { memory_admin: memoryAdminAction(brain) }),
 		};
 	}
@@ -456,6 +460,13 @@ export abstract class Chat extends Think<Env> {
 		return changed ? { messages: scanned } : undefined;
 	}
 
+	override beforeToolCall({ toolName, input }: Parameters<Think<Env>["beforeToolCall"]>[0]) {
+		if (toolName === "mcp_ask") {
+			// Think keeps the original input in model history. Give the approval hook its own copy.
+			return { action: "allow" as const, input: mcpCallSchema.parse(input) };
+		}
+	}
+
 	override async afterToolCall({
 		requestId,
 		toolName,
@@ -510,7 +521,11 @@ export abstract class Chat extends Think<Env> {
 			run: descriptor.requestId,
 			action: descriptor.action,
 			summary: descriptor.summary,
-			input: JSON.stringify(descriptor.input, null, 2),
+			input: JSON.stringify(
+				descriptor.action === "mcp_ask" ? mcpCallSchema.parse(descriptor.input) : descriptor.input,
+				null,
+				2,
+			),
 		}));
 	}
 

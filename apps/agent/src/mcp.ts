@@ -39,9 +39,9 @@ const serverName = z.string().regex(/^[a-z][a-z0-9-]{0,29}$/u);
 /** Whether a tool runs at once or only after the owner approved the call. */
 type Mode = "ask" | "auto";
 /** The hash stands for the definition that the owner saw, so a changed tool is off again. */
-type Permissions = Record<string, { mode: Mode; hash: string }>;
+type Permissions = Record<string, { mode: Mode; hash: string; grant?: string }>;
 type Version = { url: string; tools: Permissions; skills?: ApprovedSkills; scope?: string };
-type Entry = Version & { disabled?: true; previous?: Version };
+type Entry = Version & { generation?: string; disabled?: true; previous?: Version };
 type Offered = ReturnType<MCPClientManager["listTools"]>[number];
 
 export interface McpHost {
@@ -62,14 +62,14 @@ function hashOf({ description, inputSchema }: Offered) {
 		.digest("hex");
 }
 
-const callSchema = z.object({
+export const mcpCallSchema = z.object({
 	server: serverName,
 	tool: z.string().min(1).max(128),
 	input: z
 		.record(z.string(), z.json())
 		.refine((input) => JSON.stringify(input).length <= MAX_INPUT_CHARS, "Input too long"),
 });
-export type McpCall = z.infer<typeof callSchema>;
+export type McpCall = z.infer<typeof mcpCallSchema>;
 
 const readSkillSchema = z.object({
 	server: serverName,
@@ -88,18 +88,30 @@ function signInNeeded(server: string) {
 	);
 }
 
-export function mcpAskAction(run: (call: McpCall) => Promise<string>) {
+const binding = z.object({ decision: z.uuid(), target: z.string().min(1) });
+
+export function mcpAskAction(
+	targetFor: (call: McpCall) => Promise<string>,
+	run: (call: McpCall, target: string) => Promise<string>,
+) {
 	return action({
 		description:
 			"Run an MCP tool whose mode is ask. The turn pauses until the owner decides in Telegram.",
-		inputSchema: callSchema,
+		inputSchema: mcpCallSchema,
 		kind: "durable-pause",
-		approval: true,
+		// Think parks this validated input with the decision and resumes it without reauthorizing.
+		// Only this hook adds the binding. The model schema strips unknown fields.
+		approval: async ({ input }) => {
+			const target = await targetFor(input);
+			Object.assign(input, { decision: crypto.randomUUID(), target });
+			return true;
+		},
+		idempotencyKey: ({ input }) => binding.parse(input).decision,
 		approvalRisk: "high",
 		approvalSummary: "Call a connected service",
 		// Longer than the call itself, whose result would otherwise be lost while it still ran.
 		timeoutMs: CONNECT_MS + CALL_MS + 5000,
-		execute: run,
+		execute: (call) => run(call, binding.parse(call).target),
 	});
 }
 
@@ -219,7 +231,47 @@ export class McpServers {
 		);
 	}
 
-	private async call({ server, tool: name, input }: McpCall, allowed: Array<Mode>) {
+	async approvalTarget(call: McpCall) {
+		await this.host.mcp.waitForConnections({ timeout: CONNECT_MS });
+		return this.currentTarget(call);
+	}
+
+	private currentTarget({ server, tool, input }: McpCall) {
+		const entry = this.entries()[server];
+		const permission = entry?.tools[tool];
+		const registered = this.host.mcp.listServers().find(({ id }) => id === server);
+		const offered = this.offered(server).find(({ name }) => name === tool);
+		if (
+			!entry ||
+			entry.disabled ||
+			!permission ||
+			registered?.server_url !== entry.url ||
+			!offered ||
+			hashOf(offered) !== permission.hash
+		) {
+			throw new Error("The MCP tool is unavailable or has changed. Request a new approval.");
+		}
+		return createHash("sha256")
+			.update(
+				JSON.stringify([
+					server,
+					entry.url,
+					entry.scope,
+					entry.generation,
+					tool,
+					permission.hash,
+					permission.grant,
+					input,
+				]),
+			)
+			.digest("hex");
+	}
+
+	private async call(
+		{ server, tool: name, input }: McpCall,
+		allowed: Array<Mode>,
+		target?: string,
+	) {
 		const found = (await this.usable()).find(
 			({ offered }) => offered.serverId === server && offered.name === name,
 		);
@@ -234,6 +286,9 @@ export class McpServers {
 		}
 		if (!allowed.includes(found.mode)) {
 			throw new Error("This tool needs the owner's approval. Call mcp_ask directly.");
+		}
+		if (target !== undefined && target !== this.currentTarget({ server, tool: name, input })) {
+			throw new Error("The MCP approval is stale. Request a new approval.");
 		}
 		const { content, structuredContent, isError } = await this.host.mcp
 			.callTool({ serverId: server, name, arguments: input }, { timeout: CALL_MS })
@@ -329,7 +384,7 @@ export class McpServers {
 			inputSchema: z.object({
 				request: z.union([
 					z.object({ operation: z.literal("list") }),
-					callSchema.extend({ operation: z.literal("call") }),
+					mcpCallSchema.extend({ operation: z.literal("call") }),
 					readSkillSchema.extend({ operation: z.literal("read_skill") }),
 				]),
 			}),
@@ -351,9 +406,11 @@ export class McpServers {
 		});
 	}
 
-	/** Runs a call that the owner approved. */
-	callApproved(call: McpCall) {
-		return this.call(call, ["ask", "auto"]);
+	callApproved(call: McpCall, target: string) {
+		if (!target) {
+			throw new Error("Missing MCP approval. Request a new approval.");
+		}
+		return this.call(call, ["ask", "auto"], target);
 	}
 
 	async ownerCommand(command: string, origin: string): Promise<string> {
@@ -384,7 +441,7 @@ export class McpServers {
 			case "drop":
 				return this.skillCommand(name, entry, verb, value, code);
 			case "disable":
-				this.save(name, { ...entry, disabled: true });
+				this.save(name, { ...entry, generation: crypto.randomUUID(), disabled: true });
 				return `${name} is off.`;
 			case "enable": {
 				const { disabled: _disabled, ...rest } = entry;
@@ -400,7 +457,11 @@ export class McpServers {
 				const { previous, url, tools, skills, scope } = entry;
 				await this.host.removeMcpServer(name);
 				this.kv.delete(refreshKey(name));
-				this.save(name, { ...previous, previous: { url, tools, skills, scope } });
+				this.save(name, {
+					...previous,
+					generation: crypto.randomUUID(),
+					previous: { url, tools, skills, scope },
+				});
 				return this.connect(name, previous.url, origin);
 			}
 			case "remove":
@@ -553,7 +614,12 @@ export class McpServers {
 			tools: {
 				...entry.tools,
 				...Object.fromEntries(
-					chosen.map((offered) => [offered.name, { mode, hash: hashOf(offered) }]),
+					chosen.map((offered) => {
+						const hash = hashOf(offered);
+						const current = entry.tools[offered.name];
+						const grant = current?.hash === hash ? current.grant : crypto.randomUUID();
+						return [offered.name, { mode, hash, grant }];
+					}),
 				),
 			},
 		});

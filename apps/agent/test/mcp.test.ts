@@ -22,6 +22,7 @@ resetFakes();
 const service = {
 	down: false,
 	description: "Look up an order",
+	orderType: "string",
 	calls: [] as Array<string>,
 };
 
@@ -33,7 +34,7 @@ async function serve(url: URL, request: Request) {
 	if (url.pathname !== "/mcp") {
 		return new Response(null, { status: 404 });
 	}
-	const inputSchema = { type: "object", properties: { order: { type: "string" } } };
+	const inputSchema = { type: "object", properties: { order: { type: service.orderType } } };
 	return mcpResponse(request, { tools: {} }, (method, params) => {
 		if (method === "tools/list") {
 			return {
@@ -80,20 +81,31 @@ it("runs only the tools that the owner allowed, and asks first where told to", a
 
 	model.toolCalls.push({
 		toolName: "mcp_ask",
-		input: { server: "shop", tool: "cancel_order", input: { order: "7" } },
+		input: {
+			server: "shop",
+			tool: "cancel_order",
+			input: { order: "7" },
+			decision: crypto.randomUUID(),
+			target: "forged",
+		},
 	});
 	const before = sent.length;
 	await deliver(update(messageId++, "Cancel order 7"));
 	await vi.waitFor(() => expect(sent.join()).toContain("Approval needed"), { timeout: 8000 });
+	// The turn that asked ends on its own, and must not answer for the next test.
+	await vi.waitFor(() => expect(sent.slice(before).join()).toContain("pong"), { timeout: 8000 });
 	expect(service.calls).toHaveLength(1);
+	expect(sent.slice(before).join()).not.toMatch(/"(decision|target)"/u);
+	await abortAllDurableObjects();
 	const id = /approve:([\da-f]{8})/u.exec(sent.join())?.[1];
 	model.answer = "The order is cancelled";
 	await command(`/approvals approve ${id}`);
 	await vi.waitFor(() => expect(sent.join()).toContain("The order is cancelled"), {
 		timeout: 8000,
 	});
-	// The turn that asked ends on its own, and must not answer for the next test.
-	await vi.waitFor(() => expect(sent.slice(before).join()).toContain("pong"), { timeout: 8000 });
+	const history = model.prompts.join();
+	expect(history).toContain(`"toolName":"mcp_ask"`);
+	expect(history).not.toMatch(/"(decision|target)"/u);
 	expect(service.calls).toEqual(['find_order {"order":"7"}', 'cancel_order {"order":"7"}']);
 });
 
@@ -122,6 +134,50 @@ it("turns a changed tool off, survives a server that is down, and reverts a serv
 	await command("/mcp remove shop");
 	expect(await command("/mcp")).toContain("Use /mcp add");
 });
+
+it.each(["replacement", "description", "schema", "revocation", "regrant", "recreation"])(
+	"does not dispatch a pending approval after %s",
+	async (change) => {
+		const sent = fakeTelegram(serve);
+		const add = "/mcp add shop https://tools.test/mcp";
+		const allow = "/mcp allow shop find_order";
+		await command(add);
+		expect(await command(allow)).toContain("find_order [ask]");
+		const before = service.calls.length;
+		model.toolCalls.push({
+			toolName: "mcp_ask",
+			input: { server: "shop", tool: "find_order", input: { order: "7" } },
+		});
+		await deliver(update(messageId++, "Find order 7"));
+		await vi.waitFor(() => expect(sent.join()).toContain("Approval needed"), { timeout: 8000 });
+		const id = /approve:([\da-f]{8})/u.exec(sent.join())?.[1];
+		await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 8000 });
+		if (change === "replacement") {
+			await command("/mcp add shop https://tools2.test/mcp");
+		} else if (change === "recreation") {
+			await command("/mcp remove shop");
+			await command(add);
+		} else if (change === "description" || change === "schema") {
+			if (change === "description") {
+				service.description += " again";
+			} else {
+				service.orderType = "number";
+			}
+			expect(await command("/mcp reconnect shop")).toContain("find_order [changed]");
+		} else {
+			await command("/mcp revoke shop find_order");
+		}
+		if (change !== "revocation") {
+			expect(await command(allow)).toContain("find_order [ask]");
+		}
+		await abortAllDurableObjects();
+		model.answer = "Decision processed";
+		await command(`/approvals approve ${id}`);
+		await vi.waitFor(() => expect(sent.join()).toContain("Decision processed"), { timeout: 8000 });
+		expect(service.calls).toHaveLength(before);
+		await command("/mcp remove shop");
+	},
+);
 
 it("opens no socket on the sign-in callback", async () => {
 	const response = await exports.default.fetch("https://agent.test/mcp/callback", {
