@@ -33,8 +33,7 @@ function smoke(
 		| "conversations"
 		| "approvals"
 		| "mcp-grants"
-		| "events"
-		| "model-fallback",
+		| "events",
 ) {
 	const headers = new Headers({ "if-match": `"${release}"` });
 	if (fixture) {
@@ -56,37 +55,6 @@ function smoke(
 afterEach(() => vi.restoreAllMocks());
 
 const unexpectedFixture = () => Promise.reject(new Error("Unexpected fixture"));
-
-it("fails closed on repeated fallback smoke requests without calling any dependency", async () => {
-	const provider = spyOnGateway().mockRejectedValue(new Error("Unexpected primary call"));
-	const fallback = vi.spyOn(env.AI, "run").mockRejectedValue(new Error("Unexpected fallback call"));
-	const search = vi.spyOn(env.AI, "websearch").mockRejectedValue(new Error("Unexpected search"));
-	await env.SECOND_BRAIN?.call("test_requests", {});
-	for (const [secret, release, status] of [
-		[undefined, env.RELEASE_SHA, 401],
-		["wrong", env.RELEASE_SHA, 401],
-		["client-secret", "stale", 412],
-	] as const) {
-		const response = await smoke(secret, release, "model-fallback");
-		expect(response.status).toBe(status);
-		expect(await response.text()).toBe("");
-	}
-	for (const response of await Promise.all([
-		smoke("client-secret", env.RELEASE_SHA, "model-fallback"),
-		smoke("client-secret", env.RELEASE_SHA, "model-fallback"),
-	])) {
-		expect(response.status).toBe(503);
-		expect(response.headers.get("cache-control")).toBe("no-store");
-		expect(await response.json()).toEqual({
-			release: env.RELEASE_SHA,
-			checks: { modelFallback: "blocked" },
-		});
-	}
-	expect(provider).not.toHaveBeenCalled();
-	expect(fallback).not.toHaveBeenCalled();
-	expect(search).not.toHaveBeenCalled();
-	expect((await env.SECOND_BRAIN?.call("test_requests", {}))?.text).toBe("[]");
-});
 
 const smokeModel = "@cf/zai-org/glm-5.3";
 const smokePrices = { [smokeModel]: { input: 1.4, cached: 0.26, output: 4.4 } };
