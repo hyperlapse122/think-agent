@@ -1,7 +1,7 @@
 import "../src/index.ts";
 import { getAgentByName } from "agents";
 import { runInDurableObject } from "cloudflare:test";
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import commands from "../src/commands.json";
 import { estimateTokens, Runs } from "../src/runs.ts";
@@ -59,6 +59,7 @@ it("reports a run's tools, tokens and missing price without its text", async () 
 	const response = await deliver(update(703, "/status"));
 	expect(response.headers.get("cache-control")).toBe("no-store");
 	const { text } = await response.json<{ text: string }>();
+	expect(text.split("\n")[0]).toBe(`Release ${env.RELEASE_SHA.slice(0, 12)}`);
 	expect(text).toMatch(/chat completed \d+s, 4 tokens, price unknown, ls×1/u);
 	expect(text).toContain("Today: 4 of 5000000 budget tokens");
 	expect(model.prompts).toHaveLength(2);

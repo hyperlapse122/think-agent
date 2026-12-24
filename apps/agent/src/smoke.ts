@@ -1,6 +1,9 @@
 import { createAI } from "agents/models/ai-sdk";
 import { generateText } from "ai";
+import { inspectDoctor } from "./doctor.ts";
+import { diagnosticModelProbes } from "./model-settings.ts";
 import { primaryModel } from "./model.ts";
+import { statusRelease } from "./release.ts";
 import { secretsMatch } from "./telegram.ts";
 import { primarySearch } from "./web.ts";
 
@@ -13,6 +16,11 @@ const fixtureMediaTypes = new Map<string, Fixture>([
 
 const TIMEOUT_MS = 15_000;
 type Status = "ok" | "failed";
+type OptionalStatus = Status | "disabled";
+
+function diagnosticStatus(reachable: boolean | undefined): OptionalStatus {
+	return reachable === undefined ? "disabled" : reachable ? "ok" : "failed";
+}
 
 async function probe(check: () => Promise<boolean>): Promise<Status> {
 	try {
@@ -52,7 +60,32 @@ export async function smokeCheck(
 	if (!release || request.headers.get("if-match") !== `"${release}"`) {
 		return new Response(null, { status: 412, headers });
 	}
-	const fixture = fixtureMediaTypes.get(request.headers.get("accept") ?? "");
+	const accept = request.headers.get("accept") ?? "";
+	if (accept === "application/vnd.think-agent.diagnostics-smoke+json") {
+		const { bindings, secrets, primary, fallback, memory } = await inspectDoctor(
+			env,
+			diagnosticModelProbes(env),
+		);
+		const ok =
+			primary &&
+			bindings.every(({ configured }) => configured) &&
+			secrets.every(({ configured }) => configured) &&
+			memory !== false &&
+			fallback !== false;
+		return Response.json(
+			{
+				release,
+				statusRelease: statusRelease(release),
+				checks: {
+					diagnostics: ok ? "ok" : "failed",
+					memory: diagnosticStatus(memory),
+					fallback: diagnosticStatus(fallback),
+				},
+			},
+			{ status: ok ? 200 : 503, headers },
+		);
+	}
+	const fixture = fixtureMediaTypes.get(accept);
 	if (fixture) {
 		const verdict = await probe(() => runFixture[fixture](release));
 		return Response.json(

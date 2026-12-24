@@ -29,6 +29,27 @@ case "$*" in
 	[[ $* == *'--header @-'* && $* == *"--proto =https"* && $* != *'test-secret'* ]]
 	fixture=
 	case $* in
+		*'Accept: application/vnd.think-agent.diagnostics-smoke+json'*)
+			[[ -s $transcript_attempts ]]
+			checks_status=ok
+			http_status=200
+			status_release='Release test-sha'
+			memory_status=${MOCK_MEMORY:-ok}
+			fallback_status=disabled
+			extra=
+			case ${DIAGNOSTICS_PROBE:-ok} in
+				failed) checks_status=failed; http_status=503 ;;
+				stale) printf '\n412'; exit 0 ;;
+				wrong-status-release) status_release='Release old' ;;
+				wrong-memory) memory_status=disabled ;;
+				wrong-fallback) fallback_status=ok ;;
+				fallback-configured) fallback_status=ok ;;
+				extra-fields) extra=',"detail":"private detail"' ;;
+			esac
+			printf '{"release":"test-sha","statusRelease":"%s","checks":{"diagnostics":"%s","memory":"%s","fallback":"%s"}%s}\n%s' \
+				"$status_release" "$checks_status" "$memory_status" "$fallback_status" "$extra" "$http_status"
+			exit 0
+			;;
 		*'Accept: application/vnd.think-agent.checkpoints-smoke+json'*)
 			fixture=checkpoints
 			verdict=${CHECKPOINT_PROBE:-ok}
@@ -125,7 +146,12 @@ expect_success() {
 		echo "$label should record a release-matched transcript pass" >&2
 		exit 1
 	fi
-	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`" ]]
+	local diagnostics='{"release":"test-sha","checks":{"diagnostics":"ok"}}'
+	if [[ $output != *"Diagnostics smoke: $diagnostics"* ]]; then
+		echo "$label should record a release-matched diagnostics pass" >&2
+		exit 1
+	fi
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`" ]]
 	[[ $(wc -l <"$checkpoint_attempts") == 1 && $(wc -l <"$transcript_attempts") == 1 ]]
 }
 
@@ -173,5 +199,11 @@ for probe in stale wrong-release unexpected-status false-pass extra-fields extra
 	TRANSCRIPT_PROBE=$probe expect_failure "$probe" "$healthy" 'Transcript smoke'
 	[[ $(wc -l <"$transcript_attempts") == 1 ]]
 	[[ $(cat "$GITHUB_STEP_SUMMARY") == "$checkpoint_summary" ]]
+done
+ASSISTANT_FALLBACK_MODEL=@cf/test/fallback DIAGNOSTICS_PROBE=fallback-configured expect_success 'Configured fallback' "$healthy"
+DIAGNOSTICS_PROBE=failed expect_failure 'Diagnostics failed' "$healthy" 'Diagnostics smoke: {"release":"test-sha","checks":{"diagnostics":"failed"}}'
+for probe in stale wrong-status-release wrong-memory wrong-fallback extra-fields; do
+	DIAGNOSTICS_PROBE=$probe expect_failure "$probe" "$healthy" 'Diagnostics smoke'
+	[[ $(cat "$GITHUB_STEP_SUMMARY") != *'Diagnostics smoke'* ]]
 done
 echo 'Deploy smoke checks passed.'

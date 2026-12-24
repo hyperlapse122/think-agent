@@ -80,6 +80,47 @@ export function deploymentModels(env: Env): ModelSelection {
 	};
 }
 
+async function anthropic(env: Env, path: string, params?: URLSearchParams) {
+	const url = new URL(
+		`https://workers-binding.ai/ai-gateway/gateways/${encodeURIComponent(env.AI_GATEWAY_ID)}/anthropic/v1/models${path}`,
+	);
+	if (params) {
+		url.search = params.toString();
+	}
+	const binding = env.AI;
+	if (!hasFetch(binding)) {
+		throw new Error("The AI binding cannot fetch the Anthropic catalog");
+	}
+	const response = await binding.fetch(url.toString(), {
+		method: "GET",
+		headers: { "anthropic-version": "2023-06-01" },
+		signal: AbortSignal.timeout(5000),
+	});
+	if (!response.ok) {
+		throw new Error(`Anthropic model catalog returned ${response.status}`);
+	}
+	return response.json();
+}
+
+export function diagnosticModelProbes(
+	env: Env,
+	primary = env.ASSISTANT_MODEL,
+	fallback = env.ASSISTANT_FALLBACK_MODEL,
+) {
+	return {
+		primary: async () => {
+			const model = claudeModel.parse(await anthropic(env, "/" + encodeURIComponent(primary)));
+			return model.lifecycle !== "retired";
+		},
+		fallback: fallback
+			? async () => {
+					const models = await env.AI.models({ search: fallback, task: "Text Generation" });
+					return models.some(({ name }) => name === fallback);
+				}
+			: undefined,
+	};
+}
+
 export class ModelSettings {
 	private readonly cache = new Map<Provider, { until: number; result: Promise<Catalog> }>();
 
@@ -92,53 +133,20 @@ export class ModelSettings {
 		return preferencesSchema.catch({}).parse(this.kv.get(storageKey));
 	}
 
-	private async anthropic(path: string, params?: URLSearchParams) {
-		const url = new URL(
-			`https://workers-binding.ai/ai-gateway/gateways/${encodeURIComponent(this.env.AI_GATEWAY_ID)}/anthropic/v1/models${path}`,
-		);
-		if (params) {
-			url.search = params.toString();
-		}
-		const binding = this.env.AI;
-		if (!hasFetch(binding)) {
-			throw new Error("The AI binding cannot fetch the Anthropic catalog");
-		}
-		const response = await binding.fetch(url.toString(), {
-			method: "GET",
-			headers: { "anthropic-version": "2023-06-01" },
-			signal: AbortSignal.timeout(5000),
-		});
-		if (!response.ok) {
-			throw new Error(`Anthropic model catalog returned ${response.status}`);
-		}
-		return response.json();
-	}
-
 	diagnosticProbes() {
 		const prefs = this.preferences();
-		const primary = prefs.primary ?? this.env.ASSISTANT_MODEL;
-		const fallback =
-			prefs.fallback === null ? "" : (prefs.fallback ?? this.env.ASSISTANT_FALLBACK_MODEL);
-
-		return {
-			primary: async () => {
-				const model = claudeModel.parse(await this.anthropic("/" + encodeURIComponent(primary)));
-				return model.lifecycle !== "retired";
-			},
-			fallback: fallback
-				? async () => {
-						const models = await this.env.AI.models({ search: fallback, task: "Text Generation" });
-						return models.some(({ name }) => name === fallback);
-					}
-				: undefined,
-		};
+		return diagnosticModelProbes(
+			this.env,
+			prefs.primary,
+			prefs.fallback === null ? "" : prefs.fallback,
+		);
 	}
 
 	private async claudeCatalog() {
 		const models = new Map<string, CatalogModel>();
 		const params = new URLSearchParams({ limit: "100" });
 		for (let page = 0; page < 20; page++) {
-			const data = claudePage.parse(await this.anthropic("", params));
+			const data = claudePage.parse(await anthropic(this.env, "", params));
 			for (const model of data.data) {
 				if (model.lifecycle !== "retired") {
 					models.set(model.id, fromClaude(model));
@@ -263,7 +271,7 @@ export class ModelSettings {
 		}
 		// The deployment ID can be an alias absent from the paginated model list.
 		try {
-			return fromClaude(claudeModel.parse(await this.anthropic("/" + encodeURIComponent(id))));
+			return fromClaude(claudeModel.parse(await anthropic(this.env, "/" + encodeURIComponent(id))));
 		} catch {
 			return undefined;
 		}

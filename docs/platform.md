@@ -162,7 +162,8 @@ and runs a search. These checks send no Telegram message and do not verify
 end-to-end chat delivery.
 
 Set `OWNER_CLIENT_SECRET` and `TELEGRAM_BOT_TOKEN` in the environment. Set
-`MEMORY_ENABLED=false` for a release with memory disabled.
+`MEMORY_ENABLED=false` for a release with memory disabled. Set
+`ASSISTANT_FALLBACK_MODEL` if the deployment configures a Workers AI fallback.
 Run `infra/scripts/smoke.sh "$WORKER_ORIGIN" "$EXPECTED_SHA"` to repeat the
 checks. The script requires Bash, curl and jq. A failed smoke step can mean
 Terraform already changed production. Check the release ID before retrying.
@@ -195,6 +196,14 @@ Deploy runs the transcript probe after the checkpoint probe. The probe writes tw
 The probe uses one fixed `TranscriptSmoke` Durable Object in its own SQLite namespace. It takes no fixture input from requests and uses no owner conversations or external services. The object serializes runs and clears storage after each one. It arms a 60-second cleanup alarm before writing so interrupted runs can be cleared.
 
 To rerun this probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.transcript-smoke+json`. A pass returns HTTP 200 and `{"release":"<release-sha>","checks":{"transcript":"ok"}}`. HTTP 503 reports `transcript: "failed"`. Deploy fails on a failed probe or an invalid response. The job log and step summary record only the verified release and status.
+
+### Diagnostics smoke check
+
+Deploy runs the diagnostics probe after the transcript probe. It uses the same binding, secret, and metadata checks as `/doctor` with the deployment's model settings. It checks Second Brain through its tool catalog. The probe reads no notes, owner settings, chats, or MCP state and makes no model generations.
+
+The authenticated request uses the diagnostics media type and requires the full release SHA in `If-Match`. Deploy checks the response against the SHA already confirmed by health, the release line format used by `/status`, and the expected memory and fallback settings. A failed check or invalid response fails the Deploy step. The job log and step summary record the full release SHA and a single diagnostics verdict.
+
+To rerun the request alone, use the checkpoint command above with `Accept: application/vnd.think-agent.diagnostics-smoke+json`. HTTP 200 reports a pass on the Worker's configuration. HTTP 503 reports a failed check. The response contains `release`, `statusRelease`, and `checks` with `diagnostics`, `memory`, and `fallback` verdicts. The full deploy script also compares the response with deployment expectations.
 
 ### Releases
 

@@ -3,6 +3,7 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { Checkpoints } from "../src/checkpoints.ts";
+import { smokeCheck } from "../src/smoke.ts";
 import { Transcript } from "../src/transcript.ts";
 import { spyOnGateway } from "./harness.ts";
 
@@ -12,7 +13,11 @@ const checks = {
 	search: "ok",
 };
 
-function smoke(secret?: string, release = env.RELEASE_SHA, fixture?: "checkpoints" | "transcript") {
+function smoke(
+	secret?: string,
+	release = env.RELEASE_SHA,
+	fixture?: "checkpoints" | "transcript" | "diagnostics",
+) {
 	const headers = new Headers({ "if-match": `"${release}"` });
 	if (fixture) {
 		headers.set("accept", `application/vnd.think-agent.${fixture}-smoke+json`);
@@ -31,6 +36,120 @@ function smoke(secret?: string, release = env.RELEASE_SHA, fixture?: "checkpoint
 }
 
 afterEach(() => vi.restoreAllMocks());
+
+const unexpectedFixture = () => Promise.reject(new Error("Unexpected fixture"));
+
+it("checks deployed doctor metadata and the status release without reading owner data", async () => {
+	const provider = spyOnGateway().mockImplementation(async () =>
+		Response.json({ id: env.ASSISTANT_MODEL, display_name: "private model label" }),
+	);
+	const search = vi.spyOn(env.AI, "websearch").mockRejectedValue(new Error("Unexpected search"));
+	await env.SECOND_BRAIN?.call("test_requests", {});
+
+	const response = await smoke("client-secret", env.RELEASE_SHA, "diagnostics");
+	expect(response.status).toBe(200);
+	expect(response.headers.get("cache-control")).toBe("no-store");
+	expect(await response.json()).toEqual({
+		release: env.RELEASE_SHA,
+		statusRelease: `Release ${env.RELEASE_SHA.slice(0, 12)}`,
+		checks: { diagnostics: "ok", memory: "ok", fallback: "disabled" },
+	});
+	expect(provider).toHaveBeenCalledExactlyOnceWith(
+		expect.stringContaining("/anthropic/v1/models/"),
+		expect.objectContaining({ method: "GET" }),
+	);
+	expect(search).not.toHaveBeenCalled();
+	expect((await env.SECOND_BRAIN?.call("test_requests", {}))?.text).toBe("[]");
+});
+
+it("rejects unauthorized and stale diagnostics without calling providers", async () => {
+	const provider = spyOnGateway();
+	for (const [secret, release, status] of [
+		[undefined, env.RELEASE_SHA, 401],
+		["wrong", env.RELEASE_SHA, 401],
+		["client-secret", "stale", 412],
+	] as const) {
+		const response = await smoke(secret, release, "diagnostics");
+		expect(response.status).toBe(status);
+		expect(await response.text()).toBe("");
+	}
+	expect(provider).not.toHaveBeenCalled();
+});
+
+it("returns sanitized diagnostic failures for unavailable metadata and memory", async () => {
+	spyOnGateway().mockImplementation(async () => new Response("private detail", { status: 503 }));
+	await env.SECOND_BRAIN?.call("test_outage", { unavailable: true });
+	try {
+		const response = await smoke("client-secret", env.RELEASE_SHA, "diagnostics");
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({
+			release: env.RELEASE_SHA,
+			statusRelease: `Release ${env.RELEASE_SHA.slice(0, 12)}`,
+			checks: { diagnostics: "failed", memory: "failed", fallback: "disabled" },
+		});
+	} finally {
+		await env.SECOND_BRAIN?.call("test_outage", {});
+	}
+});
+
+it.each([
+	{ missing: undefined, listed: true, code: 200, verdict: "ok", fallback: "ok" },
+	{ missing: "BROWSER", listed: true, code: 503, verdict: "failed", fallback: "ok" },
+	{ missing: "TELEGRAM_OWNER_ID", listed: true, code: 503, verdict: "failed", fallback: "ok" },
+	{ missing: undefined, listed: false, code: 503, verdict: "failed", fallback: "failed" },
+])("checks required bindings and configured fallback ($missing, $listed)", async (test) => {
+	const release = "0123456789abcdef0123456789abcdef01234567";
+	const fallbackModel = "@cf/test/fallback";
+	const deployment = {
+		...env,
+		RELEASE_SHA: release,
+		SECOND_BRAIN: undefined,
+		ASSISTANT_FALLBACK_MODEL: fallbackModel,
+	};
+	if (test.missing) {
+		Reflect.deleteProperty(deployment, test.missing);
+	}
+	spyOnGateway().mockImplementation(async () =>
+		Response.json({ id: env.ASSISTANT_MODEL, display_name: "private model label" }),
+	);
+	const models = vi.spyOn(env.AI, "models").mockResolvedValue(
+		test.listed
+			? [
+					{
+						name: fallbackModel,
+						id: "test",
+						source: 1,
+						description: "private fallback label",
+						task: { id: "text", name: "Text Generation", description: "" },
+						tags: [],
+						properties: [],
+					},
+				]
+			: [],
+	);
+	const request = new Request("https://agent.test/owner/smoke", {
+		method: "POST",
+		headers: {
+			accept: "application/vnd.think-agent.diagnostics-smoke+json",
+			authorization: "Bearer client-secret",
+			"if-match": `"${release}"`,
+		},
+	});
+	const response = await smokeCheck(request, deployment, {
+		checkpoints: unexpectedFixture,
+		transcript: unexpectedFixture,
+	});
+	expect(response.status).toBe(test.code);
+	expect(await response.json()).toEqual({
+		release,
+		statusRelease: "Release 0123456789ab",
+		checks: { diagnostics: test.verdict, memory: "disabled", fallback: test.fallback },
+	});
+	expect(models).toHaveBeenCalledExactlyOnceWith({
+		search: fallbackModel,
+		task: "Text Generation",
+	});
+});
 
 function transcriptSmoke() {
 	return smoke("client-secret", env.RELEASE_SHA, "transcript");
