@@ -32,6 +32,8 @@ type Fault =
 	| "empty-child-result"
 	| "wrong-child-result"
 	| "out-of-scope"
+	| "fetch-only"
+	| "owner-leak"
 	| "duplicate";
 type Run = { status: string; model: string; tools: string };
 type Child = {
@@ -118,6 +120,13 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 						input: { request: { operation: fault === "invalid-start" ? "start" : "status" } },
 					});
 				}
+				if (fault === "fetch-only") {
+					const tools = ["web_fetch"];
+					return fixtureResponse("", {
+						name: "delegate",
+						input: { request: { operation: "start", goal, tasks: [{ task, tools }] } },
+					});
+				}
 				return fault === "no-delegate"
 					? fixtureResponse("No lookup.")
 					: fixtureResponse("", {
@@ -125,7 +134,7 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 							input: {
 								request: {
 									operation: "start",
-									goal,
+									goal: fault === "owner-leak" ? ownerInstruction : goal,
 									tasks: [structured ? { task, resultSchema } : task],
 								},
 							},
@@ -529,7 +538,9 @@ if (!live) {
 		{ fault: "no-delegate", assertion: "delegation", id: 1501 },
 		{ fault: "no-child-read", assertion: "child-result", id: 1502 },
 		{ fault: "wrong-child-result", assertion: "child-result", id: 1503 },
-		{ fault: "out-of-scope", assertion: "scope", id: 1504 },
+		{ fault: "out-of-scope", assertion: "scope:denied-url", id: 1504 },
+		{ fault: "fetch-only", assertion: "scope:tools", id: 1511 },
+		{ fault: "owner-leak", assertion: "scope:owner", id: 1513 },
 		{ fault: "duplicate", assertion: "completion", id: 1505 },
 		{ fault: "empty-child-result", assertion: "child-result", id: 1506 },
 	] as const)(
