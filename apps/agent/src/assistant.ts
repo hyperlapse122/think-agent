@@ -1439,10 +1439,7 @@ export class Assistant extends Chat implements Hub {
 		kv.put("owner-media", { ...usage, attempts: attempts + 1 });
 		this.processingMedia.add(id);
 		try {
-			const prepared = await prepareMedia(this.env, update, request, async (path, bytes) => {
-				await this.workspace.fs.mkdir("/workspace/inbox", { recursive: true });
-				await this.workspace.fs.writeFile(path, bytes);
-			});
+			const prepared = await prepareMedia(this.env, update, request, this.workspace.fs);
 			const response = prepared.request ? await this.fetch(prepared.request) : prepared.response;
 			if (response.ok) {
 				const latest = kv.get<MediaDay>("owner-media");
