@@ -2,7 +2,10 @@ import { Agent } from "agents";
 import { Sessions } from "agents/sessions";
 import { Approvals } from "./approvals.ts";
 import { Conversations } from "./conversations.ts";
+import { containsCredential, CREDENTIAL_BLOCKED } from "./credential-filter.ts";
+import { OwnerSearch } from "./owner-search.ts";
 import { TaskList } from "./task-list.ts";
+import type { Reply } from "./telegram.ts";
 import { Transcript } from "./transcript.ts";
 
 const NAMES = ["smoke-alpha", "smoke-beta"] as const;
@@ -10,8 +13,36 @@ const CLEANUP_DELAY_MS = 60_000;
 const OWNER_RUN = "client:conversation-smoke";
 const BACKGROUND_RUN = "event:conversation-smoke";
 const EMPTY_TASKS = "No task list. Ask me to keep a checklist for your work.";
+const SEARCH_QUERY = "배포";
+const SEARCH_UNAVAILABLE = "This result is no longer available. Send /search again.";
 type Message = { id: string; role: "user" | "assistant"; text: string };
 type TaskListInput = Parameters<ReturnType<TaskList["tool"]>["execute"]>[0];
+
+function searchHits(reply: Reply) {
+	if (typeof reply === "string" || !reply.transcript) {
+		return [];
+	}
+	const [heading, ...sections] = reply.text.split("\n\n");
+	const footer = sections.pop();
+	return heading === "Matches · newest first" &&
+		footer === "Send a /search_view command above to read nearby messages. Results last 10 minutes."
+		? sections
+		: [];
+}
+
+function searchCommand(hit: string | undefined, name: string, text: string) {
+	const [heading, command, excerpt, extra] = hit?.split("\n") ?? [];
+	if (
+		heading?.startsWith(`${name} · `) &&
+		heading.endsWith(" UTC · You") &&
+		excerpt === text &&
+		extra === undefined &&
+		command &&
+		/^\/search_view [a-f\d]{12} [12]$/u.test(command)
+	) {
+		return command;
+	}
+}
 
 export class ConversationSmokeFacet extends Agent<Env> {
 	private readonly sessions = new Sessions();
@@ -58,6 +89,25 @@ export class ConversationSmokeFacet extends Agent<Env> {
 		this.taskList.clear();
 	}
 
+	findOwnerMessages(query: string) {
+		return this.transcript.ownerSearch(
+			this.sessions.session().sessionId,
+			query,
+			containsCredential,
+		);
+	}
+
+	readOwnerMessages(id: string, seq: number, at: number, page: number) {
+		return this.transcript.ownerWindow(
+			this.sessions.session().sessionId,
+			id,
+			seq,
+			at,
+			page,
+			containsCredential,
+		);
+	}
+
 	async matches(expected: ReadonlyArray<Message>, absent: ReadonlyArray<Message>) {
 		const history = await this.sessions.session().getHistory();
 		return (
@@ -92,13 +142,16 @@ export class ConversationSmoke extends Agent<Env> {
 	}
 
 	private pending: Promise<unknown> = Promise.resolve();
+	private readonly approvals = new Approvals(
+		this.ctx.storage,
+		"",
+		unsupported,
+		unsupported,
+		unsupported,
+	);
 	private readonly conversations = new Conversations(this.ctx.storage.sql, {
 		open: async (name) => {
-			const child = NAMES.find((candidate) => candidate === name);
-			if (!child) {
-				return unsupported();
-			}
-			const facet = await this.dynamicAgents.get(ConversationSmokeFacet, child);
+			const facet = await this.openFacet(name);
 			return {
 				size: unsupported,
 				exportText: unsupported,
@@ -107,10 +160,36 @@ export class ConversationSmoke extends Agent<Env> {
 		},
 		unfinished: unsupported,
 		dropWork: async () => {},
-		reset: (_name, clear) => clear(),
+		reset: async (name, clear) => {
+			this.approvals.beginMcpReset(name);
+			try {
+				await clear();
+			} finally {
+				this.approvals.endMcpReset(name);
+			}
+		},
 		erase: unsupported,
 		sendFile: unsupported,
 	});
+	private readonly ownerSearch = new OwnerSearch(this.ctx.storage.kv, "conversation-smoke", {
+		names: () => this.conversations.names().filter((name) => this.hasFacet(name)),
+		has: (name) => this.hasFacet(name),
+		epoch: (name) => (this.hasFacet(name) ? this.approvals.mcpEpoch(name) : undefined),
+		find: async (name, query) => (await this.openFacet(name)).findOwnerMessages(query),
+		view: async (name, ...position) => (await this.openFacet(name)).readOwnerMessages(...position),
+		displayName: (name) => name,
+	});
+
+	private hasFacet(name: string) {
+		return this.conversations.has(name) && this.dynamicAgents.has(ConversationSmokeFacet, name);
+	}
+
+	private openFacet(name: string) {
+		if (!NAMES.some((candidate) => candidate === name)) {
+			return unsupported();
+		}
+		return this.dynamicAgents.get(ConversationSmokeFacet, name);
+	}
 
 	async run(release: string): Promise<boolean> {
 		if (!release || release !== this.env.RELEASE_SHA) {
@@ -121,6 +200,7 @@ export class ConversationSmoke extends Agent<Env> {
 			try {
 				await this.clearFixture();
 				this.conversations.setUp();
+				this.approvals.setUp();
 				return await this.exercise();
 			} finally {
 				await this.clearFixture();
@@ -140,6 +220,12 @@ export class ConversationSmoke extends Agent<Env> {
 	}
 
 	private async clearFixture() {
+		const { kv } = this.ctx.storage;
+		for (const prefix of ["owner-transcript-search:", "mcp:epoch:"]) {
+			for (const [key] of Array.from(kv.list({ prefix }))) {
+				kv.delete(key);
+			}
+		}
 		for (const name of NAMES) {
 			if (this.dynamicAgents.has(ConversationSmokeFacet, name)) {
 				await this.dynamicAgents.delete(ConversationSmokeFacet, name);
@@ -150,6 +236,8 @@ export class ConversationSmoke extends Agent<Env> {
 			DROP TABLE IF EXISTS conversation_starts;
 			DROP TABLE IF EXISTS conversation_routes;
 			DROP TABLE IF EXISTS conversation_resets;
+			DROP TABLE IF EXISTS approvals;
+			DROP TABLE IF EXISTS mcp_approval_grants;
 		`);
 	}
 
@@ -166,7 +254,7 @@ export class ConversationSmoke extends Agent<Env> {
 		const nonce = crypto.randomUUID();
 		const turn = (name: string) =>
 			[
-				{ id: name, role: "user", text: `${name}-prompt-${nonce}` },
+				{ id: name, role: "user", text: `${name}-prompt-${nonce} 배포를` },
 				{ id: `${name}-reply`, role: "assistant", text: `${name}-reply-${nonce}` },
 			] as const satisfies ReadonlyArray<Message>;
 		const a = turn(alpha);
@@ -204,12 +292,12 @@ export class ConversationSmoke extends Agent<Env> {
 		if (!(await (await this.facet(beta)).matches(b, a))) {
 			return false;
 		}
-		return this.exerciseTaskLists(a, b, nonce);
+		return this.exerciseTaskListsAndReset(a, b, nonce);
 	}
 
-	private async exerciseTaskLists(
-		a: ReadonlyArray<Message>,
-		b: ReadonlyArray<Message>,
+	private async exerciseTaskListsAndReset(
+		a: readonly [Message, Message],
+		b: readonly [Message, Message],
 		nonce: string,
 	) {
 		const [alpha, beta] = NAMES;
@@ -267,13 +355,96 @@ export class ConversationSmoke extends Agent<Env> {
 		}
 
 		await this.conversations.ownerCommand(`/resume ${beta}`);
+		const selection = this.conversations.selection();
+		const view = await this.exerciseOwnerSearch(resumed, a, b, nonce);
+		if (!view || selection.name !== beta || !this.matchesSelection(selection)) {
+			return false;
+		}
 		await this.conversations.ownerCommand(`/reset ${alpha} confirm`);
 		const untouched = await this.facet(beta);
+		if (
+			(await resumed.taskProgress()) !== EMPTY_TASKS ||
+			!(await resumed.matches([], [...a, ...b])) ||
+			(await untouched.taskProgress()) !== betaProgress ||
+			!(await untouched.matches(b, a))
+		) {
+			return false;
+		}
+		// Reuse the anchor ID at the same position in the cleared session.
+		const replacement = { ...a[0], text: `replacement-${nonce} 배포를` };
 		return (
-			(await resumed.taskProgress()) === EMPTY_TASKS &&
-			(await resumed.matches([], [...a, ...b])) &&
-			(await untouched.taskProgress()) === betaProgress &&
-			(await untouched.matches(b, a))
+			(await resumed.append(replacement)) &&
+			(await this.ownerSearch.view(view)) === SEARCH_UNAVAILABLE &&
+			this.matchesSelection(selection)
 		);
+	}
+
+	private matchesSelection(expected: ReturnType<Conversations["selection"]>) {
+		const current = this.conversations.selection();
+		return current.name === expected.name && current.opened === expected.opened;
+	}
+
+	private async exerciseOwnerSearch(
+		facet: Pick<ConversationSmokeFacet, "append">,
+		a: readonly [Message, Message],
+		b: readonly [Message, Message],
+		nonce: string,
+	) {
+		const [alpha, beta] = NAMES;
+		const credential = `credential-${nonce} 배포를 ${"x".repeat(400)} password=smoke-only-${nonce}`;
+		const newer = `newer-${nonce}`;
+		if (
+			!(await facet.append({ id: "credential", role: "user", text: credential })) ||
+			!(await facet.append({ id: "newer", role: "assistant", text: newer }))
+		) {
+			return;
+		}
+		const selection = this.conversations.selection();
+		const hits = searchHits(await this.ownerSearch.find(SEARCH_QUERY, 1));
+		if (
+			hits.length !== 2 ||
+			!hits.some((hit) => searchCommand(hit, alpha, a[0].text)) ||
+			!hits.some((hit) => searchCommand(hit, beta, b[0].text)) ||
+			!this.matchesSelection(selection)
+		) {
+			return;
+		}
+
+		const scoped = searchHits(await this.ownerSearch.find(`--in ${alpha} ${SEARCH_QUERY}`, 2));
+		const command = searchCommand(scoped[0], alpha, a[0].text);
+		if (scoped.length !== 1 || !command?.endsWith(" 1") || !this.matchesSelection(selection)) {
+			return;
+		}
+		const view = command.slice("/search_view ".length);
+		const context = await this.ownerSearch.view(view);
+		if (
+			typeof context === "string" ||
+			!context.transcript ||
+			!this.matchesSelection(selection) ||
+			context.text !==
+				[
+					`${alpha} · match 1`,
+					`Match · You\n${a[0].text}`,
+					`Assistant\n${a[1].text}`,
+					`You\n${CREDENTIAL_BLOCKED}`,
+					`Newer: ${command} 1`,
+				].join("\n\n")
+		) {
+			return;
+		}
+		const page = await this.ownerSearch.view(`${view} 1`);
+		if (
+			typeof page !== "string" &&
+			page.transcript &&
+			this.matchesSelection(selection) &&
+			page.text ===
+				[
+					`${alpha} · match 1 · newer messages`,
+					`Assistant\n${newer}`,
+					`Back to match: ${command}`,
+				].join("\n\n")
+		) {
+			return view;
+		}
 	}
 }

@@ -21,6 +21,7 @@ import { MCP_GRANT_SMOKE } from "../src/mcp-grant-smoke.ts";
 import { McpOAuthProvider } from "../src/mcp-oauth.ts";
 import { createModel } from "../src/model.ts";
 import { ModelSettings, modelOptions } from "../src/model-settings.ts";
+import { OwnerSearch } from "../src/owner-search.ts";
 import { BudgetError, Runs } from "../src/runs.ts";
 import { Skills } from "../src/skills.ts";
 import { smokeCheck } from "../src/smoke.ts";
@@ -1900,8 +1901,13 @@ async function expectConversationFixtureClean() {
 	await runInDurableObject(await conversationFixture(), async ({ dynamicAgents }, { storage }) => {
 		expect(dynamicAgents.list(ConversationSmokeFacet)).toEqual([]);
 		expect(
-			storage.sql.exec("SELECT name FROM sqlite_master WHERE name LIKE 'conversation%'").toArray(),
+			storage.sql
+				.exec(`SELECT name FROM sqlite_master
+				WHERE name LIKE 'conversation%' OR name IN ('approvals', 'mcp_approval_grants')`)
+				.toArray(),
 		).toEqual([]);
+		expect(Array.from(storage.kv.list({ prefix: "owner-transcript-search:" }))).toEqual([]);
+		expect(Array.from(storage.kv.list({ prefix: "mcp:epoch:" }))).toEqual([]);
 		expect(await storage.getAlarm()).toBeNull();
 	});
 }
@@ -1912,6 +1918,8 @@ it("rejects unauthorized and stale requests and clears an interrupted conversati
 	await runInDurableObject(fixture, async ({ dynamicAgents }, { storage }) => {
 		await storage.setAlarm(Date.now() + 60_000);
 		storage.sql.exec("CREATE TABLE conversation_routes (message TEXT)");
+		storage.kv.put("owner-transcript-search:conversation-smoke", { messageId: 100 });
+		storage.kv.put("mcp:epoch:smoke-alpha", "interrupted");
 		const child = await dynamicAgents.get(ConversationSmokeFacet, "smoke-alpha");
 		expect(await child.append(marker)).toBe(true);
 	});
@@ -1994,6 +2002,90 @@ it.each(["selection", "reroute", "search leak", "storage error"])(
 		await expectConversationFailure();
 	},
 );
+
+it.each([
+	"unscoped hits",
+	"credential hits",
+	"context leak",
+	"wrong page",
+	"selection change",
+	"stale reference",
+])("fails closed and cleans up on conversation owner search %s", async (failure) => {
+	switch (failure) {
+		case "unscoped hits": {
+			const find = OwnerSearch.prototype.find;
+			vi.spyOn(OwnerSearch.prototype, "find").mockImplementation(function (
+				this: OwnerSearch,
+				query,
+				id,
+			) {
+				return find.call(this, query.replace(/^--in \S+ /u, ""), id);
+			});
+			break;
+		}
+		case "credential hits": {
+			const search = Transcript.prototype.ownerSearch;
+			vi.spyOn(Transcript.prototype, "ownerSearch").mockImplementation(function (
+				this: Transcript,
+				session,
+				query,
+			) {
+				return search.call(this, session, query, () => false);
+			});
+			break;
+		}
+		case "context leak": {
+			const window = Transcript.prototype.ownerWindow;
+			vi.spyOn(Transcript.prototype, "ownerWindow").mockImplementation(function (
+				this: Transcript,
+				session,
+				id,
+				seq,
+				at,
+				page,
+			) {
+				return window.call(this, session, id, seq, at, page, () => false);
+			});
+			break;
+		}
+		case "wrong page": {
+			const window = Transcript.prototype.ownerWindow;
+			vi.spyOn(Transcript.prototype, "ownerWindow").mockImplementation(function (
+				this: Transcript,
+				session,
+				id,
+				seq,
+				at,
+				_page,
+				blocked,
+			) {
+				return window.call(this, session, id, seq, at, 0, blocked);
+			});
+			break;
+		}
+		case "selection change": {
+			const view = OwnerSearch.prototype.view;
+			vi.spyOn(OwnerSearch.prototype, "view").mockImplementationOnce(function (
+				this: OwnerSearch,
+				input,
+			) {
+				const selection = Conversations.prototype.selection;
+				vi.spyOn(Conversations.prototype, "selection").mockImplementationOnce(function (
+					this: Conversations,
+				) {
+					const current = selection.call(this);
+					return { ...current, opened: current.opened + 1 };
+				});
+				return view.call(this, input);
+			});
+			break;
+		}
+		case "stale reference":
+			vi.spyOn(Approvals.prototype, "mcpEpoch").mockReturnValue("");
+			break;
+	}
+	await expectConversationFailure();
+});
 
 it.each([
 	"missing task progress",
