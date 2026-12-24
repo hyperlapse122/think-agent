@@ -234,6 +234,7 @@ export class Conversations {
 			text: [
 				`This deletes the ${messages} messages of ${name} for good.`,
 				...(work > 0 ? [`It also drops unfinished work: ${work}.`] : []),
+				"It also clears this conversation's task list.",
 				"Files, notes, reminders, monitors and other conversations stay.",
 				"The button works once, for 10 minutes.",
 			].join(" "),

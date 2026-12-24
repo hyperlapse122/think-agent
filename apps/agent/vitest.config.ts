@@ -122,6 +122,7 @@ export default defineConfig({
 						"test/doctor.test.ts",
 						"test/approvals.test.ts",
 						"test/conversations.test.ts",
+						"test/task-list.test.ts",
 						"test/delegate.test.ts",
 						"test/monitors.test.ts",
 						"test/deliveries.test.ts",

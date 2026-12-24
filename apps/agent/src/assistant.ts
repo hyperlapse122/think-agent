@@ -458,6 +458,13 @@ export class Assistant extends Chat implements Hub {
 		return this.browsers.open(conversation, request);
 	}
 
+	async taskListAllowed(conversation: string, run: string) {
+		return (
+			this.conversations.has(conversation) &&
+			this.approvals.turnAccess(conversation, run) === "owner"
+		);
+	}
+
 	async saveSoul(conversation: string, run: string, text: string, etag: string | undefined) {
 		const refusal = ownerRefusal(this.approvals.turnAccess(conversation, run), "soul");
 		if (refusal) {
@@ -587,6 +594,10 @@ export class Assistant extends Chat implements Hub {
 			case "/reset":
 			case "/export":
 				return this.conversations.ownerCommand(text, message);
+			case "/tasks":
+				return action
+					? "Use /tasks to see the task list for the open conversation."
+					: (await this.open(this.conversations.active())).taskProgress();
 			case "/browser":
 				return this.browsers.ownerCommand(text);
 			case "/skills": {
