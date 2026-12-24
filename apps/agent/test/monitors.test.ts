@@ -13,7 +13,9 @@ vi.mock("../src/model.ts", async () => ({
 resetFakes();
 // A monitor of an earlier test would start turns whose answers reach a later one.
 beforeEach(async () => {
-	await runInDurableObject(await getAgentByName(exports.Assistant, "main"), (_, { storage }) => {
+	const assistant = await getAgentByName(exports.Assistant, "main");
+	await vi.waitFor(async () => expect((await assistant.size()).turns).toBe(0), { timeout: 10_000 });
+	await runInDurableObject(assistant, (_, { storage }) => {
 		storage.sql.exec("DELETE FROM monitors");
 	});
 });

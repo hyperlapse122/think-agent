@@ -559,9 +559,16 @@ it("allows an event to list an owner's recurring report but not cancel or add jo
 	await (await getAgentByName(exports.Assistant, "main")).startTurn("event:jobs", "Check jobs");
 	await vi.waitFor(() => expect(sent.join()).toContain("Checked jobs"), { timeout: 10_000 });
 	const prompt = model.prompts.at(-1) ?? "";
-	expect(prompt.match(/Only a turn started by the owner can change reminders/gu)).toHaveLength(3);
-	const messages: Array<unknown> = JSON.parse(prompt);
-	const listed = JSON.stringify(messages.at(-1));
+	const messages: Array<{ role: string; content: unknown }> = JSON.parse(prompt);
+	const turn = messages.slice(messages.findLastIndex(({ role }) => role === "user"));
+	const results = turn.filter(({ role }) => role === "tool");
+	expect(results).toHaveLength(4);
+	for (const result of results.slice(0, 3)) {
+		expect(JSON.stringify(result.content)).toContain(
+			"Only a turn started by the owner can change reminders",
+		);
+	}
+	const listed = JSON.stringify(results.at(-1));
 	expect(listed).toContain(`"id":"${id}"`);
 	expect(listed).toContain(report.text);
 	expect(listed).not.toContain("Extra");
