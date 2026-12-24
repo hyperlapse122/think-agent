@@ -241,6 +241,12 @@ The probe uses one fixed `EventSmoke` Durable Object with its own SQLite storage
 
 To rerun the probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.events-smoke+json`. HTTP 200 returns `{"release":"<release-sha>","checks":{"events":"ok"}}`. HTTP 503 returns `events: "failed"`. Deploy requires the expected release and exact response format. The log and step summary record only the release and verdict. Use the live procedure to verify Telegram delivery, calendars, and monitors. [Live acceptance procedure](parity-acceptance.md)
 
+### Production fallback acceptance
+
+The offline Worker test substitutes responses at the two AI binding calls. It exercises the production model factory, the Workers AI adapter and the status formatter on isolated SQL storage. A transient primary failure triggers one fallback. The test checks the stored model, input, cached input, output and price, then verifies the token and cost totals shown in status. It also checks that budget denial reaches neither provider.
+
+Live acceptance remains pending under [#197](https://github.com/hyperlapse122/think-agent/issues/197). The owner authorized one Workers AI invocation with synthetic input and zero retries, outside recurring Deploy checks and the release evaluation ledger. The live operation must persist the claim before calling the provider, reject concurrent claims and replays across releases, and fail closed if the outcome is ambiguous.
+
 ### Releases
 
 Before publishing, the live tool-choice check runs two page lookups and two controls with Claude Sonnet 5.6. Each lookup gets two model calls and each control gets one. The check counts the full prompt before each call and rejects estimates over 11,600 input tokens. It caps each response at 512 tokens and permits only five-minute cache writes.
