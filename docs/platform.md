@@ -418,6 +418,31 @@ HTTP 503 with `"text-attachments":"failed"` fails the check. Invalid or
 release-mismatched evidence also fails the check, with no verdict in the
 summary. [Paged attachment smoke issue](https://github.com/hyperlapse122/think-agent/issues/355)
 
+### Isolated web policy smoke
+
+To verify a deployed release, use the authenticated checkpoint command above
+with `Accept: application/vnd.think-agent.web-policy-smoke+json` and the deployed
+SHA in `If-Match`. The request body and query string have no effect. Use this
+media type to run the probe on demand.
+
+The existing conversation smoke Durable Object applies synthetic
+`/web_tools` commands to its own storage. The probe checks that disabling
+chat, report, or delegate hides both web tools in that context and keeps the
+other two enabled. It calls tool handles built before disablement and
+requires both to fail before reaching their local sources. It reopens the
+policy over the same storage, rejects equal and older message IDs, and
+restores the default policy. After restoration, the original exact URL
+works, an ungranted URL fails before reaching the page source, and the
+grant list stays unchanged. The fixture serializes runs and clears its
+policy and URL grants on exit or after an interrupted run.
+
+HTTP 200 returns `{"release":"<release-sha>","checks":{"web-policy":"ok"}}`.
+HTTP 503 returns the same fields with `"web-policy":"failed"`. The tool
+bindings use local search and page sources, including on failure. This
+probe covers saved policy, tool visibility, dispatch checks, and URL
+admission. Telegram routing, turn classification, Code Mode, live
+providers, and real model turns require separate evidence.
+
 ### Production fallback acceptance
 
 The offline Worker test substitutes responses at the two AI binding calls. It exercises the production model factory, the Workers AI adapter and the status formatter on isolated SQL storage. A transient primary failure triggers one fallback. The test checks the stored model, input, cached input, output and price, then verifies the token and cost totals shown in status. It also checks that budget denial reaches neither provider.

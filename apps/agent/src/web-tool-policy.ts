@@ -1,5 +1,5 @@
 const contexts = ["chat", "report", "delegate"] as const;
-type WebContext = (typeof contexts)[number];
+export type WebContext = (typeof contexts)[number];
 export type ChatWebContext = Exclude<WebContext, "delegate"> | "background";
 type Setting = { disabled: boolean; messageId: number };
 
@@ -7,6 +7,10 @@ export const WEB_TOOLS_DISABLED = "Web search and fetch are disabled for this co
 
 export function isWebTool(name: string) {
 	return name === "web_search" || name === "web_fetch";
+}
+
+export function webToolVisible(name: string, enabled: boolean) {
+	return enabled || !isWebTool(name);
 }
 
 function settingKey(context: WebContext) {

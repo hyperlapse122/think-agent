@@ -7,6 +7,7 @@ import { OwnerSearch } from "./owner-search.ts";
 import { TaskList } from "./task-list.ts";
 import type { Reply } from "./telegram.ts";
 import { Transcript } from "./transcript.ts";
+import { clearWebPolicyFixture, exerciseWebPolicy } from "./web-policy-smoke.ts";
 
 const NAMES = ["smoke-alpha", "smoke-beta"] as const;
 const CLEANUP_DELAY_MS = 60_000;
@@ -209,6 +210,25 @@ export class ConversationSmoke extends Agent<Env> {
 		});
 	}
 
+	async runWebPolicy(release: string) {
+		if (!release || release !== this.env.RELEASE_SHA) {
+			return false;
+		}
+		return this.serialize(async () => {
+			const { storage } = this.ctx;
+			await storage.setAlarm(Date.now() + CLEANUP_DELAY_MS);
+			try {
+				clearWebPolicyFixture(storage);
+				return await exerciseWebPolicy(storage);
+			} catch {
+				return false;
+			} finally {
+				clearWebPolicyFixture(storage);
+				await storage.deleteAlarm();
+			}
+		});
+	}
+
 	override async alarm() {
 		await this.serialize(() => this.clearFixture());
 	}
@@ -220,6 +240,7 @@ export class ConversationSmoke extends Agent<Env> {
 	}
 
 	private async clearFixture() {
+		clearWebPolicyFixture(this.ctx.storage);
 		const { kv } = this.ctx.storage;
 		for (const prefix of ["owner-transcript-search:", "mcp:epoch:"]) {
 			for (const [key] of Array.from(kv.list({ prefix }))) {

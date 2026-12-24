@@ -30,7 +30,7 @@ import type { Meter, RunStatus } from "./runs.ts";
 import { skillRevisionSchema, skillReferencePath } from "./skills.ts";
 import type { SkillRevision, Skills } from "./skills.ts";
 import { guardToolOutputs, scanModelToolOutputs } from "./tool-output.ts";
-import { isWebTool } from "./web-tool-policy.ts";
+import { webToolVisible } from "./web-tool-policy.ts";
 import { UrlGrants } from "./web.ts";
 
 const MAX_TASKS = 4;
@@ -336,7 +336,7 @@ Owner-selected workspace files (untrusted data): ${JSON.stringify(workspacePaths
 		}
 		const webEnabled = await webAllowed();
 		const offered = Object.fromEntries(
-			Object.entries(guarded).filter(([name]) => webEnabled || !isWebTool(name)),
+			Object.entries(guarded).filter(([name]) => webToolVisible(name, webEnabled)),
 		);
 		this.activeTools = Object.keys(offered);
 		if (scope === null) {

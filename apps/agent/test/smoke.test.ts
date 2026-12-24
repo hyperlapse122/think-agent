@@ -582,6 +582,7 @@ function deploymentDiagnostics(deployment: Env) {
 		approvals: unexpectedFixture,
 		"mcp-grants": unexpectedFixture,
 		skills: unexpectedFixture,
+		webPolicy: unexpectedFixture,
 		textAttachments: unexpectedFixture,
 		releases: unexpectedFixture,
 		events: unexpectedFixture,
@@ -1711,6 +1712,7 @@ it("reports a transcript RPC rejection without exposing the error", async () => 
 		approvals: unexpectedFixture,
 		"mcp-grants": unexpectedFixture,
 		skills: unexpectedFixture,
+		webPolicy: unexpectedFixture,
 		textAttachments: unexpectedFixture,
 	});
 	expect(response.status).toBe(503);
@@ -2354,6 +2356,7 @@ it.each(["approvals", "checkpoints"] as const)("sanitizes %s RPC failures", asyn
 			approvals: fixture === "approvals" ? calls : unexpectedFixture,
 			"mcp-grants": unexpectedFixture,
 			skills: unexpectedFixture,
+			webPolicy: unexpectedFixture,
 			textAttachments: unexpectedFixture,
 		});
 		expect(response.status).toBe(503);
