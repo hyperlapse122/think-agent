@@ -375,6 +375,10 @@ After the skills check, the deployment smoke opens the shipped `/model` menu in 
 
 The catalog reads share an eight-second deadline and retain the existing page limits. The fixture deletes its menu and settings records after the run and arms a 60-second cleanup alarm for interruptions. It uses no owner storage and makes no generation or Telegram calls. Missing metadata or a lack of compatible selections fails the release check.
 
+The same probe reuses the loaded catalogs to verify per-report routing. In scratch storage it sets a scheduled-report default and a different model for one synthetic report. The production selector and manual queue store the chosen route for that report and the default for its sibling. After clearing the override and reopening the stores over the same database, the probe dispatches both queued reports to a local callback and checks that each keeps its route. A new job for the cleared report uses the default.
+
+Offline fault tests suppress the route snapshot or ignore the clear. Each fault returns HTTP 503 at `report-routing`, clears the scratch tables, settings and alarm, and allows a successful rerun. This check adds no catalog requests or inference and registers no schedules. It exercises manual queue storage and route resolution. Scheduler wake-up, deployed provider execution, and the private Telegram command require separate evidence.
+
 To rerun only this check after deployment, use the authenticated checkpoint command above with `Accept: application/vnd.think-agent.models-smoke+json` and the deployed release in `If-Match`. The response contains the release and a `checks.models` verdict. HTTP 503 includes a fixed failure stage without catalog details. Private Telegram acceptance still needs to verify how the menu renders, callbacks reach the agent, and an authorized turn uses the selected settings. A paid fallback retry remains a separate acceptance check.
 
 ### Office document smoke
