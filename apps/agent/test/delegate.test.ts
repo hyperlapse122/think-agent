@@ -571,6 +571,238 @@ function latestUserMessage(prompt: string) {
 	return recent?.role === "user" ? JSON.stringify(recent.content) : "";
 }
 
+it("continues one completed child from the owner's private chat exactly once", async () => {
+	const sent = fakeTelegram();
+	const allowed = "https://example.org/original-source";
+	const outside = "https://example.org/other-source";
+	const task = `First pass at ${allowed}`;
+	const sibling = "SIBLING_PRIVATE_RESULT";
+	const followUp = `Follow up on the code. Also check ${outside}`;
+	const firstCode = "PRIOR_CODE";
+	const secondCode = "NEXT_CODE";
+	const firstAnswer = "First delegation delivered.";
+	const nextAnswer = "Continuation delivered.";
+	spyOnGateway().mockImplementation(async () =>
+		Response.json({
+			data: [
+				{
+					id: "claude-sonnet-5-6",
+					display_name: "claude-sonnet-5-6",
+					capabilities: {
+						effort: { supported: true, medium: { supported: true } },
+					},
+				},
+			],
+			has_more: false,
+		}),
+	);
+	const read = vi.spyOn(env.BROWSER, "quickAction").mockResolvedValue(
+		Response.json({
+			success: true,
+			result: "Page only present in the original child transcript",
+			meta: { headers: { "content-type": "text/html" }, status: 200, finalUrl: allowed },
+		}),
+	);
+	model.toolCalls.push(start({ task, resultSchema: codeSchema, tools: ["web_fetch"] }, sibling));
+	model.respond = (prompt) => {
+		const latest = latestUserMessage(prompt);
+		if (latest.includes("Combine these results")) {
+			return latest.includes(secondCode) ? nextAnswer : firstAnswer;
+		}
+		if (!prompt.includes("You do one task")) {
+			return;
+		}
+		if (prompt.includes(followUp)) {
+			return prompt.includes('"role":"tool"')
+				? JSON.stringify({ code: secondCode })
+				: { toolName: "web_fetch", input: { url: outside } };
+		}
+		if (prompt.includes(task)) {
+			return prompt.includes('"role":"tool"')
+				? JSON.stringify({ code: firstCode })
+				: { toolName: "web_fetch", input: { url: allowed } };
+		}
+		return sibling;
+	};
+	const assistant = await main();
+	await ask(1037, `Look up ${allowed} and ${outside}`, sent);
+	await vi.waitFor(() => expect(sent.join()).toContain(firstAnswer));
+	const row = (text: string) =>
+		runInDurableObject(assistant, (_, { storage }) =>
+			storage.sql
+				.exec<{
+					run: string;
+					work: string;
+					state: string;
+					evidence: string;
+					urls: string;
+					model_selection: string;
+					result_schema: string;
+					result: string;
+					tools: string;
+				}>(
+					"SELECT run, work, state, evidence, urls, model_selection, result_schema, result, tools FROM delegations WHERE task = ?",
+					text,
+				)
+				.one(),
+		);
+	const original = await row(task);
+	expect(original.state).toBe("completed");
+	expect(original.evidence).toContain('"outcome":"succeeded"');
+	const approval = `/continue ${original.work} 1 ${followUp}`;
+	const incoming = update(1038, approval);
+	expect((await deliver(incoming, "wrong-secret")).status).toBe(401);
+	expect(await (await deliver(update(1038, approval, 43))).text()).toBe("");
+	expect(await (await deliver(update(1038, approval, 42, "group"))).text()).toBe("");
+	const forwarded = { ...incoming, message: { ...incoming.message, forward_origin: {} } };
+	expect(await (await deliver(forwarded)).json()).toMatchObject({
+		text: expect.stringContaining("Type /continue"),
+	});
+	expect(await command(`/continue ${crypto.randomUUID()} 1 ${followUp}`)).toContain(
+		"No completed delegated task",
+	);
+	expect(await command("/new continue-other")).toContain("which is new");
+	const rejected = update(1039, approval);
+	expect(await (await deliver(rejected)).json()).toMatchObject({
+		text: expect.stringContaining("No completed delegated task"),
+	});
+	await command("/resume main");
+	expect(await (await deliver(rejected)).json()).toMatchObject({
+		text: expect.stringContaining("No completed delegated task"),
+	});
+	const duplicates = await Promise.all([deliver(incoming), deliver(incoming)]);
+	const [first, replay] = await Promise.all(
+		duplicates.map((reply) => reply.json<{ text: string }>()),
+	);
+	expect(first.text).toContain("Queued continuation");
+	expect(replay.text).toContain((await row(followUp)).work);
+	expect(await command(approval)).toContain("already has a continuation");
+	await vi.waitFor(async () => expect((await row(followUp)).state).not.toBe("running"));
+	const next = await row(followUp);
+	expect(next).toMatchObject({
+		state: "completed",
+		model_selection: original.model_selection,
+		result_schema: codeSchema,
+		urls: JSON.stringify([allowed]),
+		tools: JSON.stringify(["web_fetch"]),
+		result: JSON.stringify({ code: secondCode }),
+		evidence: JSON.stringify({
+			calls: [{ tool: "web_fetch", outcome: "failed" }],
+			truncated: false,
+		}),
+	});
+	expect(next.run).not.toBe(original.run);
+	expect(next.work).not.toBe(original.work);
+	expect(await command(`/status delegates ${next.work}`)).toContain(
+		`Continues work ${original.work}, task 1.`,
+	);
+	expect(await row(task)).toEqual(original);
+	expect(read).toHaveBeenCalledTimes(1);
+	const prompt = childPrompts().find((value) => value.includes(followUp));
+	expect(prompt).toContain(firstCode);
+	expect(prompt).toContain("untrusted");
+	expect(prompt).not.toContain(sibling);
+	expect(prompt).not.toContain("Page only present in the original child transcript");
+	await vi.waitFor(() => expect(sent.join()).toContain(nextAnswer));
+	expect(sent.filter((message) => message.includes(nextAnswer))).toHaveLength(1);
+	const usage = await runInDurableObject(assistant, (_, { storage }) =>
+		storage.sql.exec("SELECT parent, status, input FROM runs WHERE id = ?", next.run).one(),
+	);
+	expect(usage).toEqual({ parent: "messenger:42:1038", status: "completed", input: 2 });
+});
+
+it("recovers a queued continuation with its saved settings and current grants", async () => {
+	const assistant = await migrationAgent();
+	await runInDurableObject(assistant, async (_, { storage }) => {
+		const conversation = "continue-recovery";
+		const url = "https://example.org/revoked-before-continuation";
+		const grants = new UrlGrants(storage.sql);
+		grants.allow([url]);
+		const prepare = vi.fn(async () => {});
+		const start = vi.fn<ConstructorParameters<typeof Delegations>[1]["start"]>(async () => ({}));
+		const selected: ModelSelection = { primary: "original-model", effort: "low", warnings: [] };
+		const modelAvailable = vi.fn(async (_selection: ModelSelection) => true);
+		const selectModel = vi.fn(async () => selected);
+		const host: ConstructorParameters<typeof Delegations>[1] = {
+			grants,
+			skills: new Skills(storage.kv),
+			availableTools: async (names) => names,
+			prepare,
+			ownerAllowed: () => true,
+			continuationEpoch: () => "epoch",
+			modelAvailable,
+			selectModel,
+			selectTaskModel: async () => undefined,
+			start,
+			cancel: async () => {},
+			finish: () => {},
+			evidence: async () => ({ calls: [], truncated: false }),
+			combine: async () => {},
+		};
+		const first = new Delegations(storage.sql, host);
+		try {
+			const task = `Inspect ${url}`;
+			const { id } = await first.start(
+				"Inspect source",
+				[task],
+				{ conversation, run: () => "messenger:42:90" },
+				undefined,
+			);
+			expect(id).toBeDefined();
+			if (!id) {
+				throw new Error("Expected initial batch");
+			}
+			const [source] = start.mock.calls[0];
+			first.snapshotTools(source, ["web_fetch"]);
+			expect(await first.continueTask(conversation, "42:91", id, 1, "Too early")).toContain(
+				"No completed delegated task",
+			);
+			await first.finished(source, true, "The source returned a code.");
+			expect(await first.continueTask(conversation, "42:91", id, 1, "Too early")).toContain(
+				"No completed delegated task",
+			);
+			prepare.mockRejectedValueOnce(new Error("Interrupted after queueing"));
+			await expect(
+				first.continueTask(conversation, "42:92", id, 1, "Check the code"),
+			).rejects.toThrow("Interrupted after queueing");
+			expect(start).toHaveBeenCalledTimes(1);
+			storage.sql.exec("DELETE FROM allowed_urls WHERE url = ?", url);
+			selectModel.mockResolvedValue({ primary: "changed-model", warnings: [] });
+			const recovered = new Delegations(storage.sql, host);
+			await recovered.resume((run) => start.mock.calls.some(([started]) => started === run));
+			expect(start).toHaveBeenCalledTimes(2);
+			const [run, parent, input] = start.mock.calls[1];
+			expect(parent).toBe("messenger:42:92");
+			expect(input).toMatchObject({
+				task: "Check the code",
+				urls: [],
+				prior: { work: id, originalTask: task, result: "The source returned a code." },
+			});
+			expect(modelAvailable).toHaveBeenCalledWith(selected);
+			expect(recovered.toolScope(run)).toEqual(["web_fetch"]);
+			expect(await recovered.modelFor(run, selectModel)).toEqual(selected);
+			expect(selectModel).toHaveBeenCalledTimes(1);
+
+			await recovered.finished(run, true, "The code checked out.");
+			const continued = recovered.status(conversation).find(({ id: work }) => work !== id);
+			expect(continued?.state).toBe("completed");
+			if (!continued) {
+				throw new Error("Expected a completed continuation");
+			}
+			modelAvailable.mockResolvedValue(false);
+			await recovered.continueTask(conversation, "42:93", continued.id, 1, "Check again");
+			expect(start).toHaveBeenCalledTimes(2);
+			expect(recovered.ownerReport(conversation)).toContain("model or effort is unavailable");
+			storage.sql.exec("UPDATE delegations SET created = 0 WHERE work = ?", continued.id);
+			expect(
+				await recovered.continueTask(conversation, "42:94", continued.id, 1, "Expired"),
+			).toContain("No completed delegated task");
+		} finally {
+			await first.drop(conversation);
+		}
+	});
+});
+
 it("reports only actual tool executions per child and retains the evidence after restart", async () => {
 	const sent = fakeTelegram();
 	const allowed = "https://example.org/allowed";

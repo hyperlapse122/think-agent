@@ -346,6 +346,15 @@ export class ModelSettings {
 		return (await this.resolveOverride("delegation", prefs, this.resolve(prefs))).selection;
 	}
 
+	async delegationModelAvailable({ primary, provider, effort }: ModelSelection) {
+		const catalog = await this.catalog(provider === "workers-ai" ? "fallback" : "primary");
+		const model =
+			provider === "workers-ai"
+				? catalog.models.find(({ id }) => id === primary)
+				: await this.effortModel(primary, catalog);
+		return Boolean(model?.tools && (effort === undefined || model.efforts?.includes(effort)));
+	}
+
 	async resolveDelegatedTask(
 		base: ModelSelection,
 		{ model, effort }: DelegatedModelPick,

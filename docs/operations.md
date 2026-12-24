@@ -11,6 +11,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/status delegates [ID]` | Shows tool history for delegated tasks in the open conversation |
 | `/stop` | Stops the running answers and the delegated tasks of all conversations |
 | `/stop delegate WORK TASK` | Stops one delegated task in the open conversation |
+| `/continue WORK TASK FOLLOW-UP` | Approves a follow-up to a completed delegated task in the open conversation |
 | `/resume`, `/new`, `/reset`, `/export` | See [Conversations](#conversations) |
 | `/tasks` | See [Task lists](#task-lists) |
 | `/deliveries` | Lists failed and uncertain messages. Add `resend ID` or `dismiss ID` |
@@ -150,6 +151,16 @@ Only owner-started turns can read or update a list through the assistant. The li
 Use `/status delegates` to see recent delegated tasks in the open conversation. Add the work ID to inspect a specific group of tasks. The assistant can read the same history through `delegate` status.
 
 To stop one running task, copy its work ID and task number from that report into `/stop delegate WORK TASK` in your private Telegram chat. For example, a report line that reads `Work 93e2a7c1, task 2 (running)` takes `/stop delegate 93e2a7c1 2`. Task numbers stay the same when tasks finish or the agent restarts. The remaining tasks still produce one combined answer. If every task is cancelled, no combined answer is sent.
+
+### Continue a completed delegated task
+
+1. Open the conversation that started the task. Send `/status delegates` and copy the work ID and task number of a completed task. Add a work ID to the status command to look up a task up to 30 days old.
+2. In your private Telegram chat, type `/continue WORK TASK FOLLOW-UP`. Replace `WORK` and `TASK` with those values and write up to 4,000 characters of follow-up instructions. Sending the command approves the follow-up.
+3. Use the new work ID in the reply to check progress with `/status delegates WORK` or stop it with `/stop delegate WORK 1`. To continue again, use the new work ID after its task completes. Each completed task accepts one continuation.
+
+The child receives the original goal, the earlier task instructions, and the previous result as untrusted context. It keeps the saved model, effort, fallback, and result contract. The original tool list, URL grants, and approved skill revision limit the follow-up. The agent checks current access and availability before use. Older tasks without saved model and tool settings must start fresh. The follow-up has its own run budget and counts toward the daily budget. Its usage and tool history appear separately.
+
+### Configure a delegated task
 
 For a task that needs a validated JSON reply, the assistant can pass a `{task, resultSchema}` entry to `delegate` start. `resultSchema` is a JSON string, such as `{"type":"object","properties":{"code":{"type":"string"}},"required":["code"],"additionalProperties":false}`. Plain task strings still return text and can share a batch with structured tasks.
 
