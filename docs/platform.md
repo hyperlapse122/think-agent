@@ -53,6 +53,8 @@ A retryable provider error can advance the chain before the stream emits output.
 
 Every attempt uses the same output cap. The meter must admit each attempt and settle it against the model that ran before routing can continue. Abort, admission refusal, settlement failure, and permanent provider errors stop the chain. When the last route fails, its error reaches the caller through the original generation or stream interface.
 
+[ADR 5](adr/0005-watchdog.md) proposes a model-free file watchdog and describes how it would use scheduled tasks and the delivery queue.
+
 ### Telegram delivery across restarts
 
 The Agents 0.37.1 channel sink clears its posting checkpoint before the task settles. If the Worker restarts in that gap, recovery can post the same reply again. The local patch keeps the checkpoint until settlement unless the channel confirms a retryable failure. A new send also clears the previous attempt’s failure flag so recovery cannot tell the owner a successful reply failed.
