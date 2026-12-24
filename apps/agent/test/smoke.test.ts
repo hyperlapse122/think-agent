@@ -613,6 +613,86 @@ it("fails the skills probe if owner review omits package content and clears the 
 	expect((await smoke("client-secret", env.RELEASE_SHA, "skills")).status).toBe(200);
 });
 
+it.each([
+	"partial review omits the untouched reference",
+	"patch activates before approval",
+	"patch accepts an ambiguous match",
+	"patch accepts a stale revision",
+	"approval accepts a stale patch proposal",
+	"undo reuses the previous revision",
+])("fails the skills probe when %s", async (fault) => {
+	const { ownerCommand, tool: skillsTool } = Skills.prototype;
+	let base: string | undefined;
+	const partial = new Set<string>();
+	const tool = vi.spyOn(Skills.prototype, "tool").mockImplementation(function (this: Skills) {
+		const definition = skillsTool.call(this);
+		return {
+			...definition,
+			execute: (...args) => {
+				const [input] = args;
+				const result = definition.execute(...args);
+				if (input.request.operation !== "patch") {
+					return result;
+				}
+				if ("pending" in result && result.pending) {
+					base = input.request.revision;
+					partial.add(result.pending);
+					if (fault === "patch activates before approval") {
+						ownerCommand.call(this, `/skills approve ${result.pending}`);
+					}
+				}
+				if (
+					"error" in result &&
+					((fault === "patch accepts an ambiguous match" &&
+						result.error?.includes("exactly once")) ||
+						(fault === "patch accepts a stale revision" &&
+							result.error?.includes("no longer active")))
+				) {
+					return { pending: "unexpected", review: "/skills review unexpected" };
+				}
+				return result;
+			},
+		};
+	});
+	const commands = vi.spyOn(Skills.prototype, "ownerCommand").mockImplementation(function (
+		this: Skills,
+		command,
+	) {
+		const [, action, id] = command.split(" ");
+		const result = ownerCommand.call(this, command);
+		if (!partial.has(id)) {
+			return result;
+		}
+		if (fault === "partial review omits the untouched reference" && action === "review") {
+			return result
+				.split("\n\n")
+				.filter((part, i, parts) => parts[i - 1] !== "references/labels.txt")
+				.join("\n\n");
+		}
+		if (
+			fault === "approval accepts a stale patch proposal" &&
+			result.startsWith("The skill changed")
+		) {
+			return `Activated release-fixture as revision ${id}.`;
+		}
+		if (fault === "undo reuses the previous revision" && action === "undo") {
+			return `Restored release-fixture as revision ${base}.`;
+		}
+		return result;
+	});
+	const response = await smoke("client-secret", env.RELEASE_SHA, "skills");
+	expect(response.status).toBe(503);
+	expect(await response.json()).toEqual({ release: env.RELEASE_SHA, checks: { skills: "failed" } });
+	const scratch = exports.SkillSmoke.getByName("skills-smoke");
+	await runInDurableObject(scratch, async (_, { storage }) => {
+		expect(await storage.list()).toEqual(new Map());
+		expect(await storage.getAlarm()).toBeNull();
+	});
+	tool.mockRestore();
+	commands.mockRestore();
+	expect((await smoke("client-secret", env.RELEASE_SHA, "skills")).status).toBe(200);
+});
+
 it("returns only the release and statuses after reading memory, generating text, and searching", async () => {
 	const gateway = spyOnGateway().mockImplementation(async () =>
 		Response.json({
