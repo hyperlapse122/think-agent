@@ -18,6 +18,8 @@ Browser use requires an active grant in the same conversation. Owner-started tur
 
 Only turns started by the owner can create, pause, resume or delete monitors and schedule or cancel reminders and reports. Task events, scheduled reports and monitor checks can list jobs but cannot change them. Existing jobs continue to run. After a pause, the tools check the original turn’s authority again. Approving an unattended action, including browser access, does not grant permission to change jobs. The tools check who started the turn. The model must still identify an explicit request from the owner.
 
+A report attachment stores a local skill name and exact approved revision. The scheduler passes that identity in server-authored submission metadata. The turn checks the current revision and scans the procedure and references before using the attachment. An approval continuation reads the attachment from the original report submission. The normal report tool and approval rules apply throughout.
+
 Think persists and resumes paused actions. The application accepts a single Telegram decision within a 24-hour deadline. A later approval scan schedules rejection of expired actions. Delegate results are marked as data before a normal-tool continuation combines them, but this instruction does not itself prevent prompt injection.
 
 ## Dispatch refusals

@@ -24,9 +24,11 @@ import { mcpApprovalBinding, mcpCallSchema } from "./mcp.ts";
 import type { McpApprovalBinding, McpCall } from "./mcp.ts";
 import { createModel } from "./model.ts";
 import { modelOptions } from "./model-settings.ts";
-import type { BackgroundModelPurpose, BackgroundModelRun, TurnModels } from "./model-settings.ts";
+import type { BackgroundModelRun, TurnModels } from "./model-settings.ts";
 import type { Meter, ModelUsage } from "./runs.ts";
 import { Memory } from "./second-brain.ts";
+import { pinReportSkillRead, skillRevisionSchema } from "./skills.ts";
+import type { SkillRevision, Skills } from "./skills.ts";
 import { Soul, soulBlock } from "./soul.ts";
 import { requestsTaskList, TaskList } from "./task-list.ts";
 import { guardWorkspaceOutputs, scanModelToolOutputs } from "./tool-output.ts";
@@ -141,6 +143,10 @@ function scanCompaction(messages: Array<SessionMessage>) {
 /** The conversation that the Assistant holds itself. It always exists. */
 export const MAIN = "main";
 
+export type BackgroundTurn = { origin: "monitor" } | { origin: "schedule"; skill?: SkillRevision };
+
+export const REPORT_SKILL_FAILURE = "Skipped scheduled report ";
+
 /** The prompt's context blocks whose text comes from the shared tools. */
 export type Blocks = Record<"codemode" | "second_brain" | "skills", string>;
 
@@ -195,6 +201,8 @@ export interface Hub {
 	reportCapability(conversation: string, run: string): Promise<string>;
 	openBrowser(conversation: string, request: BrowserRequest): Promise<string>;
 	taskListAllowed(conversation: string, run: string): Promise<boolean>;
+	readReportSkill(skill: SkillRevision): Promise<ReturnType<Skills["readReportSkill"]>>;
+	continuationScheduleRun(conversation: string, run: string): Promise<string | undefined>;
 	/** Writes SOUL.md over the revision `etag`, if the owner started the run. Resolves with the new etag. */
 	saveSoul(
 		conversation: string,
@@ -257,6 +265,9 @@ export abstract class Chat extends Think<Env> {
 	private memory: Memory | undefined;
 	private capabilitySource: string | undefined;
 	private turnModels: { id: string; models: Promise<TurnModels> } | undefined;
+	private reportSkill:
+		| { run: string; schedule: string; skill: SkillRevision; instructions: string }
+		| undefined;
 	private readonly transcript = new Transcript(this.ctx.storage.sql);
 	private readonly taskList = new TaskList(this.ctx.storage.kv);
 
@@ -298,6 +309,21 @@ export abstract class Chat extends Think<Env> {
 			}
 		}
 		return hub.resolveTurnModels();
+	}
+
+	private async attachedReportSkill(hub: Hub, run: string, instructions: string) {
+		const submission = run.startsWith("decision-continue:")
+			? await hub.continuationScheduleRun(this.conversation, run)
+			: run;
+		const schedule = submission && /^schedule:([\w-]+):\d+$/u.exec(submission)?.[1];
+		if (!submission || !schedule) {
+			return;
+		}
+		const metadata = (await this.inspectSubmission(submission))?.metadata;
+		if (metadata?.origin !== "schedule" || metadata.skill === undefined) {
+			return;
+		}
+		return { run, schedule, skill: skillRevisionSchema.parse(metadata.skill), instructions };
 	}
 
 	override async onStart() {
@@ -449,6 +475,10 @@ export abstract class Chat extends Think<Env> {
 			);
 		}
 		const scanned = scanSkillSection(system);
+		const instructions = blockedInstruction(system) ? this.getSystemPrompt() : scanned;
+		this.reportSkill = requestId
+			? await this.attachedReportSkill(hub, requestId, instructions)
+			: undefined;
 		const latest = messages.at(-1);
 		const wantsTaskList =
 			latest?.role === "user" &&
@@ -467,9 +497,7 @@ export abstract class Chat extends Think<Env> {
 			});
 		}
 		return {
-			...(blockedInstruction(system)
-				? { instructions: this.getSystemPrompt() }
-				: scanned !== system && { instructions: scanned }),
+			...(instructions !== system && { instructions }),
 			tools: turnTools,
 			model: createModel(this.env, this.meter(), selection),
 			maxOutputTokens: 16_000,
@@ -479,6 +507,23 @@ export abstract class Chat extends Think<Env> {
 	}
 
 	override async beforeStep({ messages }: Parameters<Think<Env>["beforeStep"]>[0]) {
+		let instructions: string | undefined;
+		const attachment = this.reportSkill;
+		if (attachment?.run === this.currentRun()) {
+			const { schedule, skill } = attachment;
+			const checked = await (await this.hub()).readReportSkill(skill);
+			if ("error" in checked) {
+				throw new Error(
+					`${REPORT_SKILL_FAILURE}${schedule}. ${checked.error} Reschedule the report with an active revision from /skills usage. If the old schedule is still listed, cancel it. To restore a skill, see /skills archived.`,
+				);
+			}
+			instructions = [
+				attachment.instructions,
+				"Use this approved local skill for the scheduled report. Apply the usual tool permissions and approval requirements.",
+				JSON.stringify({ ...skill, ...checked }),
+				"To read a listed reference, call skills with operation read_reference and the exact name, revision, and path above.",
+			].join("\n\n");
+		}
 		const suspect = messages.some(
 			(message) =>
 				message.role === "assistant" &&
@@ -577,12 +622,16 @@ export abstract class Chat extends Think<Env> {
 				}),
 			};
 		});
-		return changed ? { messages: scanned } : filtered;
+		const result = changed ? { messages: scanned } : filtered;
+		return instructions === undefined ? result : { ...result, instructions };
 	}
 
 	override beforeToolCall({ toolName, input }: Parameters<Think<Env>["beforeToolCall"]>[0]) {
 		if (toolInputHasCredential(toolName, input)) {
 			return { action: "substitute" as const, input: {}, output: { error: CREDENTIAL_BLOCKED } };
+		}
+		if (toolName === "skills" && this.reportSkill?.run === this.currentRun()) {
+			return pinReportSkillRead(input, this.reportSkill.skill);
 		}
 		if (toolName === "mcp_ask") {
 			// Think keeps the original input in model history. Give the approval hook its own copy.
@@ -667,7 +716,7 @@ export abstract class Chat extends Think<Env> {
 	}
 
 	/** Starts a turn with all tools. A second call with the same ID is a no-op. */
-	async startTurn(id: string, text: string, origin?: BackgroundModelPurpose) {
+	async startTurn(id: string, text: string, metadata?: BackgroundTurn) {
 		await this.submitMessages(
 			[
 				{
@@ -681,7 +730,7 @@ export abstract class Chat extends Think<Env> {
 					],
 				},
 			],
-			{ submissionId: id, ...(origin && { metadata: { origin } }) },
+			{ submissionId: id, metadata },
 		);
 	}
 

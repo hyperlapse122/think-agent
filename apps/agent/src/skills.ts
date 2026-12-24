@@ -33,6 +33,8 @@ const skillName = z
 	.string()
 	.max(MAX_SKILL_NAME_LENGTH)
 	.regex(/^[a-z][a-z0-9-]*$/u);
+export const skillRevisionSchema = z.object({ name: skillName, revision: z.uuid() });
+export type SkillRevision = z.infer<typeof skillRevisionSchema>;
 const referencePath = z
 	.string()
 	.max(120)
@@ -96,6 +98,24 @@ const skillRequest = z
 			}),
 		]),
 	);
+const skillToolSchema = z.object({ request: skillRequest });
+
+export function pinReportSkillRead(input: unknown, skill: SkillRevision) {
+	const { data } = skillToolSchema.safeParse(input);
+	const request = data?.request;
+	if (
+		(request?.operation === "read" || request?.operation === "read_reference") &&
+		request.name === skill.name
+	) {
+		if (request.revision !== undefined && request.revision !== skill.revision) {
+			return {
+				action: "substitute" as const,
+				output: { error: "Use the revision attached to this scheduled report." },
+			};
+		}
+		return { action: "allow" as const, input: { request: { ...request, ...skill } } };
+	}
+}
 
 type Draft = z.infer<typeof draftSchema>;
 type Patch = Extract<z.infer<typeof skillRequest>, { operation: "patch" }>;
@@ -350,13 +370,30 @@ export class Skills {
 			: "";
 	}
 
+	readReportSkill({ name, revision: id }: SkillRevision) {
+		const state = this.state();
+		const revision = current(state, name);
+		if (revision?.archived) {
+			return { error: "The attached skill is archived." };
+		}
+		const draft = activeDraft(state, revision);
+		if (!draft) {
+			return { error: "The attached skill is missing." };
+		}
+		if (revision?.id !== id) {
+			return { error: "The attached skill revision is no longer active." };
+		}
+		if (draftRefusal(draft)) {
+			return { error: "The attached skill failed its safety check." };
+		}
+		return { procedure: draft.body, references: draft.references?.map(({ path }) => path) ?? [] };
+	}
+
 	tool() {
 		return tool({
 			description:
 				"Read by name or require a specific revision. read_reference uses revision and path from read. propose replaces the skill. patch uses name, revision, exact match, replacement, reason and optional path. Owner approval required. Store personal facts and preferences in Second Brain.",
-			inputSchema: z.object({
-				request: skillRequest,
-			}),
+			inputSchema: skillToolSchema,
 			execute: ({ request }) => {
 				const state = this.state();
 				if (request.operation === "list") {
