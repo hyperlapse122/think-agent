@@ -17,6 +17,7 @@ import { createModel } from "../src/model.ts";
 import { BudgetError, Runs } from "../src/runs.ts";
 import { Skills } from "../src/skills.ts";
 import { smokeCheck } from "../src/smoke.ts";
+import { TaskList } from "../src/task-list.ts";
 import { Transcript } from "../src/transcript.ts";
 import { spyOnGateway } from "./harness.ts";
 import { fixtureResponse } from "./release-fixture.ts";
@@ -953,13 +954,28 @@ function conversationSmoke() {
 
 it("reports a release-matched verdict for concurrent named-conversation fixture runs", async () => {
 	const owner = await getAgentByName(exports.Assistant, "main");
-	const before = await runInDurableObject(owner, async ({ session }) => {
-		await session.appendMessage({
+	const before = await runInDurableObject(owner, async (instance, { storage }) => {
+		await instance.session.appendMessage({
 			id: "owner-conversation-sentinel",
 			role: "user",
 			parts: [{ type: "text", text: "Owner conversation sentinel" }],
 		});
-		return session.getHistory();
+		const execute = new TaskList(storage.kv).tool(async () => true).execute;
+		const options = { toolCallId: "owner-sentinel", messages: [], context: {} };
+		const first = await execute({}, options);
+		if (!("revision" in first) || !first.revision) {
+			throw new Error("Missing owner task list revision");
+		}
+		await execute(
+			{
+				update: {
+					revision: first.revision,
+					items: [{ text: "Owner task sentinel", status: "pending" }],
+				},
+			},
+			options,
+		);
+		return await instance.session.getHistory();
 	});
 	const gateway = spyOnGateway().mockRejectedValue(new Error("Unexpected gateway call"));
 	const search = vi.spyOn(env.AI, "websearch").mockRejectedValue(new Error("Unexpected search"));
@@ -978,8 +994,9 @@ it("reports a release-matched verdict for concurrent named-conversation fixture 
 	expect(search).not.toHaveBeenCalled();
 	expect(outbound).not.toHaveBeenCalled();
 	expect((await env.SECOND_BRAIN?.call("test_requests", {}))?.text).toBe("[]");
-	await runInDurableObject(owner, async ({ session }) => {
-		expect(await session.getHistory()).toEqual(before);
+	await runInDurableObject(owner, async (instance) => {
+		expect(await instance.session.getHistory()).toEqual(before);
+		expect(instance.taskProgress()).toBe("0 of 1 done\nPending · Owner task sentinel");
 	});
 });
 
@@ -1023,6 +1040,20 @@ it("rejects unauthorized and stale requests and clears an interrupted conversati
 	expect((await conversationSmoke()).status).toBe(200);
 	await expectConversationFixtureClean();
 });
+
+async function expectConversationFailure() {
+	const response = await conversationSmoke();
+	vi.restoreAllMocks();
+	expect(response.status).toBe(503);
+	expect(response.headers.get("cache-control")).toBe("no-store");
+	expect(await response.json()).toEqual({
+		release: env.RELEASE_SHA,
+		checks: { conversations: "failed" },
+	});
+	await expectConversationFixtureClean();
+	expect((await conversationSmoke()).status).toBe(200);
+	await expectConversationFixtureClean();
+}
 
 it.each(["selection", "reroute", "search leak", "storage error"])(
 	"fails closed and cleans up on conversation fixture %s",
@@ -1068,19 +1099,48 @@ it.each(["selection", "reroute", "search leak", "storage error"])(
 				);
 				break;
 		}
-		const response = await conversationSmoke();
-		vi.restoreAllMocks();
-		expect(response.status).toBe(503);
-		expect(response.headers.get("cache-control")).toBe("no-store");
-		expect(await response.json()).toEqual({
-			release: env.RELEASE_SHA,
-			checks: { conversations: "failed" },
-		});
-		await expectConversationFixtureClean();
-		expect((await conversationSmoke()).status).toBe(200);
-		await expectConversationFixtureClean();
+		await expectConversationFailure();
 	},
 );
+
+it.each([
+	"missing task progress",
+	"background task access",
+	"accepted stale revision",
+	"skipped task reset",
+])("fails closed and cleans up on conversation task list %s", async (failure) => {
+	switch (failure) {
+		case "missing task progress":
+			vi.spyOn(TaskList.prototype, "progress").mockReturnValue("Private task progress");
+			break;
+		case "background task access":
+			vi.spyOn(Approvals.prototype, "turnAccess").mockReturnValue("owner");
+			break;
+		case "accepted stale revision": {
+			const tool = TaskList.prototype.tool;
+			vi.spyOn(TaskList.prototype, "tool").mockImplementation(function (this: TaskList, allowed) {
+				const taskTool = tool.call(this, allowed);
+				return {
+					...taskTool,
+					execute: async (input, options) => {
+						const result = await taskTool.execute(input, options);
+						if (!("error" in result || "revision" in result)) {
+							throw new Error("Unexpected task list tool result");
+						}
+						return result.error === "The task list changed. Read it before updating."
+							? { revision: crypto.randomUUID() }
+							: result;
+					},
+				};
+			});
+			break;
+		}
+		case "skipped task reset":
+			vi.spyOn(TaskList.prototype, "clear").mockImplementation(() => {});
+			break;
+	}
+	await expectConversationFailure();
+});
 
 function approvalFixture() {
 	return getAgentByName(exports.ApprovalSmoke, "approval-smoke");
