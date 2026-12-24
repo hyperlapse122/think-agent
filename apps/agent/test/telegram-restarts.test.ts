@@ -18,6 +18,13 @@ async function wake() {
 	await runInDurableObject(await main(), () => {});
 }
 
+// The fetch stub sees a send before workerd's output gate would let it leave the object.
+// Keep the acknowledgement blocked, but commit the posting checkpoint before the crash.
+async function restartAfterPost() {
+	await runInDurableObject(await main(), (_, { storage }) => storage.sync());
+	await abortAllDurableObjects();
+}
+
 async function waitForDeliveries() {
 	await vi.waitFor(
 		async () => {
@@ -81,15 +88,18 @@ it(
 			await vi.waitFor(() => expect(first).toBeDefined(), { timeout: 15_000 });
 			expect(requests).toBe(2);
 			expect(sent).toHaveLength(1);
-			await abortAllDurableObjects();
+			await restartAfterPost();
 			await wake();
 			await vi.waitFor(() => expect(recovered).toBe(true), { timeout: 30_000 });
 			expect(requests).toBe(2);
 			expect(sent).toHaveLength(1);
-			await ask(492, "second", sent);
+			model.answer = "second reply";
+			await ask(492, "second", sent, "second reply");
 			await waitForDeliveries();
-			expect(sent).toHaveLength(2);
-			expect(sent.every((body) => body.includes("pong"))).toBe(true);
+			expect(sent).toEqual([
+				expect.stringContaining("pong"),
+				expect.stringContaining("second reply"),
+			]);
 		} finally {
 			spy.mockRestore();
 			resume.resolve();
@@ -106,7 +116,7 @@ it(
 		try {
 			expect((await deliver(update(501, "first"))).status).toBe(200);
 			await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
-			await abortAllDurableObjects();
+			await restartAfterPost();
 		} finally {
 			ack.resolve();
 		}
