@@ -12,6 +12,9 @@ const SERVER_URL = ORIGIN + "/mcp";
 const CALLBACK_URL = ORIGIN + MCP_CALLBACK_PATH;
 const SERVER = "fixture";
 const TOOL = "count_effect";
+const INSPECT = "inspect_effect";
+const PREVIEW = "preview_effect";
+const DESCRIPTION = "Synthetic effect · 효과 조회";
 const FIRST = "first";
 const SECOND = "second";
 const RUN = "messenger:fixture";
@@ -28,12 +31,88 @@ function unexpected(): never {
 	throw new Error("Unexpected MCP grant fixture operation");
 }
 
+function catalogTool(name: string) {
+	return {
+		serverId: SERVER,
+		name,
+		description: DESCRIPTION,
+		inputSchema: {
+			type: "object" as const,
+			properties: { marker: { type: "string" } },
+			required: ["marker"],
+		},
+	};
+}
+
+async function exerciseDiscovery(servers: McpServers, inspect: ReturnType<typeof catalogTool>) {
+	const { execute } = servers.tool();
+	const context = { toolCallId: MCP_GRANT_SMOKE, messages: [], context: {} };
+	const list = (offset = 0, server = SERVER, query = "ＥＦＦＥＣＴ 효과") =>
+		execute({ request: { operation: "list", server, query, limit: 1, offset } }, context);
+	const describe = (tool: string) =>
+		execute({ request: { operation: "describe", server: SERVER, tool } }, context);
+	const command = (text: string) => servers.ownerCommand(`/mcp ${text}`, ORIGIN);
+	const countSummary = { server: SERVER, tool: TOOL, mode: "ask", description: DESCRIPTION };
+	const inspectSummary = { ...countSummary, tool: INSPECT, mode: "auto" };
+	const page = async (
+		result: ReturnType<typeof list>,
+		tools: Array<typeof countSummary>,
+		nextOffset: number | null,
+	) => {
+		const value = await result;
+		requireCheck(
+			typeof value === "object" &&
+				value !== null &&
+				"tools" in value &&
+				JSON.stringify(value.tools) === JSON.stringify(tools) &&
+				value.nextOffset === nextOffset,
+		);
+	};
+	const unavailable = async (tool: string) => {
+		const denied = await Promise.resolve(describe(tool)).then(
+			() => false,
+			(error: unknown) =>
+				error instanceof Error && error.message === "The MCP tool is unavailable or has changed.",
+		);
+		requireCheck(denied);
+	};
+
+	requireCheck((await command(`trust ${SERVER} ${INSPECT}`)).includes(`${INSPECT} [auto]`));
+	await page(list(), [countSummary], 1);
+	await page(list(1), [inspectSummary], null);
+	await page(list(0, "other"), [], null);
+	await page(list(0, SERVER, "ＥＦＦＥＣＴ 없는"), [], null);
+	await unavailable(PREVIEW);
+	requireCheck(
+		JSON.stringify(await describe(INSPECT)) ===
+			JSON.stringify({ ...inspectSummary, inputSchema: inspect.inputSchema }),
+	);
+
+	inspect.inputSchema = { ...inspect.inputSchema, properties: { marker: { type: "number" } } };
+	await page(list(), [countSummary], null);
+	await unavailable(INSPECT);
+	requireCheck((await command(`trust ${SERVER} ${INSPECT}`)).includes(`${INSPECT} [auto]`));
+	requireCheck(
+		JSON.stringify(await describe(INSPECT)) ===
+			JSON.stringify({ ...inspectSummary, inputSchema: inspect.inputSchema }),
+	);
+
+	await command(`revoke ${SERVER} ${TOOL}`);
+	await page(list(), [inspectSummary], null);
+	await unavailable(TOOL);
+	await command(`disable ${SERVER}`);
+	await page(list(), [], null);
+	await unavailable(INSPECT);
+}
+
 export async function exerciseMcpGrants(storage: DurableObjectStorage) {
 	let effects = 0;
 	let transportAttempts = 0;
 	let duringResolution: (() => Promise<void>) | undefined;
 	let beforeTransport: (() => Promise<void>) | undefined;
 	let connected = false;
+	const inspect = catalogTool(INSPECT);
+	const catalog = [inspect, catalogTool(PREVIEW), catalogTool(TOOL)];
 	const provider = new McpOAuthProvider(storage, MCP_GRANT_SMOKE, CALLBACK_URL, undefined);
 	provider.serverId = SERVER;
 	const transport = provider.wrapMcpFetch(async (url) => {
@@ -44,28 +123,25 @@ export async function exerciseMcpGrants(storage: DurableObjectStorage) {
 
 	const host: McpHost = {
 		mcp: {
-			listTools: ({ serverId } = {}) =>
-				connected && serverId === SERVER
-					? [
-							{
-								serverId: SERVER,
-								name: TOOL,
-								namespacedName: `${SERVER}.${TOOL}`,
-								description: "A harmless synthetic effect.",
-								inputSchema: { type: "object" },
-							},
-						]
-					: [],
+			listTools: ({ serverId } = {}) => (connected && serverId === SERVER ? catalog : []),
 			listServers: () =>
 				connected ? [{ id: SERVER, server_url: SERVER_URL, callback_url: CALLBACK_URL }] : [],
-			mcpConnections: {},
+			mcpConnections: {
+				[SERVER]: {
+					connectionState: "ready",
+					get client() {
+						return unexpected();
+					},
+					clearResumedSession: unexpected,
+				},
+			},
 			waitForConnections: async () => {
 				await duringResolution?.();
 			},
 			callTool: async ({ serverId, name, arguments: input }) => {
+				transportAttempts++;
 				requireCheck(serverId === SERVER && name === `${SERVER}.${TOOL}`);
 				requireCheck(JSON.stringify(input) === JSON.stringify(CALL.input));
-				transportAttempts++;
 				await beforeTransport?.();
 				const response = await transport(SERVER_URL);
 				return { content: [{ type: "text", text: await response.text() }] };
@@ -254,6 +330,8 @@ export async function exerciseMcpGrants(storage: DurableObjectStorage) {
 	};
 	await expectDenied(() => dispatch(SECOND, resolving), noLongerApplies);
 	duringResolution = undefined;
+	requireCheck(transportAttempts === beforeResolving && effects === 6);
+	await exerciseDiscovery(servers, inspect);
 	requireCheck(transportAttempts === beforeResolving && effects === 6);
 	return true;
 }
