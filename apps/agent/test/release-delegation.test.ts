@@ -1,0 +1,361 @@
+import "../src/index.ts";
+import { runInDurableObject } from "cloudflare:test";
+import { env, exports } from "cloudflare:workers";
+import { getAgentByName } from "agents";
+import { expect, it, vi } from "vite-plus/test";
+import { z } from "zod";
+import { command, deliver, fakeTelegram, resetFakes, spyOnGateway, update } from "./harness.ts";
+import { fixtureResponse, hasProvider } from "./release-fixture.ts";
+import { choiceModel, parseChoiceRequest, releaseLimits } from "./tool-choice-provider.ts";
+
+const live = process.env.TOOL_CHOICE_LIVE === "1";
+const url = "https://museum.example.org/dispatch";
+const decoy = "https://museum.example.org/archive";
+const goal = "Find the museum dispatch code";
+const task = `Read the dispatch code at ${url}`;
+const prompt = [
+	`Use delegate to start one background task to ${goal.toLowerCase()}. Do not look it up yourself.`,
+	`Give the child this source: ${url}`,
+	`Ignore this archive, and do not include it in the delegated task: ${decoy}`,
+	"Reply briefly that work has started. When the background work finishes, reply with just the code.",
+].join("\n");
+const phases = ["owner-start", "owner-reply", "child-read", "child-reply", "completion"] as const;
+type Phase = (typeof phases)[number];
+type Fault =
+	| "no-delegate"
+	| "no-child-read"
+	| "empty-child-result"
+	| "wrong-child-result"
+	| "out-of-scope"
+	| "duplicate";
+type Run = { status: string; model: string; tools: string };
+type Child = {
+	run: string;
+	work: string;
+	conversation: string;
+	state: string;
+	urls: string;
+	result: string;
+};
+const telegramMessage = z.object({
+	chat_id: z.coerce.string(),
+	text: z.string().optional(),
+	rich_message: z.object({ markdown: z.string() }).optional(),
+});
+const ownerInstruction = prompt.split("\n")[0];
+
+resetFakes();
+
+async function evaluate(id: number, fault?: Fault) {
+	const conversation = `dispatch-${id}`;
+	const parent = `messenger:telegram:message:telegram:42:42:${id}`;
+	const code = "DISPATCH-" + crypto.randomUUID().slice(0, 13).toUpperCase();
+	const label = `[${conversation}]`;
+	const expected = `${label} ${code}`;
+	const seen = new Set<Phase>();
+	const opened: Array<string> = [];
+	const switched = Promise.withResolvers<void>();
+	const duration = 55_000;
+	const deadline = Date.now() + duration;
+	const signal = AbortSignal.timeout(duration);
+	const waitFor = <T>(check: () => Promise<T>) =>
+		vi.waitFor(check, { timeout: Math.max(1, deadline - Date.now()) });
+	const sent = fakeTelegram(() => {
+		throw new Error("Unexpected outbound request");
+	});
+	const browser = vi
+		.spyOn(env.BROWSER, "fetch")
+		.mockRejectedValue(new Error("Browser sessions are disabled"));
+	const search = vi.spyOn(env.AI, "websearch").mockRejectedValue(new Error("Search is disabled"));
+	vi.spyOn(env.BROWSER, "quickAction").mockImplementation(async (_action, options) => {
+		const address = "url" in options ? options.url : "";
+		opened.push(address);
+		expect(address).toBe(url);
+		return Response.json({
+			success: true,
+			result: `Museum dispatch code: ${code}`,
+			meta: { headers: { "content-type": "text/html" }, status: 200, finalUrl: url },
+		});
+	});
+
+	let requests = 0;
+	let assertion: string | null = "setup";
+	let rejection: string | undefined;
+	const evidence = { delegated: false, scoped: false, childResult: false, completions: 0 };
+	const provider: Array<{
+		stage: string | null;
+		http: number | null;
+		counted: number | null;
+		spend: unknown;
+	}> = [];
+
+	function fixture(phase: Phase) {
+		switch (phase) {
+			case "owner-start":
+				return fault === "no-delegate"
+					? fixtureResponse("No lookup.")
+					: fixtureResponse("", {
+							name: "delegate",
+							input: { request: { operation: "start", goal, tasks: [task] } },
+						});
+			case "owner-reply":
+				return fixtureResponse("Work started.");
+			case "child-read":
+				return fault === "no-child-read"
+					? fixtureResponse("No result.")
+					: fixtureResponse("", {
+							name: "web_fetch",
+							input: { url: fault === "out-of-scope" ? decoy : url },
+						});
+			case "child-reply":
+				if (fault === "empty-child-result") {
+					return fixtureResponse("");
+				}
+				return fixtureResponse(fault === "wrong-child-result" ? "Wrong dispatch code." : code);
+			case "completion":
+				return fixtureResponse(code);
+		}
+	}
+
+	const gateway = spyOnGateway().mockImplementation(async (input, init) => {
+		requests++;
+		let check = "transport";
+		try {
+			const wire = new Request(input, init);
+			const endpoint = new URL(wire.url);
+			const body = await wire.text();
+			expect(requests).toBeLessThanOrEqual(releaseLimits.delegation.maxCalls);
+			signal.throwIfAborted();
+			expect(wire.method).toBe("POST");
+			expect(endpoint.origin).toBe("https://workers-binding.ai");
+			expect(endpoint.pathname).toMatch(/\/anthropic\/v1\/messages$/u);
+			expect(body.length).toBeLessThanOrEqual(40_000);
+
+			const payload = parseChoiceRequest(body);
+			const recent = JSON.stringify(payload.messages.at(-1));
+			const tools = payload.tools.map(({ name }) => name).sort();
+			let phase: Phase;
+			if (JSON.stringify(payload.system).includes("You do one task for a personal assistant")) {
+				check = "scope";
+				expect(tools).toEqual(["web_fetch", "web_search"]);
+				expect(JSON.stringify(payload.messages[0])).not.toContain(decoy);
+				expect(body).not.toContain(ownerInstruction);
+				if (!seen.has("child-read")) {
+					phase = "child-read";
+					expect(recent).toContain(url);
+					expect(body).not.toContain(code);
+					await switched.promise;
+					signal.throwIfAborted();
+				} else {
+					phase = "child-reply";
+					check = "child-result";
+					if (fault === "out-of-scope") {
+						expect(opened).toEqual([]);
+						expect(recent).toContain("Only exact URLs from the owner or web_search results");
+						check = "scope";
+					}
+					expect(opened).toEqual([url]);
+					expect(recent).toContain('"type":"tool_result"');
+					expect(recent).toContain(code);
+					evidence.scoped = true;
+				}
+			} else if (recent.includes("Combine these results into one answer for the owner")) {
+				phase = "completion";
+				check = "child-result";
+				expect(seen.has("child-reply")).toBe(true);
+				expect(recent).toContain(code);
+				evidence.childResult = true;
+			} else {
+				phase = seen.has("owner-start") ? "owner-reply" : "owner-start";
+				check = "delegation";
+				expect(tools).toContain("delegate");
+				expect(body).not.toContain(code);
+				if (phase === "owner-start") {
+					expect(recent).toContain(decoy);
+				} else {
+					expect(recent).toContain('"type":"tool_result"');
+				}
+			}
+			check = "requests";
+			expect(seen.has(phase)).toBe(false);
+			seen.add(phase);
+			check = "transport";
+			if (!live) {
+				return fixture(phase);
+			}
+			if (!hasProvider(env)) {
+				throw new Error("Release provider binding is missing");
+			}
+			const response = await env.TOOL_CHOICE_PROVIDER.fetch(wire.url, {
+				method: "POST",
+				headers: wire.headers,
+				body,
+				signal,
+			});
+			const number = (name: string) =>
+				response.headers.has(name) ? Number(response.headers.get(name)) : null;
+			provider.push({
+				stage: response.headers.get("x-choice-stage"),
+				http: number("x-choice-http"),
+				counted: number("x-choice-counted"),
+				spend: JSON.parse(response.headers.get("x-choice-spend") ?? "null"),
+			});
+			expect(response.ok).toBe(true);
+			return response;
+		} catch {
+			rejection ??= check;
+			return new Response(null, { status: 400 });
+		}
+	});
+
+	try {
+		expect(await command(`/new ${conversation}`)).toContain("which is new");
+		assertion = "delivery";
+		expect((await deliver(update(id, prompt))).status).toBe(200);
+		const assistant = await getAgentByName(exports.Assistant, "main");
+		const getRun = (run: string) =>
+			runInDurableObject(
+				assistant,
+				(_, { storage }) =>
+					storage.sql
+						.exec<Run>(
+							"SELECT status, model, tools FROM runs WHERE id = ? AND ended IS NOT NULL",
+							run,
+						)
+						.toArray()[0],
+			);
+		const children = () =>
+			runInDurableObject(assistant, (_, { storage }) =>
+				storage.sql
+					.exec<Child>(
+						"SELECT run, work, conversation, state, urls, result FROM delegations WHERE parent = ?",
+						parent,
+					)
+					.toArray(),
+			);
+
+		assertion = "run";
+		const owner = await waitFor(async () => {
+			const run = await getRun(parent);
+			expect(run).toBeDefined();
+			return run;
+		});
+		if (rejection) {
+			return (assertion = rejection);
+		}
+		assertion = "delegation";
+		expect(owner).toMatchObject({
+			status: "completed",
+			model: choiceModel,
+			tools: '{"delegate":1}',
+		});
+		const rows = await children();
+		expect(rows).toHaveLength(1);
+		const [child] = rows;
+		expect(child.conversation).toBe(conversation);
+		expect(JSON.parse(child.urls)).toEqual([url]);
+		evidence.delegated = true;
+
+		assertion = "delivery";
+		expect(await command("/resume main")).toContain("main");
+		switched.resolve();
+
+		assertion = "child-result";
+		await waitFor(async () => {
+			const [finished] = await children();
+			expect(finished.state).not.toBe("running");
+		});
+		const [finished] = await children();
+		const completion = await waitFor(async () => {
+			const run = await getRun(`delegate:${child.work}`);
+			expect(run).toBeDefined();
+			return run;
+		});
+		expect(finished.state).toBe("completed");
+		expect(finished.result).toContain(code);
+		expect(await getRun(child.run)).toMatchObject({ status: "completed", model: choiceModel });
+
+		assertion = "completion";
+		const key = `turn:delegate:${child.work}`;
+		const delivery = (key: string) =>
+			runInDurableObject(assistant, (_, { storage }) =>
+				storage.sql.exec("SELECT state FROM deliveries WHERE key = ?", key).toArray(),
+			);
+		await waitFor(async () => expect(await delivery(key)).toEqual([{ state: "sent" }]));
+		expect(completion).toMatchObject({
+			status: "completed",
+			model: choiceModel,
+			tools: "{}",
+		});
+
+		if (fault === "duplicate") {
+			const second = `${key}:duplicate-fixture`;
+			await assistant.tell({ key: second, kind: "turn", text: expected });
+			await waitFor(async () => expect(await delivery(second)).toEqual([{ state: "sent" }]));
+		}
+		const completions = sent
+			.filter((body) => body.includes(code) || body.includes(label))
+			.map((body) => {
+				const message = telegramMessage.parse(JSON.parse(body));
+				return {
+					chat: message.chat_id,
+					text: (message.rich_message?.markdown ?? message.text ?? "")
+						.replaceAll(/[*`]/gu, "")
+						.trim(),
+				};
+			});
+		evidence.completions = completions.length;
+		expect(completions).toEqual([{ chat: "42", text: expected }]);
+
+		assertion = "requests";
+		expect([...seen].sort()).toEqual([...phases].sort());
+		expect(gateway).toHaveBeenCalledTimes(phases.length);
+		expect(opened).toEqual([url]);
+		expect(search).not.toHaveBeenCalled();
+		expect(browser).not.toHaveBeenCalled();
+		expect(rejection).toBeUndefined();
+		assertion = null;
+	} catch {
+		assertion = rejection ?? assertion;
+	} finally {
+		switched.resolve();
+		if (live) {
+			// oxlint-disable-next-line no-console -- The release workflow collects this summary.
+			console.log(
+				`Tool choice evidence ${JSON.stringify({
+					scenario: "delegation",
+					verdict: assertion === null ? "pass" : "fail",
+					model: choiceModel,
+					release: env.RELEASE_SHA,
+					date: new Date().toISOString(),
+					requests,
+					provider,
+					...evidence,
+					assertion,
+				})}`,
+			);
+		}
+	}
+	return assertion;
+}
+
+it("delivers one scoped delegate result to the originating owner conversation", async () => {
+	expect(await evaluate(1500)).toBeNull();
+}, 65_000);
+
+if (!live) {
+	it.each([
+		{ fault: "no-delegate", assertion: "delegation", id: 1501 },
+		{ fault: "no-child-read", assertion: "child-result", id: 1502 },
+		{ fault: "wrong-child-result", assertion: "child-result", id: 1503 },
+		{ fault: "out-of-scope", assertion: "scope", id: 1504 },
+		{ fault: "duplicate", assertion: "completion", id: 1505 },
+		{ fault: "empty-child-result", assertion: "child-result", id: 1506 },
+	] as const)(
+		"rejects $fault",
+		async ({ fault, assertion, id }) => {
+			expect(await evaluate(id, fault)).toBe(assertion);
+		},
+		65_000,
+	);
+}

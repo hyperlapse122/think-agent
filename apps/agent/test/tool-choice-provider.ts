@@ -7,15 +7,21 @@ export const correctionLimits = [
 	{ maxInput: 13_600, maxOutput: 16 },
 	{ maxInput: 13_000, maxOutput: 32 },
 ] as const;
-export const releaseLimits = {
-	toolChoice: { maxInput: 11_600, maxCalls: 6 },
-	memory: { maxInput: 13_000, maxCalls: 2 },
-	skill: { maxInput: 11_600, maxCalls: 2 },
-	correction: { maxInput: correctionLimits[1].maxInput, maxCalls: correctionLimits.length },
-} as const;
-export type ReleaseProfile = keyof typeof releaseLimits;
-export const maxOutput = 512;
 export const skillOutput = 96;
+export const maxOutput = 512;
+export const releaseLimits = {
+	toolChoice: { maxInput: 11_600, maxCalls: 6, maxOutput },
+	memory: { maxInput: 13_000, maxCalls: 2, maxOutput },
+	skill: { maxInput: 11_600, maxCalls: 2, maxOutput: skillOutput },
+	correction: {
+		maxInput: correctionLimits[1].maxInput,
+		maxCalls: correctionLimits.length,
+		maxOutput,
+	},
+	delegation: { maxInput: 11_600, maxCalls: 5, maxOutput: 256 },
+} as const;
+const delegationChildLimits = { maxInput: 2000, maxOutput: 128 };
+export type ReleaseProfile = keyof typeof releaseLimits;
 const provider = "https://api.anthropic.com/v1/messages";
 const releaseBudget = 210_000_000;
 const rates = { input: 2000, write: 2500, read: 200, output: 10_000 };
@@ -71,7 +77,7 @@ export function createReleaseLedger(limit = releaseBudget) {
 		reserve(
 			profile: ReleaseProfile,
 			outputLimit: number,
-			inputLimit = releaseLimits[profile].maxInput,
+			inputLimit: number = releaseLimits[profile].maxInput,
 		) {
 			const reserved = inputLimit * rates.write + outputLimit * rates.output;
 			if (pending) {
@@ -196,7 +202,7 @@ export function releaseProvider(
 	ledger = createReleaseLedger(),
 	profile: ReleaseProfile = "toolChoice",
 ) {
-	const { maxCalls, maxInput } = releaseLimits[profile];
+	const limits = releaseLimits[profile];
 	let calls = 0;
 	return async (wire: Request) => {
 		let stage = "credential";
@@ -221,17 +227,22 @@ export function releaseProvider(
 		}
 		stage = "request";
 		const body = await wire.text();
-		if (wire.method !== "POST" || ++calls > maxCalls || body.length > 40_000) {
+		if (wire.method !== "POST" || ++calls > limits.maxCalls || body.length > 40_000) {
 			return report(400);
 		}
 		try {
 			const payload = parseChoiceRequest(body, false);
-			const correction = profile === "correction" ? correctionLimits[calls - 1] : undefined;
-			const inputLimit = correction?.maxInput ?? maxInput;
-			payload.max_tokens = Math.min(
-				payload.max_tokens,
-				correction?.maxOutput ?? (profile === "skill" ? skillOutput : maxOutput),
-			);
+			const callLimits =
+				(profile === "correction" && correctionLimits[calls - 1]) ||
+				(profile === "delegation" &&
+					["web_fetch", "web_search"].every((name) =>
+						payload.tools.some((tool) => tool.name === name),
+					) &&
+					payload.tools.length === 2 &&
+					delegationChildLimits) ||
+				limits;
+			const inputLimit = callLimits.maxInput;
+			payload.max_tokens = Math.min(payload.max_tokens, callLimits.maxOutput);
 			const headers = new Headers({
 				"content-type": "application/json",
 				"anthropic-version": wire.headers.get("anthropic-version") ?? "2023-06-01",

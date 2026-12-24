@@ -42,6 +42,9 @@ it("fans out, combines the results in one message and gives children no way to a
 	expect(tools).not.toContain("second_brain__remember");
 	expect(tools).not.toContain("memory_admin");
 	expect(tools).not.toContain("delegate");
+	expect(tools).not.toContain("write");
+	expect(tools).not.toContain("edit");
+	expect(tools).not.toContain("delete");
 });
 
 it("finishes once when a restart cuts the children off", { timeout: 60_000 }, async () => {

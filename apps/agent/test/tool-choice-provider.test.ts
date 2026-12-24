@@ -447,9 +447,13 @@ it.each([0, -1])(
 	},
 );
 
-it.each([true, false])(
-	"replays the eight gates with stable tool cache hits=%s under the same ledger",
-	async (hits) => {
+it.each([
+	{ cache: "warm", stop: 18 },
+	{ cache: "cold throughout", stop: 7 },
+	{ cache: "cold during delegation", stop: 17 },
+])(
+	"replays the nine scenarios with a $cache cache under the same ledger",
+	async ({ cache, stop }) => {
 		const steps = [
 			["toolChoice", 10_721, 0, 8500, 64],
 			["toolChoice", 11_140, 8500, 0, 20],
@@ -464,14 +468,21 @@ it.each([true, false])(
 			["correction", 13_000, 9500, 0, 176],
 			["correction", 13_600, 9500, 0, 16],
 			["correction", 13_000, 9500, 0, 32],
+			["delegation", 10_900, 8500, 0, 128],
+			["delegation", 11_100, 8500, 0, 16],
+			["delegation", 1200, 0, 1200, 48],
+			["delegation", 1450, 0, 0, 24],
+			["delegation", 11_300, 8500, 0, 24],
 		] as const;
 		let index = 0;
+		const hit = (profile: string) =>
+			cache === "warm" || (cache === "cold during delegation" && profile !== "delegation");
 		const generate = vi.fn(() => {
-			const [, input, read, write, output] = steps[index];
+			const [profile, input, read, write, output] = steps[index];
 			const usage = {
 				input_tokens: input - read - write,
-				cache_read_input_tokens: hits ? read : 0,
-				cache_creation_input_tokens: write + (hits ? 0 : read),
+				cache_read_input_tokens: hit(profile) ? read : 0,
+				cache_creation_input_tokens: write + (hit(profile) ? 0 : read),
 			};
 			return sse(
 				{ ...streamStart, message: { model: choiceModel, usage } },
@@ -489,6 +500,7 @@ it.each([true, false])(
 			skill: releaseProvider("fixture-only", ledger, "skill"),
 			memory: releaseProvider("fixture-only", ledger, "memory"),
 			correction: releaseProvider("fixture-only", ledger, "correction"),
+			delegation: releaseProvider("fixture-only", ledger, "delegation"),
 		};
 		let committed = 0;
 		const reserves = [
@@ -505,11 +517,23 @@ it.each([true, false])(
 			34_260_000,
 			34_160_000,
 			32_820_000,
+			31_560_000,
+			31_560_000,
+			6_280_000,
+			6_280_000,
+			31_560_000,
 		];
 		for (const [profile, input, read, write, output] of steps) {
-			const response = await handles[profile](request());
+			const body =
+				index === 15 || index === 16
+					? {
+							...modelRequest,
+							tools: [...modelRequest.tools, { ...modelRequest.tools[0], name: "web_search" }],
+						}
+					: modelRequest;
+			const response = await handles[profile](request(body));
 			const reserved = reserves[index];
-			if (!hits && index === 7) {
+			if (index === stop) {
 				expect(response.status).toBe(413);
 				expect(response.headers.get("x-choice-stage")).toBe("budget");
 				break;
@@ -518,15 +542,15 @@ it.each([true, false])(
 			expect(committed + reserved).toBeLessThanOrEqual(210_000_000);
 			const actual =
 				(input - read - write) * 2000 +
-				(write + (hits ? 0 : read)) * 2500 +
-				(hits ? read * 200 : 0) +
+				(write + (hit(profile) ? 0 : read)) * 2500 +
+				(hit(profile) ? read * 200 : 0) +
 				output * 10_000;
 			committed += actual;
 			expect(spend(response)).toEqual({ reserved, actual, committed });
 			await response.body?.cancel();
 			index++;
 		}
-		expect(generate).toHaveBeenCalledTimes(hits ? steps.length : 7);
+		expect(generate).toHaveBeenCalledTimes(stop);
 		expect(count).toHaveBeenCalledTimes(generate.mock.calls.length);
 	},
 );
@@ -557,6 +581,17 @@ it("keeps the same tool breakpoint across correction turns with different contex
 			service_tier: "standard_only",
 		});
 	}
+});
+
+it("rejects a delegate child over its preflight input limit without generating", async () => {
+	const tools = [...modelRequest.tools, { ...modelRequest.tools[0], name: "web_search" }];
+	const outbound = vi.fn().mockResolvedValueOnce(Response.json({ input_tokens: 2001 }));
+	vi.stubGlobal("fetch", outbound);
+	const handle = releaseProvider("fixture-only", createReleaseLedger(), "delegation");
+	const response = await handle(request({ ...modelRequest, tools }));
+	expect(response.status).toBe(413);
+	expect(response.headers.get("x-choice-stage")).toBe("budget");
+	expect(outbound).toHaveBeenCalledTimes(1);
 });
 
 it.each([13_516, 13_601])(

@@ -8,7 +8,7 @@ import { filterCredentialText } from "./credential-filter.ts";
 import { createModel } from "./model.ts";
 import { modelOptions } from "./model-settings.ts";
 import type { Meter } from "./runs.ts";
-import { guardWorkspaceOutputs, scanModelToolOutputs } from "./tool-output.ts";
+import { scanModelToolOutputs } from "./tool-output.ts";
 import { UrlGrants } from "./web.ts";
 
 const MAX_TASKS = 4;
@@ -45,12 +45,13 @@ export interface DelegateInput {
 const inputSchema = z.object({ goal: z.string(), task: z.string(), urls: z.array(z.string()) });
 
 /**
- * Does one task for the Assistant, in its own conversation and files. Its tools read only: it can't
+ * Does one task for the Assistant in its own conversation. Its tools read only: it can't
  * ask for an approval, and nothing it does leaves the agent.
  */
 export class Delegate extends Think<Env> {
 	override includeMcpTools = false;
 	private grants = new UrlGrants(this.ctx.storage.sql);
+	private activeTools: Array<string> = [];
 
 	override async onStart() {
 		await super.onStart();
@@ -90,17 +91,26 @@ export class Delegate extends Think<Env> {
 
 	// @ts-expect-error -- Think awaits getTools(), but types it as synchronous.
 	override async getTools(): Promise<ToolSet> {
-		return bindDelegateTools({ env: this.env, grants: this.grants });
+		const tools = await bindDelegateTools({ env: this.env, grants: this.grants });
+		this.activeTools = Object.keys(tools);
+		return tools;
+	}
+
+	override beforeToolCall({ toolName }: Parameters<Think<Env>["beforeToolCall"]>[0]) {
+		if (!this.activeTools.includes(toolName)) {
+			return { action: "block" as const, reason: "This tool is unavailable to delegated tasks." };
+		}
 	}
 
 	override beforeStep({ messages }: Parameters<Think<Env>["beforeStep"]>[0]) {
 		return scanModelToolOutputs(messages, this.messages);
 	}
 
-	override async beforeTurn({ tools }: Parameters<Think<Env>["beforeTurn"]>[0]) {
+	override async beforeTurn() {
 		const selection = await (await this.parentAgent(Assistant)).resolveModels();
 		return {
-			tools: guardWorkspaceOutputs(tools),
+			system: this.getSystemPrompt(),
+			activeTools: this.activeTools,
 			model: createModel(this.env, this.meter(), selection),
 			maxOutputTokens: 8000,
 			maxSteps: MAX_STEPS,

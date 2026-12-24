@@ -114,8 +114,25 @@ jq -s --arg release abc -f infra/scripts/tool-choice.jq <<'ROW' | jq -e '
 }
 ROW
 
+jq -s --arg release abc -f infra/scripts/tool-choice.jq <<'ROW' | jq -e '
+  length == 1 and .[0].scenario == "delegation" and .[0].delegated and .[0].scoped and
+  .[0].childResult and .[0].completions == 1 and (tostring | contains("private") | not)
+' >/dev/null
+{
+  "scenario":"delegation", "verdict":"pass", "release":"abc", "model":"claude-sonnet-5-6",
+  "date":"2026-12-24T01:02:03.000Z", "requests":5, "assertion":null,
+  "delegated":true, "scoped":true, "childResult":true, "completions":1, "provider":[],
+  "task":"private", "conversation":"private", "answer":"private"
+}
+{
+  "scenario":"delegation", "verdict":"pass", "release":"abc", "model":"claude-sonnet-5-6",
+  "date":"2026-12-24T01:02:03.000Z", "requests":5, "assertion":null,
+  "delegated":true, "scoped":true, "childResult":"private", "completions":1, "provider":[]
+}
+ROW
+
 release_rows=$(jq -n '
-  def generation($reserved): {stage:"generation", http:200, spend:{
+  def generation($reserved): {stage:"generation", http:200, counted:10000, spend:{
     reserved:$reserved, actual:5000000, committed:100000000}};
   ["control-1", "control-2", "page-1", "page-2"] | map({scenario: ., verdict:"pass"}) +
   (["memory-recall", "memory-isolation"] | map({scenario: ., verdict:"pass", requests:1,
@@ -123,10 +140,20 @@ release_rows=$(jq -n '
   [{scenario:"memory-correction", verdict:"pass", requests:3,
     provider:[34260000, 34160000, 32820000] | map(generation(.))},
    {scenario:"skill-use", verdict:"pass", requests:2, loaded:true, isolated:true,
-    provider:[generation(29960000), generation(29960000)]}]
+    provider:[generation(29960000), generation(29960000)]},
+   {scenario:"delegation", verdict:"pass", requests:5, delegated:true, scoped:true,
+    childResult:true, completions:1, provider:([31560000,31560000,6280000,6280000,31560000] |
+      map(generation(.)) | .[2].counted = 1200 | .[3].counted = 1450)}]
 ')
 jq -e -f infra/scripts/tool-choice-release.jq <<<"$release_rows" >/dev/null
-for alteration in   'del(.[7])'   'del(.[0])'   '. + [.[7]]'   '.[7].loaded = false'   'del(.[7].isolated)'   '.[7].provider[0].spend.actual = null'   '.[7].provider[0].spend.committed = 210000001'   '.[7].provider[0].spend.reserved -= 1'; do
+for alteration in \
+  'del(.[7])' 'del(.[0])' '. + [.[7]]' '.[7].loaded = false' 'del(.[7].isolated)' \
+  '.[7].provider[0].spend.actual = null' '.[7].provider[0].spend.committed = 210000001' \
+  '.[7].provider[0].spend.reserved -= 1' \
+  'del(.[8])' '.[8].delegated = false' '.[8].scoped = false' '.[8].childResult = false' \
+  '.[8].completions = 2' '.[8].requests = 6' '.[8].provider[4].stage = "budget"' \
+  '.[8].provider[4].spend.actual = null' '.[8].provider[4].spend.reserved -= 1' \
+  '.[8].provider[4].spend.committed = 210000001'; do
   if jq "$alteration" <<<"$release_rows" | jq -e -f infra/scripts/tool-choice-release.jq >/dev/null; then
     exit 1
   fi
