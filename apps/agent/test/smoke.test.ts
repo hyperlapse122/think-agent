@@ -18,6 +18,7 @@ import { BudgetError, Runs } from "../src/runs.ts";
 import { Skills } from "../src/skills.ts";
 import { smokeCheck } from "../src/smoke.ts";
 import { TaskList } from "../src/task-list.ts";
+import { TranscriptSmoke } from "../src/transcript-smoke.ts";
 import { Transcript } from "../src/transcript.ts";
 import { spyOnGateway } from "./harness.ts";
 import { fixtureResponse } from "./release-fixture.ts";
@@ -1543,21 +1544,6 @@ it("clears interrupted event smoke storage through its alarm", async () => {
 	await expectEventFixtureClean();
 });
 
-it("retries only a stale event object before the fixture starts", async () => {
-	const run = EventSmoke.prototype.run;
-	const calls = vi.spyOn(EventSmoke.prototype, "run").mockImplementationOnce(function (
-		this: EventSmoke,
-		...args
-	) {
-		args[0] = "other-release";
-		return run.apply(this, args);
-	});
-	const response = await eventSmoke();
-	expect(response.status).toBe(200);
-	expect(calls).toHaveBeenCalledTimes(2);
-	await expectEventFixtureClean();
-});
-
 it("reports an event RPC failure without retrying or exposing the error", async () => {
 	const calls = vi
 		.spyOn(EventSmoke.prototype, "run")
@@ -1572,7 +1558,7 @@ it("reports an event RPC failure without retrying or exposing the error", async 
 	expect(calls).toHaveBeenCalledTimes(1);
 });
 
-it("fails closed after persistent event release skew or an older object's boolean failure", async () => {
+it("fails closed on event release skew or an older object's boolean failure", async () => {
 	const calls = vi.spyOn(EventSmoke.prototype, "run").mockResolvedValue("release");
 	const stale = await eventSmoke();
 	expect(stale.status).toBe(503);
@@ -1581,10 +1567,59 @@ it("fails closed after persistent event release skew or an older object's boolea
 		checks: { events: "failed" },
 		stage: "release",
 	});
-	expect(calls).toHaveBeenCalledTimes(3);
+	expect(calls).toHaveBeenCalledTimes(1);
 	calls.mockClear().mockResolvedValue(false);
 	const legacy = await eventSmoke();
 	expect(legacy.status).toBe(503);
 	expect(await legacy.json()).toEqual({ release: env.RELEASE_SHA, checks: { events: "failed" } });
 	expect(calls).toHaveBeenCalledTimes(1);
+});
+
+function readiness(secret = "client-secret", release = env.RELEASE_SHA) {
+	return exports.default.fetch("https://agent.test/owner/smoke?workspace=main", {
+		headers: { authorization: `Bearer ${secret}`, "if-match": `"${release}"` },
+	});
+}
+
+it("checks credentials and Worker release before reading smoke objects", async () => {
+	const read = vi.spyOn(TranscriptSmoke.prototype, "smokeRelease");
+	for (const [response, status] of [
+		[await readiness("wrong", "old"), 401],
+		[await readiness("client-secret", "old"), 412],
+	] as const) {
+		expect(response.status).toBe(status);
+		expect(await response.text()).toBe("");
+		expect(response.headers.get("cache-control")).toBe("no-store");
+	}
+	expect(read).not.toHaveBeenCalled();
+});
+
+it("reports only aggregate readiness while the transcript object catches up", async () => {
+	const check = vi.spyOn(TranscriptSmoke.prototype, "check");
+	const run = vi.spyOn(ApprovalSmoke.prototype, "run");
+	const grants = vi.spyOn(ApprovalSmoke.prototype, "smokeRelease");
+	vi.spyOn(TranscriptSmoke.prototype, "smokeRelease").mockReturnValueOnce("a".repeat(40));
+	for (const readinessStatus of ["skew", "ready"]) {
+		const response = await readiness();
+		expect(response.status).toBe(200);
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(await response.json()).toEqual({ release: env.RELEASE_SHA, readiness: readinessStatus });
+	}
+	expect(grants).toHaveBeenCalledTimes(4);
+	expect(check).not.toHaveBeenCalled();
+	expect(run).not.toHaveBeenCalled();
+});
+
+it("fails closed when another object is stale but release evidence is missing or invalid", async () => {
+	vi.spyOn(EventSmoke.prototype, "smokeRelease").mockReturnValue("b".repeat(40));
+	vi.spyOn(TranscriptSmoke.prototype, "smokeRelease")
+		.mockReturnValueOnce("private detail")
+		.mockImplementationOnce(() => {
+			throw new Error("private detail");
+		});
+	for (let i = 0; i < 2; i++) {
+		const response = await readiness();
+		expect(response.status).toBe(503);
+		expect(await response.text()).toBe("");
+	}
 });
