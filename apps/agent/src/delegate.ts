@@ -15,6 +15,21 @@ const MAX_TASKS = 4;
 const MAX_ACTIVE = 8;
 const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_STEPS = 20;
+const MAX_EXECUTIONS = 32;
+const EVIDENCE_KEY = "delegated-tool-evidence";
+
+const evidenceSchema = z.object({
+	calls: z
+		.array(
+			z.object({
+				tool: z.string().regex(/^[a-z_]{1,64}$/u),
+				outcome: z.enum(["succeeded", "failed", "unfinished"]),
+			}),
+		)
+		.max(MAX_EXECUTIONS),
+	truncated: z.boolean(),
+});
+export type ToolEvidence = z.infer<typeof evidenceSchema>;
 
 type State = "running" | "completed" | "failed" | "cancelled";
 type Row = {
@@ -27,6 +42,7 @@ type Row = {
 	urls: string;
 	state: State;
 	result: string | null;
+	evidence: string | null;
 	created: number;
 };
 
@@ -82,6 +98,7 @@ export class Delegate extends Think<Env> {
 	protected override formatAgentToolInput(input: unknown) {
 		const { goal, task, urls } = inputSchema.parse(input);
 		this.grants.allow(urls);
+		this.ctx.storage.kv.put<ToolEvidence>(EVIDENCE_KEY, { calls: [], truncated: false });
 		return {
 			id: crypto.randomUUID(),
 			role: "user" as const,
@@ -91,9 +108,38 @@ export class Delegate extends Think<Env> {
 
 	// @ts-expect-error -- Think awaits getTools(), but types it as synchronous.
 	override async getTools(): Promise<ToolSet> {
-		const tools = await bindDelegateTools({ env: this.env, grants: this.grants });
+		const tools = await bindDelegateTools({ env: this.env, grants: this.grants }, (name) =>
+			this.recordExecution(name),
+		);
 		this.activeTools = Object.keys(tools);
 		return tools;
+	}
+
+	toolEvidence() {
+		return this.ctx.storage.kv.get<ToolEvidence>(EVIDENCE_KEY) ?? null;
+	}
+
+	private recordExecution(tool: string) {
+		const evidence = this.toolEvidence();
+		if (!evidence) {
+			return;
+		}
+		const index = evidence.calls.length;
+		if (index >= MAX_EXECUTIONS) {
+			if (!evidence.truncated) {
+				this.ctx.storage.kv.put(EVIDENCE_KEY, { ...evidence, truncated: true });
+			}
+			return;
+		}
+		evidence.calls.push({ tool, outcome: "unfinished" });
+		this.ctx.storage.kv.put(EVIDENCE_KEY, evidence);
+		return (succeeded: boolean) => {
+			const current = this.toolEvidence();
+			if (current?.calls[index]?.tool === tool) {
+				current.calls[index].outcome = succeeded ? "succeeded" : "failed";
+				this.ctx.storage.kv.put(EVIDENCE_KEY, current);
+			}
+		};
 	}
 
 	override beforeToolCall({ toolName }: Parameters<Think<Env>["beforeToolCall"]>[0]) {
@@ -127,6 +173,7 @@ export class Delegations {
 			grants: UrlGrants;
 			start: (run: string, parent: string, input: DelegateInput) => Promise<{ error?: string }>;
 			cancel: (run: string) => Promise<void>;
+			evidence: (run: string) => Promise<ToolEvidence | null>;
 			/** Starts the turn that combines the results. A second call for the same work is a no-op. */
 			combine: (conversation: string, work: string, prompt: string) => Promise<void>;
 		},
@@ -145,6 +192,13 @@ export class Delegations {
 			result TEXT,
 			created INTEGER NOT NULL
 		)`);
+		if (
+			!this.sql
+				.exec("SELECT 1 FROM pragma_table_info('delegations') WHERE name = 'evidence'")
+				.toArray().length
+		) {
+			this.sql.exec("ALTER TABLE delegations ADD COLUMN evidence TEXT");
+		}
 	}
 
 	/** Starts again what a restart cut off before its child existed, and combines finished work. */
@@ -196,23 +250,27 @@ export class Delegations {
 			await this.launch(row);
 		}
 		await this.combineIfDone(work);
-		return { id: work, tasks: this.status(work) };
+		return { id: work, tasks: this.status(conversation, work) };
 	}
 
 	/** Takes a child's result. A repeated, late or cancelled one changes nothing. */
 	async finished(run: string, completed: boolean, text: string) {
-		this.settle(run, completed ? "completed" : "failed", text);
 		const [row] = this.rows("run = ?", run);
 		if (row) {
+			if (row.state === "running") {
+				const evidence = await this.host.evidence(run);
+				this.settle(run, completed ? "completed" : "failed", text, evidence);
+			}
 			await this.combineIfDone(row.work);
 		}
 	}
 
-	private settle(run: string, state: State, result: string) {
+	private settle(run: string, state: State, result: string, evidence: ToolEvidence | null = null) {
 		this.sql.exec(
-			"UPDATE delegations SET state = ?, result = ? WHERE run = ? AND state = 'running'",
+			"UPDATE delegations SET state = ?, result = ?, evidence = ? WHERE run = ? AND state = 'running'",
 			state,
 			filterCredentialText(result).slice(0, 20_000).toWellFormed(),
+			evidence && JSON.stringify(evidence),
 			run,
 		);
 	}
@@ -241,14 +299,22 @@ export class Delegations {
 	}
 
 	/** Cancels one piece of work, or all of it. */
-	async cancel(work?: string) {
-		const rows = this.rows("state = 'running'").filter((row) => !work || row.work === work);
+	async cancel(work?: string, conversation?: string) {
+		const rows = this.rows("state = 'running'").filter(
+			(row) => (!work || row.work === work) && (!conversation || row.conversation === conversation),
+		);
 		for (const { work } of rows) {
 			// A sibling that finished must not start the combining turn either.
 			this.sql.exec("UPDATE delegations SET state = 'cancelled' WHERE work = ?", work);
 		}
 		for (const { run } of rows) {
 			await this.host.cancel(run);
+			const evidence = await this.host.evidence(run);
+			this.sql.exec(
+				"UPDATE delegations SET evidence = ? WHERE run = ? AND state = 'cancelled'",
+				evidence && JSON.stringify(evidence),
+				run,
+			);
 		}
 		return rows.length;
 	}
@@ -267,16 +333,55 @@ export class Delegations {
 		this.sql.exec("DELETE FROM delegations WHERE conversation = ?", conversation);
 	}
 
-	status(work?: string) {
-		return this.rows(work ? "work = ?" : "created > ?", work ?? Date.now() - KEEP_MS / 30).map(
-			({ work, task, state, result }) => ({
-				id: work,
-				task,
-				state,
-				result:
-					state === "failed" ? (result === null ? null : filterCredentialText(result)) : undefined,
-			}),
-		);
+	status(conversation: string, work?: string) {
+		return this.rows(
+			work ? "conversation = ? AND work = ? AND created > ?" : "conversation = ? AND created > ?",
+			conversation,
+			...(work ? [work, Date.now() - KEEP_MS] : [Date.now() - KEEP_MS / 30]),
+		).map(({ work, task, state, result, evidence }) => ({
+			id: work,
+			task,
+			state,
+			toolEvidence: evidence === null ? null : evidenceSchema.parse(JSON.parse(evidence)),
+			result:
+				state === "failed" ? (result === null ? null : filterCredentialText(result)) : undefined,
+		}));
+	}
+
+	runningCount() {
+		return this.rows("state = 'running'").length;
+	}
+
+	ownerReport(conversation: string, work?: string) {
+		const tasks = this.status(conversation, work);
+		if (!tasks.length) {
+			return work
+				? "No delegated tasks match in this conversation."
+				: "No recent delegated tasks in this conversation.";
+		}
+		const positions = new Map<string, number>();
+		return tasks
+			.map(({ id, state, toolEvidence }) => {
+				const position = (positions.get(id) ?? 0) + 1;
+				positions.set(id, position);
+				const lines = [`Work ${id}, task ${position} (${state})`];
+				if (!toolEvidence) {
+					lines.push(
+						state === "running"
+							? "Tool history is available after the task ends."
+							: "Tool history is unavailable.",
+					);
+				} else if (!toolEvidence.calls.length) {
+					lines.push("No tools ran.");
+				} else {
+					lines.push(...toolEvidence.calls.map(({ tool, outcome }) => `${tool} ${outcome}`));
+					if (toolEvidence.truncated) {
+						lines.push(`Only the first ${MAX_EXECUTIONS} executions are shown.`);
+					}
+				}
+				return lines.join("\n");
+			})
+			.join("\n\n");
 	}
 
 	private rows(where: string, ...bindings: Array<string | number>) {
@@ -304,9 +409,9 @@ export class Delegations {
 					return this.start(request.goal, request.tasks, caller);
 				}
 				if (request.operation === "cancel") {
-					return { cancelled: await this.cancel(request.id) };
+					return { cancelled: await this.cancel(request.id, caller.conversation) };
 				}
-				return this.status(request.id);
+				return this.status(caller.conversation, request.id);
 			},
 		});
 	}

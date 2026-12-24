@@ -8,6 +8,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/doctor` | Checks deployment bindings, secret availability, providers, and MCP connections |
 | `/model` | Choose the primary model, fallback and effort or restore the deployment defaults |
 | `/status` | Release, deliveries, approvals, monitors, recent runs, and today's model costs and cache hits |
+| `/status delegates [ID]` | Shows tool history for delegated tasks in the open conversation |
 | `/stop` | Stops the running answers and the delegated tasks of all conversations |
 | `/resume`, `/new`, `/reset`, `/export` | See [Conversations](#conversations) |
 | `/tasks` | See [Task lists](#task-lists) |
@@ -91,6 +92,14 @@ Ask the agent to keep a checklist or task list for multi-step work. In Korean, u
 Each conversation has one list, with up to 12 items of 160 characters each. Finished items stay visible until you ask the agent to replace or clear the list. The list survives restarts and conversation summaries. A reset or retention deletion clears it.
 
 Only owner-started turns can read or update a list through the assistant. The list tracks progress during those turns. It does not start or schedule work on its own.
+
+### Delegated tool history
+
+Use `/status delegates` to see recent delegated tasks in the open conversation. Add the work ID to inspect a specific group of tasks. The assistant can read the same history through `delegate` status.
+
+Each task shows up to 32 actual tool executions in start order. An execution can succeed, fail, or end without a recorded outcome. The report distinguishes tasks that ran no tools from tasks with unavailable history and shows when the limit was reached. History becomes visible when the task ends. A task from before this feature can have unavailable history.
+
+The record contains tool names and outcomes. It excludes tool inputs, outputs, error details, and file changes. Delegates remain read-only. File mutation evidence is tracked separately in [#84](https://github.com/hyperlapse122/think-agent/issues/84).
 
 ## Character
 

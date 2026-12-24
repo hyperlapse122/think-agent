@@ -2,7 +2,7 @@
 	{ "command": "help", "description": "Lists the commands" },
 	{
 		"command": "status",
-		"description": "Shows the release, waiting work, monitors and recent runs"
+		"description": "Shows the release, waiting work, monitors and recent runs. Add delegates to see delegated tool history"
 	},
 	{ "command": "doctor", "description": "Checks bindings, secrets, providers and MCP servers" },
 	{ "command": "model", "description": "Choose the model, fallback and effort" },

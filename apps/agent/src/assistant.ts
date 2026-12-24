@@ -166,6 +166,16 @@ export class Assistant extends Chat implements Hub {
 			return status === "error" ? { error: error ?? "The agent did not start." } : {};
 		},
 		cancel: (run) => this.cancelAgentTool(run),
+		evidence: async (run) => {
+			if (!this.hasSubAgent(Delegate, run)) {
+				return null;
+			}
+			try {
+				return await (await this.dynamicAgents.get(Delegate, run)).toolEvidence();
+			} catch {
+				return null;
+			}
+		},
 		combine: (conversation, work, prompt) =>
 			this.startTurnIn(conversation, `delegate:${work}`, prompt),
 	});
@@ -630,6 +640,14 @@ export class Assistant extends Chat implements Hub {
 				const reply = await this.approvals.ownerCommand(text);
 				return action === "grants" && !id ? this.replyOrFile(reply, "mcp-approvals.md") : reply;
 			}
+			case "/status":
+				if (action === "delegates") {
+					return this.replyOrFile(
+						this.delegations.ownerReport(this.conversations.active(), id),
+						"delegated-tasks.txt",
+					);
+				}
+				return this.replyOrFile(await this.ownerStatus(), "status.txt");
 			default:
 				return this.replyOrFile(await this.ownerStatus(), "status.txt");
 		}
@@ -759,7 +777,7 @@ export class Assistant extends Chat implements Hub {
 
 	private async ownerStatus() {
 		const { waiting, failed, uncertain, oldestWaitS } = this.deliveries.summary();
-		const delegated = this.delegations.status().filter(({ state }) => state === "running").length;
+		const delegated = this.delegations.runningCount();
 		const monitors = this.monitors.list();
 		return [
 			statusRelease(this.env.RELEASE_SHA),

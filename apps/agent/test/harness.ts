@@ -10,7 +10,9 @@ type ToolCall = { toolName: string; input: unknown };
 
 export const model = {
 	// When interrupted turns can replay, choose the response by prompt instead of call order.
-	respond: undefined as ((prompt: string) => ToolCall | string) | undefined,
+	respond: undefined as
+		| ((prompt: string) => ToolCall | { calls: Array<ToolCall> } | string | undefined)
+		| undefined,
 	answer: "pong" as string | Array<string>,
 	prompts: [] as Array<string>,
 	backgroundAnswer: "background result",
@@ -83,14 +85,12 @@ function fakeModel() {
 			const response = model.respond?.(serialized) ?? model.toolCalls.shift() ?? model.answer;
 			const answer = typeof response === "string" ? [response] : response;
 			const content: Array<Chunk> = !Array.isArray(answer)
-				? [
-						{
-							type: "tool-call",
-							toolCallId: crypto.randomUUID(),
-							toolName: answer.toolName,
-							input: JSON.stringify(answer.input),
-						},
-					]
+				? ("calls" in answer ? answer.calls : [answer]).map((call): Chunk => ({
+						type: "tool-call",
+						toolCallId: crypto.randomUUID(),
+						toolName: call.toolName,
+						input: JSON.stringify(call.input),
+					}))
 				: [
 						{ type: "text-start", id: "1" },
 						...answer.map((delta): Chunk => ({ type: "text-delta", id: "1", delta })),

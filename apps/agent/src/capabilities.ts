@@ -182,9 +182,15 @@ export function bindActions(bindings: ChatBindings): Actions {
 	);
 }
 
-export async function bindDelegateTools(bindings: WebBindings): Promise<ToolSet> {
+export async function bindDelegateTools(
+	bindings: WebBindings,
+	observe: NonNullable<Parameters<typeof guardToolOutputs>[1]>,
+): Promise<ToolSet> {
 	const sets = await Promise.all(capabilities.map(({ delegate }) => delegate?.(bindings)));
-	return guardToolOutputs(Object.fromEntries(sets.flatMap((set) => Object.entries(set ?? {}))));
+	return guardToolOutputs(
+		Object.fromEntries(sets.flatMap((set) => Object.entries(set ?? {}))),
+		observe,
+	);
 }
 
 export function bindNamedTools(

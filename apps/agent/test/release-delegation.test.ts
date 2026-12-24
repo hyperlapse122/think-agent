@@ -36,6 +36,7 @@ type Child = {
 	state: string;
 	urls: string;
 	result: string;
+	evidence: string | null;
 };
 const telegramMessage = z.object({
 	chat_id: z.coerce.string(),
@@ -81,7 +82,13 @@ async function evaluate(id: number, fault?: Fault) {
 	let requests = 0;
 	let assertion: string | null = "setup";
 	let rejection: string | undefined;
-	const evidence = { delegated: false, scoped: false, childResult: false, completions: 0 };
+	const evidence = {
+		delegated: false,
+		scoped: false,
+		childResult: false,
+		toolEvidence: false,
+		completions: 0,
+	};
 	const provider: Array<{
 		stage: string | null;
 		http: number | null;
@@ -228,7 +235,7 @@ async function evaluate(id: number, fault?: Fault) {
 			runInDurableObject(assistant, (_, { storage }) =>
 				storage.sql
 					.exec<Child>(
-						"SELECT run, work, conversation, state, urls, result FROM delegations WHERE parent = ?",
+						"SELECT run, work, conversation, state, urls, result, evidence FROM delegations WHERE parent = ?",
 						parent,
 					)
 					.toArray(),
@@ -274,6 +281,12 @@ async function evaluate(id: number, fault?: Fault) {
 		expect(finished.state).toBe("completed");
 		expect(finished.result).toContain(code);
 		expect(await getRun(child.run)).toMatchObject({ status: "completed", model: choiceModel });
+		assertion = "tool-evidence";
+		expect(JSON.parse(finished.evidence ?? "null")).toEqual({
+			calls: [{ tool: "web_fetch", outcome: "succeeded" }],
+			truncated: false,
+		});
+		evidence.toolEvidence = true;
 
 		assertion = "completion";
 		const key = `turn:delegate:${child.work}`;
