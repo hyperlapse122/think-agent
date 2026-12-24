@@ -330,12 +330,12 @@ it("restores deployment routes, honors saved selections and keeps old background
 			const delegation = await settings.resolveDelegation();
 			expect(delegation.primary).toBe(orderedClaude);
 			expect(settings.describe(delegation)).not.toContain(`→ ${orderedClaude}`);
-			expect(await settings.change("fallback", smokeModel)).toBeUndefined();
+			expect(await settings.change("fallback", smokeModel, "")).toBeUndefined();
 			expect(await settings.resolveDelegation()).toMatchObject({
 				fallback: { id: smokeModel, tools: true },
 				fallbacks: undefined,
 			});
-			await settings.change("fallback", "off");
+			await settings.change("fallback", "off", (await settings.resolveMenu()).revisions.fallback);
 			expect((await settings.resolve()).fallbacks).toBeUndefined();
 			const turn = await settings.resolveTurn({
 				origin: "monitor",
@@ -343,7 +343,11 @@ it("restores deployment routes, honors saved selections and keeps old background
 			});
 			expect(turn.background).toEqual(old);
 			expect(runs.backgroundModel("new", "monitor")?.fallbacks).toEqual(selection.fallbacks);
-			await settings.change("fallback", "default");
+			await settings.change(
+				"fallback",
+				"default",
+				(await settings.resolveMenu()).revisions.fallback,
+			);
 			expect((await settings.resolve()).fallbacks).toEqual(selection.fallbacks);
 			expect(primary).toHaveBeenCalledTimes(1);
 			expect(workers).toHaveBeenCalledTimes(1);
