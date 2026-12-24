@@ -251,9 +251,11 @@ The probe uses one fixed `EventSmoke` Durable Object with its own SQLite storage
 
 To rerun the probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.events-smoke+json`. HTTP 200 returns `{"release":"<release-sha>","checks":{"events":"ok"}}`. HTTP 503 returns `events: "failed"`. Deploy requires the expected release and exact response format. On failure, the log and step summary also include a fixed stage name when available. The Worker retries only a release mismatch reported by the object before any writes, at most twice one second apart. Older objects return only a boolean, so their failures have no stage and fail immediately. Use the live procedure to verify Telegram delivery, calendars, and monitors. [Live acceptance procedure](parity-acceptance.md)
 
-### Approved skill references smoke check
+### Approved skills smoke check
 
-Deploy runs the skills probe after the event probe. The probe uses the shipped Skills tool and owner commands on synthetic packages in a dedicated SQLite Durable Object. It checks that pending skills cannot be read, the owner review contains the full package, and reads return only the requested reference for the active revision. It rejects malformed reference paths and stale reads and approvals after replacement. Undo must issue a fresh revision ID and restore the original references.
+Deploy runs the skills probe after the event probe. The probe uses the shipped Skills tool and owner commands on a synthetic package in a dedicated SQLite Durable Object. It checks that pending skills cannot be read and that reference reads require a valid path and the active revision.
+
+The probe proposes a partial edit against the active revision and verifies that the owner review names the exact reference and shows the complete resulting package. Reads continue to return the original package until approval. After approval, the target contains the exact replacement and the procedure and other reference retain their original content. The probe checks that ambiguous matches, patch requests against an old revision, and approvals of superseded proposals are refused. It also checks full replacement and stale reads and approvals after replacement. Undo must issue a fresh revision ID and restore the original package after either kind of edit.
 
 The probe serializes runs, clears its storage before returning, and uses a 60-second alarm to clean up an interrupted run. It uses no owner data or external services. Its evidence covers the skill approval and rollback workflow. The complete learning loop requires separate verification.
 
