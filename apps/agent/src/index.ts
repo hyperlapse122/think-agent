@@ -23,6 +23,7 @@ export { ConversationSmoke, ConversationSmokeFacet } from "./conversation-smoke.
 export { Conversation } from "./conversation.ts";
 export { Delegate } from "./delegate.ts";
 export { FallbackCanary } from "./fallback-canary.ts";
+export { SkillSmoke } from "./skill-smoke.ts";
 export { TranscriptSmoke } from "./transcript-smoke.ts";
 
 export default {
@@ -53,6 +54,7 @@ export default {
 					(await getAgentByName(ctx.exports.ApprovalSmoke, MCP_GRANT_SMOKE)).run(release),
 				checkpoints: (release) =>
 					ctx.exports.CheckpointSmoke.getByName("checkpoints-smoke").run(release),
+				skills: (release) => ctx.exports.SkillSmoke.getByName("skills-smoke").run(release),
 				transcript: (release) =>
 					ctx.exports.TranscriptSmoke.getByName("transcript-smoke").check(release),
 				conversations: async (release) =>

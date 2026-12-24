@@ -17,8 +17,10 @@ type Fixture =
 	| "conversations"
 	| "approvals"
 	| "mcp-grants"
+	| "skills"
 	| "events";
 const fixtureMediaTypes = new Map<string, Fixture>([
+	["application/vnd.think-agent.skills-smoke+json", "skills"],
 	["application/vnd.think-agent.events-smoke+json", "events"],
 	["application/vnd.think-agent.mcp-grants-smoke+json", "mcp-grants"],
 	["application/vnd.think-agent.approvals-smoke+json", "approvals"],

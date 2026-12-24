@@ -31,6 +31,7 @@ export default defineConfig({
 			CheckpointSmoke: exports.durableObject({ storage: "sqlite" }),
 			EventSmoke: exports.durableObject({ storage: "sqlite" }),
 			FallbackCanary: exports.durableObject({ storage: "sqlite" }),
+			SkillSmoke: exports.durableObject({ storage: "sqlite" }),
 			TranscriptSmoke: exports.durableObject({ storage: "sqlite" }),
 			ConversationSmoke: exports.durableObject({ storage: "sqlite" }),
 		},

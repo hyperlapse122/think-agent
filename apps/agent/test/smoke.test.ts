@@ -15,6 +15,7 @@ import { MCP_GRANT_SMOKE } from "../src/mcp-grant-smoke.ts";
 import { McpOAuthProvider } from "../src/mcp-oauth.ts";
 import { createModel } from "../src/model.ts";
 import { BudgetError, Runs } from "../src/runs.ts";
+import { Skills } from "../src/skills.ts";
 import { smokeCheck } from "../src/smoke.ts";
 import { Transcript } from "../src/transcript.ts";
 import { spyOnGateway } from "./harness.ts";
@@ -36,6 +37,7 @@ function smoke(
 		| "conversations"
 		| "approvals"
 		| "mcp-grants"
+		| "skills"
 		| "events",
 ) {
 	const headers = new Headers({ "if-match": `"${release}"` });
@@ -358,6 +360,7 @@ it.each([
 		conversations: unexpectedFixture,
 		approvals: unexpectedFixture,
 		"mcp-grants": unexpectedFixture,
+		skills: unexpectedFixture,
 		events: unexpectedFixture,
 	});
 	expect(response.status).toBe(test.code);
@@ -501,6 +504,113 @@ it("rejects unauthenticated and stale release probes before calling paid service
 	expect((await smoke("client-secret", "stale")).status).toBe(412);
 	expect(gateway).not.toHaveBeenCalled();
 	expect(search).not.toHaveBeenCalled();
+});
+
+it("verifies the isolated skills lifecycle and publishes only its release verdict", async () => {
+	const gateway = spyOnGateway().mockRejectedValue(new Error("Unexpected model call"));
+	const search = vi.spyOn(env.AI, "websearch").mockRejectedValue(new Error("Unexpected search"));
+	const outbound = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected fetch"));
+	const owner = await getAgentByName(exports.Assistant, "main");
+	const previous = await runInDurableObject(owner, async (_, { storage }) => {
+		const previous = await storage.get("skills:v1");
+		storage.kv.put("skills:v1", { revisions: [], pending: [] });
+		const { execute } = new Skills(storage.kv).tool();
+		await execute(
+			{
+				request: {
+					operation: "propose",
+					name: "owner-sentinel",
+					description: "An unrelated owner skill.",
+					body: "Read the calendar.",
+					reason: "Record the daily check.",
+				},
+			},
+			{ toolCallId: "owner-sentinel", messages: [], context: {} },
+		);
+		return previous;
+	});
+	try {
+		const requests = () => smoke("client-secret", env.RELEASE_SHA, "skills");
+		for (const response of await Promise.all([requests(), requests()])) {
+			expect(response.status).toBe(200);
+			expect(response.headers.get("cache-control")).toBe("no-store");
+			expect(await response.json()).toEqual({ release: env.RELEASE_SHA, checks: { skills: "ok" } });
+		}
+		await runInDurableObject(owner, async (_, { storage }) => {
+			expect(new Skills(storage.kv).menu()).toEqual({
+				active: [],
+				pending: [{ name: "owner-sentinel", id: expect.any(String) }],
+			});
+		});
+	} finally {
+		await runInDurableObject(owner, async (_, { storage }) => {
+			if (previous === undefined) {
+				storage.kv.delete("skills:v1");
+			} else {
+				storage.kv.put("skills:v1", previous);
+			}
+		});
+	}
+	expect(gateway).not.toHaveBeenCalled();
+	expect(search).not.toHaveBeenCalled();
+	expect(outbound).not.toHaveBeenCalled();
+	const scratch = exports.SkillSmoke.getByName("skills-smoke");
+	await runInDurableObject(scratch, async (_, { storage }) => {
+		expect(await storage.list()).toEqual(new Map());
+		expect(await storage.getAlarm()).toBeNull();
+	});
+});
+
+it("rejects unauthorized and stale skills probes before touching scratch storage", async () => {
+	const scratch = exports.SkillSmoke.getByName("skills-smoke");
+	await runInDurableObject(scratch, async (_, { storage }) => {
+		await storage.put("interrupted", "synthetic");
+		await storage.setAlarm(Date.now() + 60_000);
+	});
+	try {
+		for (const [secret, release, status] of [
+			[undefined, env.RELEASE_SHA, 401],
+			["wrong", env.RELEASE_SHA, 401],
+			["client-secret", "stale", 412],
+		] as const) {
+			const response = await smoke(secret, release, "skills");
+			expect(response.status).toBe(status);
+			expect(await response.text()).toBe("");
+		}
+		expect(await scratch.run("stale")).toBe(false);
+		await runInDurableObject(scratch, async (_, { storage }) => {
+			expect(await storage.get("interrupted")).toBe("synthetic");
+		});
+		expect(await runDurableObjectAlarm(scratch)).toBe(true);
+		await runInDurableObject(scratch, async (_, { storage }) => {
+			expect(await storage.list()).toEqual(new Map());
+			expect(await storage.getAlarm()).toBeNull();
+		});
+	} finally {
+		await runInDurableObject(scratch, async (_, { storage }) => storage.deleteAll());
+	}
+});
+
+it("fails the skills probe if owner review omits package content and clears the fixture", async () => {
+	const ownerCommand = Skills.prototype.ownerCommand;
+	const review = vi.spyOn(Skills.prototype, "ownerCommand").mockImplementation(function (
+		this: Skills,
+		command,
+	) {
+		return command.startsWith("/skills review ")
+			? "Incomplete review with private fixture details."
+			: ownerCommand.call(this, command);
+	});
+	const response = await smoke("client-secret", env.RELEASE_SHA, "skills");
+	expect(response.status).toBe(503);
+	expect(await response.json()).toEqual({ release: env.RELEASE_SHA, checks: { skills: "failed" } });
+	const scratch = exports.SkillSmoke.getByName("skills-smoke");
+	await runInDurableObject(scratch, async (_, { storage }) => {
+		expect(await storage.list()).toEqual(new Map());
+		expect(await storage.getAlarm()).toBeNull();
+	});
+	review.mockRestore();
+	expect((await smoke("client-secret", env.RELEASE_SHA, "skills")).status).toBe(200);
 });
 
 it("returns only the release and statuses after reading memory, generating text, and searching", async () => {
@@ -695,6 +805,7 @@ it("reports a transcript RPC rejection without exposing the error", async () => 
 		conversations: unexpectedFixture,
 		approvals: unexpectedFixture,
 		"mcp-grants": unexpectedFixture,
+		skills: unexpectedFixture,
 	});
 	expect(response.status).toBe(503);
 	expect(await response.json()).toEqual({
