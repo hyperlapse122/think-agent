@@ -1,11 +1,13 @@
 import { asSchema } from "ai";
 import { DurableObject } from "cloudflare:workers";
+import { CREDENTIAL_BLOCKED } from "./credential-filter.ts";
+import { learningRefusal, prepareLearningProposal } from "./learn.ts";
 import { Skills } from "./skills.ts";
 
 const CLEANUP_DELAY_MS = 60_000;
 const draft = {
 	name: "release-fixture",
-	description: "Check a synthetic packing list.",
+	description: "Check the synthetic parcel packing list.",
 	body: "Count the parcels.",
 	reason: "Verify the shipped skill workflow.",
 	references: [
@@ -15,6 +17,13 @@ const draft = {
 };
 const [original, other] = draft.references;
 const replacement = { ...original, content: "Count each parcel twice." };
+const manifest = {
+	name: "release-manifest",
+	description: draft.description,
+	body: "Compare the manifest with the packing list.",
+	reason: "Imported by the owner with /learn.",
+	references: [],
+};
 
 function requireCheck(condition: unknown): asserts condition {
 	if (!condition) {
@@ -55,8 +64,8 @@ async function exerciseSkills(skills: Skills) {
 		const result = await invoke(request);
 		requireCheck("error" in result && result.error === error);
 	};
-	const expectReference = async (revision: string, expected: typeof original) => {
-		const result = await invoke(reference(revision, expected.path));
+	const expectReference = async (name: string, revision: string, expected: typeof original) => {
+		const result = await invoke({ ...reference(revision, expected.path), name });
 		requireCheck(
 			"content" in result &&
 				result.content === expected.content &&
@@ -78,36 +87,37 @@ async function exerciseSkills(skills: Skills) {
 		);
 	};
 	const expectProcedure = async (revision: string, expected: typeof draft) => {
-		const result = await invoke(read);
+		const result = await invoke({ ...read, name: expected.name });
+		const paths = expected.references.map(({ path }) => path);
 		requireCheck(
 			"procedure" in result &&
 				result.procedure === expected.body &&
 				result.revision === revision &&
-				JSON.stringify(result.references) ===
-					JSON.stringify(expected.references.map(({ path }) => path)) &&
-				Object.keys(result).length === 3,
+				JSON.stringify(result.references) === JSON.stringify(paths.length ? paths : undefined) &&
+				Object.keys(result).length === (paths.length ? 3 : 2),
 		);
 		uses += 1;
 	};
 	const expectPackage = async (revision: string, expected: typeof draft) => {
 		await expectProcedure(revision, expected);
 		for (const file of expected.references) {
-			await expectReference(revision, file);
+			await expectReference(expected.name, revision, file);
 		}
 	};
-	const expectReview = (id: string, expected: typeof draft, target?: string) => {
+	const expectReview = (id: string, expected: typeof draft, details: Array<string> = []) => {
 		const review = [
 			`Proposal ${id}`,
 			expected.name,
 			expected.description,
 			expected.reason,
-			...(target ? [`Edit target: ${target}`] : []),
+			...details,
 			expected.body,
 			...expected.references.flatMap(({ path, content }) => [path, content]),
 			`/skills approve ${id}`,
 			`/skills reject ${id}`,
 		].join("\n\n");
 		requireCheck(skills.ownerCommand(`/skills review ${id}`) === review);
+		return review;
 	};
 	const expectStaleApproval = (id: string) =>
 		requireCheck(
@@ -178,7 +188,7 @@ async function exerciseSkills(skills: Skills) {
 		reason: patch.reason,
 		references: [{ ...original, content: "Count each parcel twice. Mark each parcel." }, other],
 	};
-	expectReview(edited, editedPackage, original.path);
+	expectReview(edited, editedPackage, [`Edit target: ${original.path}`]);
 	await expectPackage(first, draft);
 	await expectError(reference(edited), stale);
 	approve(edited);
@@ -239,6 +249,141 @@ async function exerciseSkills(skills: Skills) {
 	await expectError(reference(beforeArchive), stale);
 	await expectError({ ...patch, revision: beforeArchive }, stale);
 	expectUsage(false);
+
+	const command = (action: string) => skills.ownerCommand(`/skills ${action}`);
+	const expectHidden = async (name: string, revision: string) => {
+		await expectError({ ...read, name }, inactive);
+		await expectError({ ...reference(revision), name }, inactive);
+		const listed = await invoke({ operation: "list" });
+		requireCheck(Array.isArray(listed) && listed.every((skill) => skill.name !== name));
+		requireCheck(!skills.catalog().includes(`- ${name}:`));
+	};
+	const raw = `---\nname: ${manifest.name}\ndescription: ${manifest.description}\n---\n${manifest.body}`;
+	const syntheticSecrets = { OWNER_CLIENT_SECRET: "synthetic-fixture-only-value" };
+	const importRaw = (text: string) =>
+		skills.importProposal(
+			() =>
+				prepareLearningProposal({ text, skill: true }, syntheticSecrets, () => {
+					throw new Error("Raw skill requested model drafting");
+				}),
+			{
+				stale: "The skill changed while /learn was running. Run /learn again.",
+				scan: (source) => learningRefusal(source, syntheticSecrets),
+			},
+		);
+	requireCheck(
+		(await importRaw("Missing frontmatter.")) === "That isn't a skill with valid frontmatter.",
+	);
+	requireCheck(
+		(await importRaw(`${raw}\n${syntheticSecrets.OWNER_CLIENT_SECRET}`)) === CREDENTIAL_BLOCKED,
+	);
+	requireCheck(command("pending") === "No pending proposals.");
+	const importReview = await importRaw(raw);
+	const [pending, extraPending] = skills.menu().pending;
+	requireCheck(pending?.name === manifest.name && !extraPending);
+	const imported = pending.id;
+	requireCheck(importReview === expectReview(imported, manifest));
+	await expectHidden(manifest.name, imported);
+	requireCheck(!skills.usageMenu().some(({ name }) => name === manifest.name));
+	requireCheck(command("overlaps") === "No overlapping active skills found among unpinned skills.");
+	requireCheck(
+		command(`approve ${imported}`) === `Activated ${manifest.name} as revision ${imported}.`,
+	);
+	await expectPackage(imported, manifest);
+
+	const combined = {
+		name: "release-dispatch",
+		description: draft.description,
+		body: `## ${draft.name}\n\n${draft.body}\n\n## ${manifest.name}\n\n${manifest.body}`,
+		reason: `Consolidate ${draft.name} and ${manifest.name}.`,
+		references: draft.references,
+	};
+	const pair = `${active.id} ${imported}`;
+	requireCheck(
+		command("overlaps") ===
+			`Potential overlaps. Replace NEW_NAME with the name of the combined skill.\n\n${draft.name} + ${manifest.name}\n/skills consolidate ${pair} NEW_NAME`,
+	);
+	const consolidate = `consolidate ${pair} ${combined.name}`;
+	const proposal = command(consolidate);
+	const [merge, extraMerge] = skills.menu().pending;
+	requireCheck(merge?.name === combined.name && !extraMerge);
+	requireCheck(proposal === `Consolidation proposed. Use /skills review ${merge.id}.`);
+	expectReview(merge.id, combined, [
+		"Approval activates the combined skill and archives these two originals. Undo restores both originals.",
+		`${draft.name} ${active.id}`,
+		`${manifest.name} ${imported}`,
+	]);
+	await expectHidden(combined.name, merge.id);
+	await expectPackage(active.id, draft);
+	await expectPackage(imported, manifest);
+	requireCheck(command("archived") === "No archived skills.");
+
+	requireCheck(command(`pin ${imported}`) === `Pinned ${manifest.name}.`);
+	requireCheck(
+		command(`approve ${merge.id}`) ===
+			`A source skill is pinned. Choose two unpinned skills. Use /skills reject ${merge.id}.`,
+	);
+	await expectHidden(combined.name, merge.id);
+	requireCheck(command("archived") === "No archived skills.");
+	requireCheck(command(`unpin ${imported}`) === `Unpinned ${manifest.name}.`);
+	requireCheck(
+		command(`approve ${merge.id}`) ===
+			`Activated ${combined.name} and archived ${draft.name} and ${manifest.name}. Use /skills undo ${merge.id} to restore both originals.`,
+	);
+	requireCheck(command("pending") === "No pending proposals.");
+	const [archivedDraft, archivedManifest, extraArchived] = skills.menu().archived;
+	requireCheck(
+		archivedDraft?.name === draft.name &&
+			archivedManifest?.name === manifest.name &&
+			!extraArchived,
+	);
+	requireCheck(
+		command("archived") ===
+			`${draft.name} ${archivedDraft.id}\n${manifest.name} ${archivedManifest.id}`,
+	);
+	await expectHidden(draft.name, active.id);
+	await expectHidden(manifest.name, imported);
+	await expectPackage(merge.id, combined);
+
+	requireCheck(
+		command(`undo ${merge.id}`) ===
+			`Restored ${draft.name} and ${manifest.name}. Deactivated ${combined.name}.`,
+	);
+	requireCheck(command("archived") === "No archived skills.");
+	await expectHidden(combined.name, merge.id);
+	const restoredSkills = skills.menu().active;
+	const previousIds = new Set([
+		first,
+		edited,
+		restored,
+		second,
+		beforeArchive,
+		archived.id,
+		active.id,
+		imported,
+		merge.id,
+		archivedDraft.id,
+		archivedManifest.id,
+	]);
+	requireCheck(
+		restoredSkills.length === 2 && new Set(restoredSkills.map(({ id }) => id)).size === 2,
+	);
+	for (const [expected, previous, archive] of [
+		[draft, active.id, archivedDraft.id],
+		[manifest, imported, archivedManifest.id],
+	] as const) {
+		const revision = restoredSkills.find(({ name }) => name === expected.name)?.id;
+		requireCheck(revision && !previousIds.has(revision));
+		await expectPackage(revision, expected);
+		for (const id of [previous, archive]) {
+			await expectError({ ...read, name: expected.name, revision: id }, stale);
+			await expectError({ ...reference(id), name: expected.name }, stale);
+		}
+	}
+	requireCheck(
+		command(`consolidate ${pair} release-stale`) ===
+			"Use two active revision IDs from /skills overlaps or /skills usage.",
+	);
 	return true;
 }
 

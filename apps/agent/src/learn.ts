@@ -21,8 +21,14 @@ const USE_LEARN = [
 export type LearnSource = { kind: "url"; url: URL } | { kind: "file"; path: string };
 
 type ReadSource = { text: string; skill: boolean } | { error: string };
+type LearningSecrets = Partial<
+	Pick<
+		Env,
+		"TELEGRAM_BOT_TOKEN" | "TELEGRAM_WEBHOOK_SECRET" | "OWNER_EVENT_SECRET" | "OWNER_CLIENT_SECRET"
+	>
+>;
 
-export function learningRefusal(text: string, env: Env) {
+export function learningRefusal(text: string, env: LearningSecrets) {
 	const secrets = [
 		env.TELEGRAM_BOT_TOKEN,
 		env.TELEGRAM_WEBHOOK_SECRET,
@@ -154,7 +160,7 @@ export async function readLearningSource(
 
 export async function prepareLearningProposal(
 	data: ReadSource,
-	env: Env,
+	env: LearningSecrets,
 	draft: (text: string) => Promise<{ text: string } | { error: string }>,
 ) {
 	if ("error" in data) {
