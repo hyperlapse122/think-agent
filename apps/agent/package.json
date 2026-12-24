@@ -26,12 +26,15 @@
 		"@platformatic/vfs": "0.4.1",
 		"agents": "0.37.1",
 		"ai": "7.1.16",
+		"saxes": "6.0.0",
+		"yauzl": "3.4.0",
 		"zod": "^4.6.7"
 	},
 	"devDependencies": {
 		"@cloudflare/vite-plugin": "2.2.0",
 		"@cloudflare/vitest-plugin": "1.13.0",
 		"@types/node": "^26.6.12",
+		"@types/yauzl": "3.4.0",
 		"cf": "1.2.0",
 		"typescript": "^7.0.2",
 		"vite": "npm:@voidzero-dev/vite-plus-core@8.4.2000",
