@@ -468,7 +468,7 @@ export class Menus {
 		} else if (verb === "/help") {
 			choices.push(
 				...commands
-					.filter((c) => c.command !== "help")
+					.filter((c) => c.command !== "help" && c.command !== "compact")
 					.map((c) => choice("/" + c.command, "/" + c.command)),
 			);
 		} else if (

@@ -5,6 +5,7 @@ import { createCompactFunction, isCompactionMessage } from "agents/sessions";
 import type { SessionMessage } from "agents/sessions";
 import { generateText } from "ai";
 import type { JSONSchema7, ToolSet } from "ai";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Waiting } from "./approvals.ts";
 import type { BrowserRequest } from "./browser.ts";
 import { bindActions, bindLocalTools } from "./capabilities.ts";
@@ -39,6 +40,24 @@ import { guardWorkspaceOutputs, scanModelToolOutputs } from "./tool-output.ts";
 import { Transcript } from "./transcript.ts";
 
 export const COMPACT_AFTER_TOKENS = 60_000;
+const MANUAL_COMPACTION_TIMEOUT_MS = 25_000;
+
+export type CompactionTarget = { opened: number; epoch: string };
+type CompactionAdmission = { payer: string } | { outcome: "changed" | "budget" };
+
+type ManualCompaction = {
+	current: () => Promise<boolean>;
+	signal: AbortSignal;
+	meter: Meter;
+	outcome: "short" | "failed" | "changed" | "budget";
+};
+
+const manualCompaction = new AsyncLocalStorage<ManualCompaction>();
+const tokenFormat = new Intl.NumberFormat("en-US");
+
+function formatEstimate(tokens: number | null) {
+	return tokens === null ? "unknown" : tokenFormat.format(tokens);
+}
 const CONTEXT_ESTIMATE_MAX_STEPS = 4096;
 const LAST_MODEL_INPUT = "last-model-input-tokens";
 const MAX_STEPS = 30;
@@ -186,6 +205,13 @@ export interface Hub {
 	/** Records the turn. Resolves with the reason if its budget is spent. */
 	beginRun(conversation: string, run?: string): Promise<string | undefined>;
 	admitRun(run: string, estimate: number): Promise<void>;
+	compactionCurrent(conversation: string, target: CompactionTarget): boolean | Promise<boolean>;
+	admitCompaction(
+		conversation: string,
+		target: CompactionTarget,
+		estimate: number,
+		payer?: string,
+	): Promise<CompactionAdmission>;
 	settleRun(run: string, estimate: number, usage?: ModelUsage): Promise<void>;
 	countTool(run: string, name: string): Promise<void>;
 	/** Records the turn's end, asks for its approvals, and delivers what no message waits for. */
@@ -287,6 +313,7 @@ export abstract class Chat extends Think<Env> {
 	private readonly transcript = new Transcript(this.ctx.storage.sql);
 	private readonly taskList = new TaskList(this.ctx.storage.kv);
 	private contextEpoch = 0;
+	private compactionInProgress = false;
 
 	/** Charges each model call to the turn it runs for. */
 	private meter(run?: string, recordContext = false): Meter {
@@ -413,20 +440,62 @@ export abstract class Chat extends Think<Env> {
 	override configureSession(session: Session) {
 		const compact = createCompactFunction({
 			summarize: async (prompt) => {
-				const run = this.currentRun();
+				const manual = manualCompaction.getStore();
+				const run = manual ? "" : this.currentRun();
 				const models = await this.modelsForTurn(await this.hub(), run);
 				const { selection } = models.compaction;
 				const { text } = await generateText({
-					model: createModel(this.env, this.meter(run), selection, "compaction"),
+					model: createModel(
+						this.env,
+						manual?.meter ?? this.meter(run),
+						selection,
+						"compaction",
+						!!manual,
+					),
 					prompt,
 					maxOutputTokens: 16_000,
 					...modelOptions(selection),
+					...(manual && { maxRetries: 0, abortSignal: manual.signal }),
 				});
-				return blockedInstruction(text) || containsCredential(text) ? "" : text;
+				const safe = blockedInstruction(text) || containsCredential(text) ? "" : text;
+				if (manual && !safe.trim()) {
+					manual.outcome = "failed";
+				}
+				return safe;
 			},
 		});
 		return session
-			.onCompaction((messages) => compact(scanCompaction(messages)))
+			.onCompaction(async (messages) => {
+				const manual = manualCompaction.getStore();
+				if (!manual && this.compactionInProgress) {
+					return null;
+				}
+				this.compactionInProgress = true;
+				try {
+					const result = await compact(scanCompaction(messages));
+					if (manual && !(await manual.current())) {
+						manual.outcome = "changed";
+						return null;
+					}
+					if (manual?.signal.aborted) {
+						manual.outcome = "failed";
+						return null;
+					}
+					return result;
+				} catch (error) {
+					if (!manual) {
+						throw error;
+					}
+					if (manual.outcome === "short") {
+						manual.outcome = "failed";
+					}
+					return null;
+				} finally {
+					if (!manual) {
+						this.compactionInProgress = false;
+					}
+				}
+			})
 			.compactAfter(COMPACT_AFTER_TOKENS);
 	}
 
@@ -764,6 +833,92 @@ export abstract class Chat extends Think<Env> {
 			lastInput: this.ctx.storage.kv.get<number>(LAST_MODEL_INPUT),
 			active: this.activeTurn !== undefined,
 		};
+	}
+
+	async compactConversation(target: CompactionTarget) {
+		const name = this.conversation;
+		if (this.compactionInProgress) {
+			return `Compaction is already in progress for ${name}.`;
+		}
+		this.compactionInProgress = true;
+		try {
+			const epoch = this.contextEpoch;
+			const leaf = (await this.session.getLatestLeaf())?.id;
+			const hub = await this.hub();
+			const session = this.harness.session();
+			const idle = async () => {
+				if (this.activeTurn || (await session.pending()).length) {
+					return false;
+				}
+				for (const { descriptor } of await this.pendingApprovals()) {
+					// Think can retain action decisions after reset removes their turns.
+					if (await session.inspect(descriptor.requestId)) {
+						return false;
+					}
+				}
+				return !this.activeTurn;
+			};
+			if (!(await idle())) {
+				return `Wait for replies and approvals in ${name} to finish, then send /compact again.`;
+			}
+			const changed = `The conversation changed during compaction of ${name}. Open it and send /compact again.`;
+			let payer: string | undefined;
+			const manual: ManualCompaction = {
+				current: async () =>
+					(await idle()) &&
+					(await hub.compactionCurrent(name, target)) &&
+					(await this.session.getLatestLeaf())?.id === leaf &&
+					epoch === this.contextEpoch &&
+					!this.activeTurn,
+				signal: AbortSignal.timeout(MANUAL_COMPACTION_TIMEOUT_MS),
+				outcome: "short",
+				meter: {
+					admit: async (estimate) => {
+						if (!(await manual.current())) {
+							manual.outcome = "changed";
+							throw new Error("Compaction target changed");
+						}
+						manual.signal.throwIfAborted();
+						const admission = await hub.admitCompaction(name, target, estimate, payer);
+						if ("outcome" in admission) {
+							manual.outcome = admission.outcome;
+							throw new Error("Compaction admission refused");
+						}
+						payer = admission.payer;
+					},
+					settle: (estimate, usage) => hub.settleRun(payer ?? "", estimate, usage),
+				},
+			};
+			const { retained: before } = await this.contextUsage();
+			if (!(await manual.current())) {
+				return changed;
+			}
+			const result = leaf && (await manualCompaction.run(manual, () => this.session.compact(leaf)));
+			if (result) {
+				const after = await this.contextUsage()
+					.then(async ({ retained }) =>
+						(await this.session.getLatestLeaf())?.id === leaf && epoch === this.contextEpoch
+							? retained
+							: null,
+					)
+					.catch(() => null);
+				return `Compacted ${name}. Estimated history: ${formatEstimate(before)} to ${formatEstimate(after)} tokens.`;
+			}
+			switch (manual.outcome) {
+				case "changed":
+					return changed;
+				case "budget":
+					return `Compaction of ${name} stopped at the token budget. See /status.`;
+				case "failed":
+					return `Couldn't summarize ${name}. Check /model or send /compact again.`;
+				case "short":
+					return `There is no older history to compact in ${name}.`;
+			}
+		} catch {
+			return `Couldn't compact ${name}. Send /compact again.`;
+		} finally {
+			this.compactionInProgress = false;
+		}
 	}
 
 	/** The actions that wait for the owner. */

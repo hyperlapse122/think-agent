@@ -24,9 +24,16 @@ async function choose(id: string) {
 	});
 }
 
-it.each([claude, workers])(
-	"meters a text summary using %s and enforces the shared budget",
-	async (id) => {
+const cases = [
+	{ id: claude, mode: "automatic", message: 0 },
+	{ id: workers, mode: "automatic", message: 0 },
+	{ id: claude, mode: "manual", message: 700 },
+	{ id: workers, mode: "manual", message: 702 },
+];
+
+it.each(cases)(
+	"meters $mode compaction using $id and enforces the shared budget",
+	async ({ id, message }) => {
 		await abortAllDurableObjects();
 		const anthropic = vi.fn(async () =>
 			Response.json({ error: { message: "overloaded" } }, { status: 503 }),
@@ -63,7 +70,8 @@ it.each([claude, workers])(
 		expect(generate).not.toHaveBeenCalled();
 
 		const agent = await main();
-		await runInDurableObject(agent, async ({ session, harness }, { storage }) => {
+		await runInDurableObject(agent, async (instance, { storage }) => {
+			const { session, harness } = instance;
 			storage.sql.exec("DELETE FROM runs");
 			await harness.session().reset();
 			async function seed() {
@@ -81,7 +89,17 @@ it.each([claude, workers])(
 				}
 			}
 			await seed();
-			expect(await session.compact()).toMatchObject({ summary: "The shipments arrived." });
+			if (message) {
+				expect(await instance.ownerInput("/compact", origin, `42:${message}`)).toContain(
+					"Compacted main",
+				);
+				expect(await session.getCompactions()).toMatchObject([
+					{ summary: "The shipments arrived." },
+				]);
+				expect(await session.search("Shipments")).not.toHaveLength(0);
+			} else {
+				expect(await session.compact()).toMatchObject({ summary: "The shipments arrived." });
+			}
 			expect(generate).toHaveBeenCalledExactlyOnceWith(
 				workers,
 				expect.objectContaining({
@@ -105,7 +123,14 @@ it.each([claude, workers])(
 			await harness.session().reset();
 			await seed();
 			try {
-				expect(await session.compact()).toBeNull();
+				if (message) {
+					expect(await instance.ownerInput("/compact", origin, `42:${message + 1}`)).toContain(
+						"token budget",
+					);
+					expect(await session.getCompactions()).toEqual([]);
+				} else {
+					expect(await session.compact()).toBeNull();
+				}
 				expect(generate).toHaveBeenCalledTimes(1);
 				expect(anthropic).toHaveBeenCalledTimes(id === claude ? 1 : 0);
 			} finally {

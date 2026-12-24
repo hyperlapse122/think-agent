@@ -135,6 +135,7 @@ export default defineConfig({
 						"test/conversations.test.ts",
 						"test/task-list.test.ts",
 						"test/context.test.ts",
+						"test/manual-compaction.test.ts",
 						"test/delegate.test.ts",
 						"test/delegate-files.test.ts",
 						"test/delegate-skills.test.ts",
