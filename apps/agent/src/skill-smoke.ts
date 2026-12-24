@@ -955,6 +955,148 @@ async function exerciseWorkspaceDelegation(
 	);
 }
 
+async function exerciseDelegationCancellation(
+	storage: DurableObjectStorage,
+	skills: Skills,
+	approvals: Approvals,
+) {
+	const tasks = ["Check the manifest count", "Stop counting parcels", "Check the parcel label"];
+	const launches: Array<string> = [];
+	const stopAttempts: Array<string> = [];
+	const settlements: Array<{ run: string; state: string }> = [];
+	const deliveries = new Map<string, string>();
+	const interrupted = "Synthetic stop interrupted before acknowledgement";
+	const lateResult = "Late cancelled parcel count.";
+	const evidence = {
+		calls: [
+			{ tool: "web_fetch", outcome: "succeeded" },
+			{ tool: "web_fetch", outcome: "unfinished" },
+		],
+		truncated: false,
+	} satisfies ToolEvidence;
+	const host = syntheticDelegationsHost(storage, skills, approvals);
+	const started = (run: string) => launches.includes(run);
+	const open = () => {
+		const parent = new Delegations(storage.sql, {
+			...host,
+			start: async (run) => {
+				launches.push(run);
+				return {};
+			},
+			cancel: async (run) => {
+				requireCheck(run === launches[1]);
+				stopAttempts.push(run);
+				if (stopAttempts.length === 1) {
+					throw new Error(interrupted);
+				}
+			},
+			evidence: async (run) => (run === launches[1] ? evidence : null),
+			finish: (run, state) => settlements.push({ run, state }),
+			combine: async (conversation, work, prompt, filesSelected) => {
+				requireCheck(conversation === CONVERSATION && !filesSelected);
+				// The delivery callback uses the work ID as the combining turn's idempotency key.
+				const delivered = deliveries.get(work);
+				if (delivered === undefined) {
+					deliveries.set(work, prompt);
+				} else {
+					requireCheck(delivered === prompt);
+				}
+			},
+		});
+		parent.setUp();
+		return parent;
+	};
+	const parent = open();
+	const { id: work } = await parent.start(
+		"Review the synthetic parcels",
+		tasks,
+		{ conversation: CONVERSATION, run: () => OWNER },
+		undefined,
+	);
+	const [successful, cancelled, failed] = launches;
+	requireCheck(work && launches.length === tasks.length);
+	const expectPositions = (instance: Delegations, states: Array<string>) => {
+		const rows = instance.status(CONVERSATION, work);
+		requireCheck(rows.map(({ task }) => task).join() === tasks.join());
+		const report = instance.ownerReport(CONVERSATION, work).split("\n\n");
+		requireCheck(
+			report.length === states.length &&
+				states.every((state, index) =>
+					report[index].startsWith(`Work ${work}, task ${index + 1} (${state})\n`),
+				),
+		);
+	};
+	const other = "skill-smoke-cancel-other";
+	requireCheck(
+		parent.ownerReport(other, work) === "No delegated tasks match in this conversation.",
+	);
+	requireCheck(
+		(await parent.cancelTask(other, work, 2)) ===
+			"No delegated task matches in this conversation. Check /status delegates.",
+	);
+	expectPositions(parent, ["running", "running", "running"]);
+	requireCheck(!stopAttempts.at(0));
+	const stopRow = () =>
+		storage.sql
+			.exec<{ cancel_pending: number; result: string | null }>(
+				"SELECT cancel_pending, result FROM delegations WHERE run = ?",
+				cancelled,
+			)
+			.one();
+	await expectRejection(() => parent.cancelTask(CONVERSATION, work, 2), interrupted);
+	expectPositions(parent, ["running", "cancelled", "running"]);
+	requireCheck(stopAttempts.join() === cancelled && !settlements.at(0));
+	requireCheck(stopRow().cancel_pending === 1 && stopRow().result === null);
+	await parent.finished(cancelled, true, lateResult);
+	requireCheck(stopRow().result === null && !settlements.at(0) && !deliveries.has(work));
+
+	const recovered = open();
+	await recovered.resume(started);
+	expectPositions(recovered, ["running", "cancelled", "running"]);
+	requireCheck(stopRow().cancel_pending === 0 && stopRow().result === null);
+	requireCheck(
+		JSON.stringify(recovered.status(CONVERSATION, work)[1]?.toolEvidence) ===
+			JSON.stringify(evidence),
+	);
+	requireCheck(
+		recovered.ownerReport(CONVERSATION, work).includes("web_fetch succeeded\nweb_fetch unfinished"),
+	);
+	requireCheck(
+		(await recovered.cancelTask(CONVERSATION, work, 2)) ===
+			`Task 2 in work ${work} is already cancelled.`,
+	);
+
+	const successResult = "Synthetic parcel manifest checked.";
+	const failureResult = "Synthetic parcel label is unreadable.";
+	await recovered.finished(successful, true, successResult);
+	requireCheck(!deliveries.get(work));
+	await recovered.finished(failed, false, failureResult);
+	const expected = [
+		{ task: tasks[0], state: "completed", result: successResult },
+		{ task: tasks[2], state: "failed", result: failureResult },
+	];
+	requireCheck(deliveries.get(work)?.split("\n\n").at(-1) === JSON.stringify(expected));
+	await recovered.finished(cancelled, true, lateResult);
+	await recovered.finished(successful, true, "Duplicate parcel callback.");
+	await open().resume(started);
+	expectPositions(recovered, ["completed", "cancelled", "failed"]);
+	requireCheck(stopRow().result === null && stopRow().cancel_pending === 0);
+	requireCheck(
+		launches.length === tasks.length &&
+			stopAttempts.join() === [cancelled, cancelled].join() &&
+			deliveries.size === 1 &&
+			JSON.stringify(settlements) ===
+				JSON.stringify([
+					{ run: cancelled, state: "aborted" },
+					{ run: successful, state: "completed" },
+					{ run: failed, state: "error" },
+				]),
+	);
+	await recovered.drop(CONVERSATION);
+	await recovered.finished(cancelled, true, lateResult);
+	requireCheck(recovered.status(CONVERSATION, work).length === 0 && deliveries.size === 1);
+}
+
 function delegatedBinding(storage: DurableObjectStorage, skills: Skills, approvals: Approvals) {
 	const host = syntheticDelegationsHost(storage, skills, approvals);
 	const { grants } = host;
@@ -1044,6 +1186,7 @@ async function exerciseBindings(
 	await exerciseStructuredResults(storage, skills, approvals);
 	await exerciseDelegationContinuation(storage, skills, approvals, initial);
 	await exerciseWorkspaceDelegation(storage, skills, approvals);
+	await exerciseDelegationCancellation(storage, skills, approvals);
 	const scheduled = scheduledBinding(storage, skills, approvals);
 	const delegated = delegatedBinding(storage, skills, approvals);
 	const id = await scheduled.schedule(initial);
