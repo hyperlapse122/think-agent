@@ -22,6 +22,24 @@ A tool whose description or input changes is off until you allow it again. A pen
 
 Scripts follow the same permissions, and delegated agents can't use MCP. A server that takes only a fixed key isn't supported, because the key would stay in the Telegram chat.
 
+### Discover tools in chat or Code Mode
+
+Ask the agent to find an MCP tool by what it does or by the name of its server. In Code Mode, use `list` to search for tools and `describe` to inspect the input schema of one result. Run these as separate scripts and substitute the server and tool from your results in the second script.
+
+```js
+return await tools.mcp({ request: { operation: "list", query: "주문 조회", limit: 5 } });
+```
+
+```js
+return await tools.mcp({ request: { operation: "describe", server: "shop", tool: "find_order" } });
+```
+
+`list` without options returns an array of full definitions when the permitted catalog has at most 10 entries, fits within 8,000 serialized UTF-16 code units, and passes the content scans. Otherwise it returns a compact page with each tool's server, name, permission mode, and up to 200 code units of description. Compact pages contain up to 10 tools, sorted by server and then tool name.
+
+Any of `query`, `server`, `limit`, or `offset` requests a compact page. A query accepts up to 200 UTF-16 code units. Every whitespace-separated term must appear in the server name, tool name, or safe description after Unicode normalization and lowercasing. `server` selects one exact connection. `limit` ranges from 1 to 10, and `offset` starts at 0. Repeat the same filters with `nextOffset` until it is `null`. Each page uses the current catalog, so restart at offset 0 if permissions or tools change while paging.
+
+`describe` returns the current definition, including its complete input schema, for an exact server and tool pair. Definitions over 8,000 serialized UTF-16 code units are refused. Discovery uses the connection catalog and runs no MCP tools. Descriptions and schemas come from the server and are screened for credentials and misleading instructions. A tool in `auto` mode runs through `mcp` with `operation: "call"`. For `ask` mode, the agent calls `mcp_ask` directly so the owner can approve it.
+
 ### Reuse an exact approval
 
 **Approve once** authorizes the pending call. For eligible ask-mode calls in an owner-started turn, **Allow in this conversation** also covers matching calls in that conversation until it is reset. **Allow always** covers matching calls in any owner-started conversation until revoked. Both options require the same server, sign-in and tool permission, tool definition, and exact arguments. Unattended turns still ask for one-time approval.

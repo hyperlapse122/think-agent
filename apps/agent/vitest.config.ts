@@ -151,6 +151,7 @@ export default defineConfig({
 						"test/transcript.test.ts",
 						"test/owner-search.test.ts",
 						"test/mcp.test.ts",
+						"test/mcp-discovery.test.ts",
 						"test/mcp-oauth.test.ts",
 						"test/mcp-github-oauth.test.ts",
 						"test/menus.test.ts",
