@@ -7,7 +7,7 @@ import telegramMessenger from "@cloudflare/think/messengers/telegram";
 import type { TaskStep } from "agents/tasks";
 import { asSchema } from "ai";
 import type { ToolSet } from "ai";
-import { Approvals, approvalChoice } from "./approvals.ts";
+import { Approvals } from "./approvals.ts";
 import type { ApprovalDecision } from "./approvals.ts";
 import { BrowserSessions } from "./browser.ts";
 import type { BrowserRequest } from "./browser.ts";
@@ -21,11 +21,7 @@ import type { Namespace } from "./codemode.ts";
 import commands from "./commands.json";
 import { Conversation } from "./conversation.ts";
 import { Conversations } from "./conversations.ts";
-import {
-	containsCredential,
-	containsCredentialFields,
-	filterCredentialText,
-} from "./credential-filter.ts";
+import { filterCredentialText } from "./credential-filter.ts";
 import { Delegate, Delegations } from "./delegate.ts";
 import type { Caller } from "./delegate.ts";
 import { Deliveries } from "./deliveries.ts";
@@ -41,6 +37,7 @@ import { OAuthError } from "@modelcontextprotocol/client";
 import { MCP_CALLBACK_PATH, McpOAuthProvider, refreshKey } from "./mcp-oauth.ts";
 import type { RefreshState } from "./mcp-oauth.ts";
 import { SignInResults, SIGN_IN_FAILURE, SIGN_IN_SUCCESS } from "./mcp-result.ts";
+import { McpApprovals } from "./mcp-approvals.ts";
 import { McpServers, signInMessage } from "./mcp.ts";
 import type { McpApprovalBinding, McpCall } from "./mcp.ts";
 import { createModel } from "./model.ts";
@@ -70,8 +67,6 @@ const NO_UPDATE = "NO_UPDATE";
 
 // A background turn's ID names what started it, and Think keeps the ID across restarts.
 const ORIGINS = ["schedule", "event", "monitor", "delegate", "client"] as const;
-// Think names the turn after a decision by the action's execution.
-const DECISION_PREFIX = "decision-continue:";
 function originOf(requestId: string): RunOrigin {
 	return ORIGINS.find((origin) => requestId.startsWith(`${origin}:`)) ?? "chat";
 }
@@ -150,6 +145,7 @@ export class Assistant extends Chat implements Hub {
 		},
 		(conversation) => this.open(conversation),
 	);
+	private readonly mcpApprovals = new McpApprovals(this.approvals, this.servers);
 	private readonly delegations = new Delegations(this.ctx.storage.sql, {
 		grants: this.grants,
 		start: async (run, parent, input) => {
@@ -191,7 +187,7 @@ export class Assistant extends Chat implements Hub {
 			await this.delegations.drop(name);
 			await this.browsers.drop(name);
 		},
-		reset: (name, clear) => this.withMcpReset(name, clear),
+		reset: (name, clear) => this.mcpApprovals.reset(name, clear),
 		erase: (name) => {
 			this.approvals.drop(name);
 			return this.dynamicAgents.delete(Conversation, name);
@@ -440,64 +436,22 @@ export class Assistant extends Chat implements Hub {
 		this.runs.countTool(run, name);
 	}
 
-	async prepareMcpApproval(conversation: string, run: string, call: McpCall) {
-		const epoch = this.approvals.mcpEpoch(conversation);
-		const { target, mode } = await this.servers.approvalStatus(call);
-		if (epoch === undefined || epoch !== this.approvals.mcpEpoch(conversation)) {
-			throw new Error("The conversation was reset. Request a new approval.");
-		}
-		if (
-			mode !== "ask" ||
-			this.turnAccess(conversation, run) !== "owner" ||
-			containsCredential(call.tool) ||
-			containsCredentialFields(call.input) ||
-			/[\r\n]/u.test(call.tool)
-		) {
-			return { target };
-		}
-		return { target, reuse: { epoch, grant: this.approvals.mcpGrant(conversation, target) } };
+	prepareMcpApproval(conversation: string, run: string, call: McpCall) {
+		return this.mcpApprovals.prepare(conversation, run, call);
 	}
 
-	async dispatchMcpApproval(
+	dispatchMcpApproval(
 		conversation: string,
 		run: string,
 		call: McpCall,
-		{ target, decision, reuse }: McpApprovalBinding,
+		binding: McpApprovalBinding,
 		signal: AbortSignal,
 	) {
-		return this.servers.callApproved(
-			call,
-			target,
-			reuse &&
-				((mode) => {
-					if (
-						this.approvals.mcpEpoch(conversation) !== reuse.epoch ||
-						this.turnAccess(conversation, run) !== "owner"
-					) {
-						throw new Error("The MCP approval no longer applies. Request a new approval.");
-					}
-					const permitted = reuse.grant
-						? mode === "ask" && this.approvals.mcpGrant(conversation, target, reuse.grant)
-						: this.approvals.mcpDecision(conversation, decision, target, mode);
-					if (!permitted) {
-						throw new Error("The MCP approval no longer applies. Request a new approval.");
-					}
-				}),
-			signal,
-		);
+		return this.mcpApprovals.dispatch(conversation, run, call, binding, signal);
 	}
 
 	override async clearMessages() {
-		await this.withMcpReset(MAIN, () => super.clearMessages());
-	}
-
-	private async withMcpReset(conversation: string, clear: () => Promise<void>) {
-		this.approvals.beginMcpReset(conversation);
-		try {
-			await clear();
-		} finally {
-			this.approvals.endMcpReset(conversation);
-		}
+		await this.mcpApprovals.reset(MAIN, () => super.clearMessages());
 	}
 
 	async openBrowser(conversation: string, request: BrowserRequest) {
@@ -505,7 +459,7 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	async saveSoul(conversation: string, run: string, text: string, etag: string | undefined) {
-		const refusal = ownerRefusal(this.turnAccess(conversation, run), "soul");
+		const refusal = ownerRefusal(this.approvals.turnAccess(conversation, run), "soul");
 		if (refusal) {
 			throw new Error(refusal);
 		}
@@ -645,20 +599,8 @@ export class Assistant extends Chat implements Hub {
 			case "/mcp":
 				return this.replyOrFile(await this.servers.ownerCommand(text, origin), "mcp.md");
 			case "/approvals": {
-				const extra = text.trim().split(/\s+/u)[3];
-				if (!extra && id && approvalChoice(action)) {
-					return this.approvals.record(id, action);
-				}
-				if (action === "grants" && !id) {
-					return this.replyOrFile(this.approvals.describeMcpGrants(), "mcp-approvals.md");
-				}
-				if (action === "revoke" && id && !extra) {
-					return this.approvals.revokeMcpGrant(id);
-				}
-				if (action) {
-					return "Use /approvals, /approvals grants, or /approvals revoke ID.";
-				}
-				return this.approvals.queue();
+				const reply = await this.approvals.ownerCommand(text);
+				return action === "grants" && !id ? this.replyOrFile(reply, "mcp-approvals.md") : reply;
 			}
 			default:
 				return this.ownerStatus();
@@ -687,18 +629,11 @@ export class Assistant extends Chat implements Hub {
 		await this.approvals.apply(decision);
 	}
 
-	private turnAccess(conversation: string, run: string): TurnAccess {
-		if (run.startsWith(DECISION_PREFIX)) {
-			return this.approvals.continuationAccess(conversation, run.slice(DECISION_PREFIX.length));
-		}
-		return run.startsWith("messenger:") || originOf(run) === "client" ? "owner" : "none";
-	}
-
 	async askForApprovals(conversation: string, waiting: EndedTurn["waiting"]) {
 		await this.approvals.askFor(
 			conversation,
 			waiting,
-			(run) => this.turnAccess(conversation, run) === "owner",
+			(run) => this.approvals.turnAccess(conversation, run) === "owner",
 		);
 	}
 
@@ -993,7 +928,7 @@ export class Assistant extends Chat implements Hub {
 			env: this.env,
 			grants: this.grants,
 			caller,
-			access: () => this.turnAccess(caller.conversation, caller.run()),
+			access: () => this.approvals.turnAccess(caller.conversation, caller.run()),
 			browsers: this.browsers,
 			reminders: (conversation, access) => this.getReminderTools(conversation, access),
 			workspace: this.workspace,

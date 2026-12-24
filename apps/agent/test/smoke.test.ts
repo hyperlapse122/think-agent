@@ -7,6 +7,8 @@ import { Approvals } from "../src/approvals.ts";
 import { Checkpoints } from "../src/checkpoints.ts";
 import { ConversationSmokeFacet } from "../src/conversation-smoke.ts";
 import { Conversations } from "../src/conversations.ts";
+import { MCP_GRANT_SMOKE } from "../src/mcp-grant-smoke.ts";
+import { McpOAuthProvider } from "../src/mcp-oauth.ts";
 import { smokeCheck } from "../src/smoke.ts";
 import { Transcript } from "../src/transcript.ts";
 import { spyOnGateway } from "./harness.ts";
@@ -20,7 +22,13 @@ const checks = {
 function smoke(
 	secret?: string,
 	release = env.RELEASE_SHA,
-	fixture?: "checkpoints" | "transcript" | "diagnostics" | "conversations" | "approvals",
+	fixture?:
+		| "checkpoints"
+		| "transcript"
+		| "diagnostics"
+		| "conversations"
+		| "approvals"
+		| "mcp-grants",
 ) {
 	const headers = new Headers({ "if-match": `"${release}"` });
 	if (fixture) {
@@ -144,6 +152,7 @@ it.each([
 		transcript: unexpectedFixture,
 		conversations: unexpectedFixture,
 		approvals: unexpectedFixture,
+		"mcp-grants": unexpectedFixture,
 	});
 	expect(response.status).toBe(test.code);
 	expect(await response.json()).toEqual({
@@ -683,4 +692,79 @@ it("clears interrupted approval state through the scheduled cleanup", async () =
 		await instance.schedule(0, "clearInterruptedFixture", null);
 	});
 	await vi.waitFor(expectApprovalFixtureClean);
+});
+
+function mcpGrantSmoke(secret = "client-secret", release = env.RELEASE_SHA) {
+	return smoke(secret, release, "mcp-grants");
+}
+
+function mcpGrantFixture() {
+	return getAgentByName(exports.ApprovalSmoke, MCP_GRANT_SMOKE);
+}
+
+async function expectMcpGrantFixtureClean() {
+	await runInDurableObject(await mcpGrantFixture(), async (_fixture, { storage }) => {
+		expect(Array.from(storage.kv.list({ prefix: "mcp:" }))).toEqual([]);
+		expect(
+			storage.sql
+				.exec("SELECT name FROM sqlite_master WHERE name IN ('approvals', 'mcp_approval_grants')")
+				.toArray(),
+		).toEqual([]);
+	});
+}
+
+it("rejects unauthenticated and stale MCP grant probes before creating their transport", async () => {
+	const wrap = vi.spyOn(McpOAuthProvider.prototype, "wrapMcpFetch");
+	const responses = await Promise.all([
+		smoke(undefined, env.RELEASE_SHA, "mcp-grants"),
+		mcpGrantSmoke("wrong-secret"),
+		mcpGrantSmoke("client-secret", "stale"),
+	]);
+	expect(responses.map(({ status }) => status)).toEqual([401, 401, 412]);
+	expect(await Promise.all(responses.map((response) => response.text()))).toEqual(["", "", ""]);
+	expect(wrap).not.toHaveBeenCalled();
+});
+
+it("runs the release-matched grant smoke twice concurrently and again after cleanup", async () => {
+	const gateway = spyOnGateway().mockRejectedValue(new Error("Unexpected gateway call"));
+	const outbound = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected fetch"));
+	const responses = await Promise.all([mcpGrantSmoke(), mcpGrantSmoke()]);
+	for (const response of [...responses, await mcpGrantSmoke()]) {
+		expect(response.status).toBe(200);
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(await response.json()).toEqual({
+			release: env.RELEASE_SHA,
+			checks: { "mcp-grants": "ok" },
+		});
+	}
+	expect(gateway).not.toHaveBeenCalled();
+	expect(outbound).not.toHaveBeenCalled();
+	await expectMcpGrantFixtureClean();
+});
+
+it("reports a sanitized grant failure if the transport authorization hook is bypassed", async () => {
+	const guard = vi
+		.spyOn(McpOAuthProvider.prototype, "wrapMcpFetch")
+		.mockImplementation((next) => next);
+	const response = await mcpGrantSmoke();
+	expect(response.status).toBe(503);
+	expect(await response.json()).toEqual({
+		release: env.RELEASE_SHA,
+		checks: { "mcp-grants": "failed" },
+	});
+	expect(response.headers.get("cache-control")).toBe("no-store");
+	await expectMcpGrantFixtureClean();
+	guard.mockRestore();
+	expect((await mcpGrantSmoke()).status).toBe(200);
+});
+
+it("cleans interrupted grant storage through the scheduled callback", async () => {
+	const fixture = await mcpGrantFixture();
+	await runInDurableObject(fixture, async (instance, { storage }) => {
+		storage.kv.put("mcp:epoch:first", "synthetic-epoch");
+		storage.sql.exec("CREATE TABLE mcp_approval_grants (synthetic_marker TEXT)");
+		await instance.schedule(0, "clearInterruptedFixture", null);
+	});
+	await runDurableObjectAlarm(fixture);
+	await expectMcpGrantFixtureClean();
 });

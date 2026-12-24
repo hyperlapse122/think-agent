@@ -221,7 +221,17 @@ The probe requires rejection and expiry to leave the counter at zero. Approval m
 
 To rerun the probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.approvals-smoke+json`. HTTP 200 returns `{"release":"<release-sha>","checks":{"approvals":"ok"}}`. HTTP 503 reports `approvals: "failed"`. Deploy requires the expected release and response format. The log and step summary record only the release and verdict.
 
-The probe supplies its own callback events and runs queued decisions locally. Use the live acceptance procedure to verify owner Telegram delivery and interaction, and verify saved approval reuse and revocation for #99. [Live acceptance procedure](parity-acceptance.md)
+The probe supplies its own callback events and runs queued decisions locally. Use the live acceptance procedure to verify owner Telegram delivery and interaction. [Live acceptance procedure](parity-acceptance.md)
+
+### Saved MCP grant smoke check
+
+Deploy runs the MCP grant probe after the action approval probe. A separate named SQLite instance exercises the same grant store, `/approvals` commands, and dispatch authorization that serve owner turns. The probe creates its own synthetic approval requests and substitutes a local counter for the remote MCP transport. The production transport guard still runs before the counter changes.
+
+The probe checks one-time approval, exact-call reuse in one conversation or across conversations, and owner-only listing and revocation. It tests reset, changed arguments, and attempts to use a saved grant from an unattended or delegated turn. It revokes grants while the connection resolves and again just before the local transport would run. Both cases must leave the effect count unchanged. Concurrent requests share one run. The probe clears its grant tables and MCP keys after each run. An alarm cleans up interrupted runs.
+
+To rerun the probe alone, use the checkpoint command above with `Accept: application/vnd.think-agent.mcp-grants-smoke+json`. HTTP 200 returns `{"release":"<release-sha>","checks":{"mcp-grants":"ok"}}`. HTTP 503 reports `mcp-grants: "failed"`. Deploy requires the expected release and exact response format. The log and step summary record only the release and verdict.
+
+The probe verifies internal policy on the deployed Worker with synthetic inputs. The live acceptance procedure still requires interactive owner approval in Telegram and a call to an external MCP server. [Live acceptance procedure](parity-acceptance.md)
 
 ### Releases
 

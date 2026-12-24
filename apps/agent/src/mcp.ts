@@ -50,7 +50,17 @@ type Entry = Version & { generation?: string; disabled?: true; previous?: Versio
 type Offered = ReturnType<MCPClientManager["listTools"]>[number];
 
 export interface McpHost {
-	mcp: MCPClientManager;
+	mcp: Pick<
+		MCPClientManager,
+		"listTools" | "callTool" | "waitForConnections" | "mcpConnections"
+	> & {
+		listServers(): Array<
+			Pick<
+				ReturnType<MCPClientManager["listServers"]>[number],
+				"id" | "server_url" | "callback_url"
+			>
+		>;
+	};
 	addMcpServer(
 		name: string,
 		url: string,

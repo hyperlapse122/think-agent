@@ -65,6 +65,11 @@ case "$*" in
 			verdict=${APPROVALS_PROBE:-ok}
 			[[ -s $conversation_attempts ]]
 			;;
+		*'Accept: application/vnd.think-agent.mcp-grants-smoke+json'*)
+			fixture=mcp-grants
+			verdict=${MCP_GRANTS_PROBE:-ok}
+			[[ -s $approval_attempts ]]
+			;;
 		*'Accept: application/vnd.think-agent.transcript-smoke+json'*)
 			fixture=transcript
 			verdict=${TRANSCRIPT_PROBE:-ok}
@@ -119,6 +124,7 @@ export checkpoint_attempts="$mock_dir/checkpoints-attempts"
 export transcript_attempts="$mock_dir/transcript-attempts"
 export conversation_attempts="$mock_dir/conversations-attempts"
 export approval_attempts="$mock_dir/approvals-attempts"
+export mcp_grant_attempts="$mock_dir/mcp-grants-attempts"
 export GITHUB_STEP_SUMMARY="$mock_dir/step-summary"
 
 origin=https://worker.test
@@ -139,6 +145,7 @@ run_smoke() {
 	: >"$transcript_attempts"
 	: >"$conversation_attempts"
 	: >"$approval_attempts"
+	: >"$mcp_grant_attempts"
 	: >"$GITHUB_STEP_SUMMARY"
 	WEBHOOK_INFO=$1 bash "$smoke" "$origin" test-sha
 }
@@ -175,7 +182,13 @@ expect_success() {
 		echo "$label should record a release-matched approval pass" >&2
 		exit 1
 	fi
-	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`"$'\n'"Approval smoke: \`$approvals\`" ]]
+	local grants='{"release":"test-sha","checks":{"mcp-grants":"ok"}}'
+	if [[ $output != *"MCP grant smoke: $grants"* ]]; then
+		echo "$label should record a release-matched MCP grant pass" >&2
+		exit 1
+	fi
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`"$'\n'"Approval smoke: \`$approvals\`"$'\n'"MCP grant smoke: \`$grants\`" ]]
+	[[ $(wc -l <"$mcp_grant_attempts") == 1 ]]
 	[[ $(wc -l <"$checkpoint_attempts") == 1 && $(wc -l <"$transcript_attempts") == 1 ]]
 	[[ $(wc -l <"$conversation_attempts") == 1 && $(wc -l <"$approval_attempts") == 1 ]]
 }
@@ -245,5 +258,13 @@ APPROVALS_PROBE=failed expect_failure 'Approval lifecycle failed' "$healthy" "Ap
 for probe in stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
 	APPROVALS_PROBE=$probe expect_failure "$probe" "$healthy" 'Approval smoke'
 	[[ $(cat "$GITHUB_STEP_SUMMARY") != *'Approval smoke'* ]]
+done
+
+grant_failure='{"release":"test-sha","checks":{"mcp-grants":"failed"}}'
+MCP_GRANTS_PROBE=failed expect_failure 'MCP grant policy failed' "$healthy" "MCP grant smoke: $grant_failure"
+[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "MCP grant smoke: \`$grant_failure\`" ]]
+for probe in stale wrong-release unexpected-status false-pass extra-fields extra-document invalid timeout; do
+	MCP_GRANTS_PROBE=$probe expect_failure "$probe" "$healthy" 'MCP grant smoke'
+	[[ $(cat "$GITHUB_STEP_SUMMARY") != *'MCP grant smoke'* ]]
 done
 echo 'Deploy smoke checks passed.'

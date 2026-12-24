@@ -5,6 +5,7 @@ import { z } from "zod";
 import { Approvals } from "./approvals.ts";
 import type { ApprovalDecision } from "./approvals.ts";
 import type { Outgoing } from "./deliveries.ts";
+import { MCP_GRANT_SMOKE, exerciseMcpGrants } from "./mcp-grant-smoke.ts";
 import { ownerPress } from "./telegram.ts";
 
 const SESSION = "approval-smoke";
@@ -127,7 +128,11 @@ export class ApprovalSmoke extends Agent<Env> {
 	private current?: Promise<boolean>;
 
 	async run(release: string) {
-		if (!release || release !== this.env.RELEASE_SHA) {
+		if (
+			!release ||
+			release !== this.env.RELEASE_SHA ||
+			(this.name !== SESSION && this.name !== MCP_GRANT_SMOKE)
+		) {
 			return false;
 		}
 		this.current ??= this.runOnce().finally(() => {
@@ -146,6 +151,11 @@ export class ApprovalSmoke extends Agent<Env> {
 	}
 
 	private async clearFixture() {
+		if (this.name === MCP_GRANT_SMOKE) {
+			for (const [key] of Array.from(this.ctx.storage.kv.list({ prefix: "mcp:" }))) {
+				this.ctx.storage.kv.delete(key);
+			}
+		}
 		if (this.dynamicAgents.has(ApprovalSmokeFacet, SESSION)) {
 			await this.dynamicAgents.delete(ApprovalSmokeFacet, SESSION);
 		}
@@ -158,7 +168,9 @@ export class ApprovalSmoke extends Agent<Env> {
 		const cleanup = await this.schedule(CLEANUP_SECONDS, "clearInterruptedFixture", null);
 		try {
 			await this.clearFixture();
-			return await this.exercise();
+			return this.name === MCP_GRANT_SMOKE
+				? await exerciseMcpGrants(this.ctx.storage)
+				: await this.exercise();
 		} catch {
 			return false;
 		} finally {
