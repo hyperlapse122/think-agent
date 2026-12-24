@@ -26,14 +26,32 @@ case "$*" in
 */owner/smoke)
 	IFS= read -r authorization
 	[[ $authorization == 'Authorization: Bearer test-secret' && $* == *'If-Match: "test-sha"'* ]]
-	printf '{"release":"test-sha","checks":{"memory":"%s","gateway":"ok","search":"ok"}}\n200' "${MOCK_MEMORY:-ok}"
+	echo probe >>"$attempts"
+	release=test-sha
+	case ${PROBE:-ok} in
+	transient)
+		if [[ $(wc -l <"$attempts") == 1 ]]; then
+			printf '\n412'
+			exit 0
+		fi
+		;;
+	stale) printf '\n412'; exit 0 ;;
+	auth) printf '\n401'; exit 0 ;;
+	unexpected) printf 'unknown\n412'; exit 0 ;;
+	timeout) exit 28 ;;
+	wrong-release) release=old ;;
+	provider-error) printf '{"release":"test-sha","checks":{"memory":"ok","gateway":"failed","search":"ok"}}\n503'; exit 0 ;;
+	esac
+	printf '{"release":"%s","checks":{"memory":"%s","gateway":"ok","search":"ok"}}\n200' "$release" "${MOCK_MEMORY:-ok}"
 	;;
 *)
 	exit 91
 	;;
 esac
 MOCK
-chmod +x "$mock_dir/curl"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$mock_dir/sleep"
+chmod +x "$mock_dir/curl" "$mock_dir/sleep"
+export attempts="$mock_dir/attempts"
 
 origin=https://worker.test
 url="$origin/messengers/telegram/webhook"
@@ -48,6 +66,7 @@ webhook_info() {
 }
 
 run_smoke() {
+	: >"$attempts"
 	WEBHOOK_INFO=$1 bash "$smoke" "$origin" test-sha
 }
 
@@ -77,4 +96,13 @@ expect_failure 'Active delivery failure' "$(webhook_info 10 "$now")" 'Telegram r
 expect_failure 'Wrong webhook URL' "$(webhook_info 0 | jq '.result.url = "https://stale.test"')" 'Telegram did not confirm the deployed webhook URL'
 MOCK_MEMORY=disabled expect_failure 'Missing required memory binding' "$(webhook_info 0)" 'Worker dependency verification failed'
 MEMORY_ENABLED=false MOCK_MEMORY=disabled expect_success 'Explicitly disabled memory' "$(webhook_info 0)"
+healthy=$(webhook_info 0)
+PROBE=transient expect_success 'Release propagation' "$healthy"
+[[ $(wc -l <"$attempts") == 2 ]]
+PROBE=stale expect_failure 'Persistent release mismatch' "$healthy" 'HTTP 412'
+[[ $(wc -l <"$attempts") == 6 ]]
+for probe in auth unexpected timeout wrong-release provider-error; do
+	PROBE=$probe expect_failure "$probe" "$healthy" 'Worker'
+	[[ $(wc -l <"$attempts") == 1 ]]
+done
 echo 'Deploy smoke checks passed.'

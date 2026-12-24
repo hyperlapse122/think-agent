@@ -40,18 +40,39 @@ if [[ $telegram == delivery-error ]]; then
 fi
 echo "Telegram confirmed the deployed webhook URL."
 
-# Keep the owner credential out of curl's arguments and send it only over HTTPS.
-if ! result=$(
-	printf 'Authorization: Bearer %s\n' "$OWNER_CLIENT_SECRET" |
-		curl -qs --proto '=https' --max-time 25 --header @- \
-			--header "If-Match: \"$expected\"" -X POST -w '\n%{http_code}' "$origin/owner/smoke"
-); then
-	echo "Could not reach the Worker smoke probe" >&2
-	exit 1
-fi
+# Only the empty If-Match rejection precedes all dependency calls.
+deadline=$((SECONDS + 35))
+for attempt in {1..6}; do
+	remaining=$((deadline - SECONDS))
+	if ((remaining <= 0)); then
+		echo "Worker release mismatch (HTTP 412)" >&2
+		exit 1
+	fi
+	if ((remaining > 25)); then
+		remaining=25
+	fi
+	# Keep the owner credential out of curl's arguments and send it only over HTTPS.
+	if ! result=$(
+		printf 'Authorization: Bearer %s\n' "$OWNER_CLIENT_SECRET" |
+			curl -qs --proto '=https' --max-time "$remaining" --header @- \
+				--header "If-Match: \"$expected\"" -X POST -w '\n%{http_code}' "$origin/owner/smoke"
+	); then
+		echo "Could not reach the Worker smoke probe" >&2
+		exit 1
+	fi
 
-status=${result##*$'\n'}
-body=${result%$'\n'*}
+	status=${result##*$'\n'}
+	body=${result%$'\n'*}
+	if [[ $status != 412 || -n $body ]]; then
+		break
+	fi
+	if ((attempt == 6 || SECONDS + 2 >= deadline)); then
+		echo "Worker release mismatch (HTTP 412)" >&2
+		exit 1
+	fi
+	sleep 2
+done
+
 if ! jq -er --arg sha "$expected" '
 	select(.release == $sha) | .checks
 	| select((.memory == "ok" or .memory == "disabled" or .memory == "failed")
