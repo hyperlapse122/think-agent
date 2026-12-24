@@ -16,6 +16,8 @@ const preferencesSchema = z.object({
 	delegationRevision: z.string().optional(),
 	monitor: overrideModel.optional(),
 	monitorRevision: z.string().optional(),
+	schedule: overrideModel.optional(),
+	scheduleRevision: z.string().optional(),
 });
 type Preferences = z.infer<typeof preferencesSchema>;
 export const modelSelectionSchema = z.object({
@@ -31,8 +33,11 @@ export const modelPurposes = {
 	compaction: { label: "Compaction", requiresTools: false },
 	delegation: { label: "Delegation", requiresTools: true },
 	monitor: { label: "Monitor", requiresTools: true },
+	schedule: { label: "Scheduled report", requiresTools: true },
 } as const;
 export type ModelPurpose = keyof typeof modelPurposes;
+export type BackgroundModelPurpose = Extract<ModelPurpose, "monitor" | "schedule">;
+export type BackgroundModelRun = { id: string; origin: BackgroundModelPurpose };
 
 export function isModelPurpose(value: string | undefined): value is ModelPurpose {
 	return value !== undefined && Object.hasOwn(modelPurposes, value);
@@ -46,7 +51,7 @@ type ModelOverride = {
 export type TurnModels = {
 	foreground: ModelSelection;
 	compaction: ModelOverride;
-	monitor?: ModelSelection;
+	background?: ModelSelection;
 };
 type CatalogModel = { id: string; label: string; efforts?: Array<Effort>; tools?: boolean };
 
@@ -297,31 +302,37 @@ export class ModelSettings {
 		return selection;
 	}
 
-	async resolveTurn(monitor?: { snapshot: ModelSelection | undefined }): Promise<TurnModels> {
+	async resolveTurn(background?: {
+		origin: BackgroundModelPurpose;
+		snapshot: ModelSelection | undefined;
+	}): Promise<TurnModels> {
 		const prefs = this.preferences();
 		const foreground = this.resolve(prefs);
-		const [selection, compaction, monitorOverride] = await Promise.all([
+		const [selection, compaction, override] = await Promise.all([
 			foreground,
 			this.resolveOverride("compaction", prefs, foreground),
-			monitor && !monitor.snapshot ? this.resolveOverride("monitor", prefs, foreground) : undefined,
+			background && !background.snapshot
+				? this.resolveOverride(background.origin, prefs, foreground)
+				: undefined,
 		]);
 		return {
 			foreground: selection,
 			compaction,
-			monitor: monitor?.snapshot ?? monitorOverride?.selection,
+			background: background?.snapshot ?? override?.selection,
 		};
 	}
 
 	async resolveMenu() {
 		const prefs = this.preferences();
 		const foreground = this.resolve(prefs);
-		const [selection, compaction, delegation, monitor] = await Promise.all([
+		const [selection, compaction, delegation, monitor, schedule] = await Promise.all([
 			foreground,
 			this.resolveOverride("compaction", prefs, foreground),
 			this.resolveOverride("delegation", prefs, foreground),
 			this.resolveOverride("monitor", prefs, foreground),
+			this.resolveOverride("schedule", prefs, foreground),
 		]);
-		return { selection, compaction, delegation, monitor };
+		return { selection, compaction, delegation, monitor, schedule };
 	}
 
 	async resolveDelegation() {
@@ -360,7 +371,7 @@ export class ModelSettings {
 			selection,
 			revision,
 			saved,
-			warning: `${label} model ${saved.id} is unavailable. Using the conversation model for ${purpose}.`,
+			warning: `${label} model ${saved.id} is unavailable. Using the conversation model for ${label.toLowerCase()}.`,
 		};
 	}
 
@@ -370,6 +381,7 @@ export class ModelSettings {
 		provider: string | undefined,
 		revision: string | undefined,
 	) {
+		const label = modelPurposes[purpose].label.toLowerCase();
 		const saved =
 			value === "default" ? undefined : overrideModel.safeParse({ id: value, provider });
 		if (saved) {
@@ -379,13 +391,13 @@ export class ModelSettings {
 					({ id }) => id === saved.data.id,
 				)
 			) {
-				return `That ${purpose} model is unavailable. Open /model to choose again.`;
+				return `That ${label} model is unavailable. Open /model to choose again.`;
 			}
 		}
 		const prefs = this.preferences();
 		const revisionKey = `${purpose}Revision` as const;
 		if (revision !== (prefs[revisionKey] ?? "")) {
-			return `The ${purpose} setting has changed. Open /model to choose again.`;
+			return `The ${label} setting has changed. Open /model to choose again.`;
 		}
 		this.kv.put(storageKey, {
 			...prefs,
@@ -420,6 +432,7 @@ export class ModelSettings {
 				compactionRevision: crypto.randomUUID(),
 				delegationRevision: crypto.randomUUID(),
 				monitorRevision: crypto.randomUUID(),
+				scheduleRevision: crypto.randomUUID(),
 			});
 			return;
 		}

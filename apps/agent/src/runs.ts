@@ -1,7 +1,7 @@
 import type { Meter as CallMeter } from "@h82/models";
 import { z } from "zod";
 import { modelSelectionSchema } from "./model-settings.ts";
-import type { ModelSelection } from "./model-settings.ts";
+import type { BackgroundModelPurpose, ModelSelection } from "./model-settings.ts";
 
 const toolCounts = z.record(z.string(), z.number());
 
@@ -9,6 +9,7 @@ const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const CHARS_PER_TOKEN = 4;
 const FILE_TOKENS = 3000;
 const ERROR_CHARS = 200;
+const backgroundModelColumn = { monitor: "monitor_model", schedule: "schedule_model" } as const;
 
 export type RunOrigin =
 	| "chat"
@@ -46,7 +47,6 @@ type Row = {
 	origin: RunOrigin;
 	status: RunStatus;
 	model: string | null;
-	monitor_model: string | null;
 	input: number;
 	cached: number;
 	output: number;
@@ -120,6 +120,7 @@ export class Runs {
 			status TEXT NOT NULL DEFAULT 'running',
 			model TEXT,
 			monitor_model TEXT,
+			schedule_model TEXT,
 			input INTEGER NOT NULL DEFAULT 0,
 			cached INTEGER NOT NULL DEFAULT 0,
 			output INTEGER NOT NULL DEFAULT 0,
@@ -138,12 +139,13 @@ export class Runs {
 		) {
 			this.sql.exec("ALTER TABLE runs ADD COLUMN has_legacy_usage INTEGER");
 		}
-		if (
-			!this.sql
-				.exec("SELECT 1 FROM pragma_table_info('runs') WHERE name = 'monitor_model'")
-				.toArray().length
-		) {
-			this.sql.exec("ALTER TABLE runs ADD COLUMN monitor_model TEXT");
+		for (const column of Object.values(backgroundModelColumn)) {
+			if (
+				!this.sql.exec("SELECT 1 FROM pragma_table_info('runs') WHERE name = ?", column).toArray()
+					.length
+			) {
+				this.sql.exec(`ALTER TABLE runs ADD COLUMN ${column} TEXT`);
+			}
 		}
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS run_model_usage (
 			run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -189,21 +191,29 @@ export class Runs {
 		return this.sql.exec<Row>("SELECT * FROM runs WHERE id = ?", id).toArray()[0];
 	}
 
-	monitorModel(id: string) {
-		const stored = this.get(id)?.monitor_model;
-		return stored ? modelSelectionSchema.parse(JSON.parse(stored)) : undefined;
+	backgroundModel(id: string, origin: BackgroundModelPurpose) {
+		const [row] = this.sql
+			.exec<{ snapshot: string | null }>(
+				`SELECT ${backgroundModelColumn[origin]} AS snapshot FROM runs WHERE id = ? AND origin = ?`,
+				id,
+				origin,
+			)
+			.toArray();
+		return row?.snapshot ? modelSelectionSchema.parse(JSON.parse(row.snapshot)) : undefined;
 	}
 
-	saveMonitorModel(id: string, selection: ModelSelection) {
-		const { monitor_model } = this.sql
-			.exec<{ monitor_model: string }>(
-				`UPDATE runs SET monitor_model = COALESCE(monitor_model, ?)
-			 WHERE id = ? AND origin = 'monitor' RETURNING monitor_model`,
+	saveBackgroundModel(id: string, origin: BackgroundModelPurpose, selection: ModelSelection) {
+		const column = backgroundModelColumn[origin];
+		const { snapshot } = this.sql
+			.exec<{ snapshot: string }>(
+				`UPDATE runs SET ${column} = COALESCE(${column}, ?)
+				 WHERE id = ? AND origin = ? RETURNING ${column} AS snapshot`,
 				JSON.stringify(selection),
 				id,
+				origin,
 			)
 			.one();
-		return modelSelectionSchema.parse(JSON.parse(monitor_model));
+		return modelSelectionSchema.parse(JSON.parse(snapshot));
 	}
 
 	countTool(id: string, name: string) {

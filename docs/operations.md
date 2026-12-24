@@ -6,7 +6,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | --- | --- |
 | `/help` | Lists the commands |
 | `/doctor` | Checks deployment bindings, secret availability, providers, and MCP connections |
-| `/model` | Choose models for conversations, compaction, delegation, and monitors. Set fallback and effort or restore deployment defaults. |
+| `/model` | Choose models for conversations, compaction, delegation, monitors, and scheduled reports. Set fallback and effort or restore deployment defaults. |
 | `/status` | Release, deliveries, approvals, monitors, recent runs, and today's model costs and cache hits |
 | `/status delegates [ID]` | Shows tool history for delegated tasks in the open conversation |
 | `/stop` | Stops the running answers and the delegated tasks of all conversations |
@@ -72,6 +72,12 @@ In `/model`, select **Choose monitor model** to pick a model with tool calling f
 Each monitor turn saves its model, effort, and fallback when it starts. The selection lasts through tool calls and recovery after a restart. A dedicated model uses its default effort and the configured fallback when the existing retry and tool checks allow it. If the catalog cannot verify the saved model, the menu shows the saved choice and new monitor turns use the conversation model. Pick another model or clear the override to restore the default behavior.
 
 A monitor starts a turn only when the watched content changes. Monitor replies follow quiet hours, and the same run budgets and tool permissions apply. `/status` shows the actual models used for monitor turns.
+
+In `/model`, select **Choose scheduled report model** to pick a model with tool calling for reports in any conversation. By default, reports use the conversation model and its effort. Select **Follow the conversation model** to clear the override. Literal reminders send the saved text without calling a model.
+
+Each report occurrence saves its model, effort, and fallback when it starts. Tool calls and restarts keep that selection. A dedicated model uses its default effort and the configured fallback when the normal retry and tool checks allow it. Reports already queued before the upgrade use the conversation model. Future occurrences follow the current setting.
+
+If the catalog cannot verify the saved choice, new reports use the conversation model and `/model` marks the saved choice as unavailable. Open `/model` again after a stale menu or catalog failure. Choose an available model or clear the override to recover. `/status` shows the models used under `schedule`.
 
 Compaction in an active turn uses the settings captured at the start of that turn. Compaction outside a turn uses the current settings. The choice applies to main and named conversations. The menu checks model catalogs without generating text. Compaction usage appears under the model that ran in `/status` and shares the existing budgets.
 

@@ -166,6 +166,7 @@ export class Menus {
 			`Compaction: ${overrideLabel(overrides.compaction)}`,
 			`Delegation: ${overrideLabel(overrides.delegation)}`,
 			`Monitor: ${overrideLabel(overrides.monitor)}`,
+			`Scheduled report: ${overrideLabel(overrides.schedule)}`,
 		].join("\n");
 		if (isModelPurpose(sub)) {
 			const { saved, warning, revision } = overrides[sub];
@@ -205,6 +206,10 @@ export class Menus {
 				},
 				monitor: {
 					pick: "Choose a model with tool calling for turns started by monitors.",
+					empty: "No models with tool calling are available. Try again later.",
+				},
+				schedule: {
+					pick: "Choose a model with tool calling for scheduled reports.",
 					empty: "No models with tool calling are available. Try again later.",
 				},
 			};
@@ -288,6 +293,7 @@ export class Menus {
 				choice("Choose compaction model", "/model compaction"),
 				choice("Choose delegation model", "/model delegation"),
 				choice("Choose monitor model", "/model monitor"),
+				choice("Choose scheduled report model", "/model schedule"),
 				choice("Restore deployment defaults", "/model set reset"),
 			],
 			{ command: "/model" },

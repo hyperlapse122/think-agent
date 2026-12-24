@@ -49,6 +49,7 @@ import { McpServers, signInMessage } from "./mcp.ts";
 import type { McpApprovalBinding, McpCall } from "./mcp.ts";
 import { createModel } from "./model.ts";
 import { ModelSettings } from "./model-settings.ts";
+import type { BackgroundModelPurpose, BackgroundModelRun } from "./model-settings.ts";
 import { Monitors, quietUntil } from "./monitors.ts";
 import { MEDIA_DAILY_LIMIT, mediaNotice, prepareMedia } from "./owner-media.ts";
 import type { MediaUpdate } from "./owner-media.ts";
@@ -388,7 +389,12 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	/** Starts a background turn. If its conversation is gone, the main one does the work. */
-	private async startTurnIn(conversation: string, id: string, text: string, origin?: "monitor") {
+	private async startTurnIn(
+		conversation: string,
+		id: string,
+		text: string,
+		origin?: BackgroundModelPurpose,
+	) {
 		const chat = await this.open(this.conversations.has(conversation) ? conversation : MAIN);
 		await chat.startTurn(id, text, origin);
 	}
@@ -780,14 +786,15 @@ export class Assistant extends Chat implements Hub {
 		return this.delegations.modelFor(run, () => this.resolveModels());
 	}
 
-	async resolveTurnModels(monitorRun?: string) {
-		if (!monitorRun) {
+	async resolveTurnModels(background?: BackgroundModelRun) {
+		if (!background) {
 			return this.models.resolveTurn();
 		}
-		const snapshot = this.runs.monitorModel(monitorRun);
-		const models = await this.models.resolveTurn({ snapshot });
-		if (!snapshot && models.monitor) {
-			models.monitor = this.runs.saveMonitorModel(monitorRun, models.monitor);
+		const { id, origin } = background;
+		const snapshot = this.runs.backgroundModel(id, origin);
+		const models = await this.models.resolveTurn({ origin, snapshot });
+		if (!snapshot && models.background) {
+			models.background = this.runs.saveBackgroundModel(id, origin, models.background);
 		}
 		return models;
 	}
@@ -1173,6 +1180,7 @@ export class Assistant extends Chat implements Hub {
 				conversation,
 				`schedule:${occurrence}`,
 				`A scheduled report is due. Request: ${text}`,
+				"schedule",
 			);
 		} else {
 			await this.tell({ key: `reminder:${occurrence}`, kind: "reminder", text });

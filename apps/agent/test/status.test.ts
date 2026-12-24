@@ -269,54 +269,78 @@ it("opens a legacy ledger, keeps its usage unattributed, and uses the owner-loca
 	});
 });
 
-it("upgrades a populated run ledger to store monitor model selections", async () => {
-	await runInDurableObject(
-		exports.CheckpointSmoke.getByName("monitor-model-upgrade"),
-		(_, { storage }) => {
-			storage.sql.exec(`CREATE TABLE runs (
+it.each(["monitor", "schedule"] as const)(
+	"upgrades a populated run ledger to store %s model selections",
+	async (origin) => {
+		await runInDurableObject(
+			exports.CheckpointSmoke.getByName(`${origin}-model-upgrade`),
+			(_, { storage }) => {
+				storage.sql.exec(`CREATE TABLE runs (
 			id TEXT PRIMARY KEY, parent TEXT, origin TEXT NOT NULL,
 			status TEXT NOT NULL DEFAULT 'running', model TEXT, input INTEGER NOT NULL DEFAULT 0,
 			cached INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0,
 			cost REAL NOT NULL DEFAULT 0, unpriced INTEGER NOT NULL DEFAULT 0,
 			tools TEXT NOT NULL DEFAULT '{}', stop TEXT, day TEXT NOT NULL,
 			started INTEGER NOT NULL, ended INTEGER, has_legacy_usage INTEGER
+			${origin === "schedule" ? ", monitor_model TEXT" : ""}
 		)`);
-			storage.sql.exec(`CREATE TABLE run_model_usage (
+				storage.sql.exec(`CREATE TABLE run_model_usage (
 			run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
 			purpose TEXT NOT NULL, model TEXT NOT NULL, input INTEGER NOT NULL,
 			cached INTEGER NOT NULL, output INTEGER NOT NULL, cost REAL NOT NULL,
 			unpriced INTEGER NOT NULL, PRIMARY KEY (run_id, purpose, model)
 		)`);
-			const prices = { original: { input: 20, cached: 2, output: 10 } };
-			const limits = { run: 1000, day: 1000 };
-			const id = "monitor:existing:2";
-			const old = new Runs(storage, limits, prices, "UTC");
-			old.start(id, "monitor");
-			void old.meter(id).settle(0, { model: "original", input: 40, cached: 10, output: 5 });
-			const report = old.report();
-			expect(report).toContain("monitor · original: 25.0% cache hit, $0.0007");
+				const prices = { original: { input: 20, cached: 2, output: 10 } };
+				const limits = { run: 1000, day: 1000 };
+				const id = `${origin}:existing:2`;
+				const oldMonitor = "monitor:already-selected:2";
+				const selection = {
+					primary: "dedicated-model",
+					effort: "low" as const,
+					fallback: { id: "fallback", tools: true },
+					warnings: [],
+				};
+				const old = new Runs(storage, limits, prices, "UTC");
+				old.start(id, origin);
+				if (origin === "schedule") {
+					old.start(oldMonitor, "monitor");
+					storage.sql.exec(
+						"UPDATE runs SET monitor_model = ? WHERE id = ?",
+						JSON.stringify(selection),
+						oldMonitor,
+					);
+				}
+				void old.meter(id).settle(0, { model: "original", input: 40, cached: 10, output: 5 });
+				const report = old.report();
+				expect(report).toContain(`${origin} · original: 25.0% cache hit, $0.0007`);
 
-			const runs = new Runs(storage, limits, prices, "UTC");
-			runs.setUp();
-			expect(runs.monitorModel(id)).toBeUndefined();
-			const selection = {
-				primary: "monitor-model",
-				effort: "low" as const,
-				fallback: { id: "fallback", tools: true },
-				warnings: [],
-			};
-			expect(runs.saveMonitorModel(id, selection)).toEqual(selection);
+				const runs = new Runs(storage, limits, prices, "UTC");
+				runs.setUp();
+				if (origin === "schedule") {
+					expect(
+						storage.sql.exec("SELECT schedule_model FROM runs WHERE id = ?", id).one(),
+					).toEqual({ schedule_model: null });
+				}
+				expect(runs.backgroundModel(id, origin)).toBeUndefined();
+				expect(runs.saveBackgroundModel(id, origin, selection)).toEqual(selection);
+				expect(runs.saveBackgroundModel(id, origin, { ...selection, primary: "later" })).toEqual(
+					selection,
+				);
 
-			const reopened = new Runs(storage, limits, prices, "UTC");
-			reopened.setUp();
-			expect(reopened.monitorModel(id)).toEqual(selection);
-			expect(reopened.report()).toEqual(report);
-			expect(reopened.get(id)).toMatchObject({
-				model: "original",
-				input: 40,
-				cached: 10,
-				output: 5,
-			});
-		},
-	);
-});
+				const reopened = new Runs(storage, limits, prices, "UTC");
+				reopened.setUp();
+				expect(reopened.backgroundModel(id, origin)).toEqual(selection);
+				if (origin === "schedule") {
+					expect(reopened.backgroundModel(oldMonitor, "monitor")).toEqual(selection);
+				}
+				expect(reopened.report()).toEqual(report);
+				expect(reopened.get(id)).toMatchObject({
+					model: "original",
+					input: 40,
+					cached: 10,
+					output: 5,
+				});
+			},
+		);
+	},
+);
