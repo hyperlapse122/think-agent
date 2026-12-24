@@ -23,6 +23,10 @@ function isLocalSchedule(value: string): value is ThinkWallClockSchedule {
 	return LOCAL.test(value);
 }
 
+function localTiming(input: string) {
+	return input.toLowerCase().replaceAll(/\s*,\s*/gu, ",");
+}
+
 const textSchema = z.string().trim().min(1).max(3500);
 
 const inputSchema = z.object({
@@ -90,7 +94,8 @@ export async function dispatchReminder(
 	return "dispatched";
 }
 
-export type ReminderSchedule = Schedule<Reminder>;
+type ScheduledReminder = Reminder & { replacementFor?: string };
+export type ReminderSchedule = Schedule<ScheduledReminder>;
 type Recurring = Omit<Reminder, "dueAt"> & {
 	schedule: ThinkWallClockSchedule;
 };
@@ -107,12 +112,17 @@ export function isReminder(schedule: Schedule<unknown> | undefined): schedule is
 }
 
 function describe(schedule: ReminderSchedule, state: ReminderState) {
-	const { id, time, payload } = schedule;
+	const {
+		time,
+		payload: { replacementFor, ...payload },
+	} = schedule;
+	const id = replacementFor ?? schedule.id;
 	return {
 		id,
-		...(state.allowsOccurrence(id, time * 1000) && {
-			nextRun: new Date(time * 1000).toISOString(),
-		}),
+		...(state.isCurrent(id, schedule.id, time * 1000) &&
+			state.allowsOccurrence(id, time * 1000) && {
+				nextRun: new Date(time * 1000).toISOString(),
+			}),
 		cron: schedule.type === "cron" ? schedule.cron : undefined,
 		...payload,
 		text: state.text(id, payload.text),
@@ -140,12 +150,12 @@ function editedMatch(schedule: ReminderSchedule, state: ReminderState, requested
 		? current
 		: {
 				...current,
-				error: `${schedule.id} already uses edited text. Use /reminders edit ${schedule.id} TEXT to change it.`,
+				error: `${current.id} already uses edited text. Use /reminders edit ${current.id} TEXT to change it.`,
 			};
 }
 
 export type ReminderScheduler = {
-	add: (when: Date | string, reminder: Reminder) => Promise<ReminderSchedule>;
+	add: (when: Date | string, reminder: ScheduledReminder) => Promise<ReminderSchedule>;
 	list: () => Promise<Array<Schedule<unknown>>>;
 	get: (id: string) => Promise<Schedule<unknown> | undefined>;
 	cancel: (id: string) => Promise<boolean>;
@@ -153,10 +163,13 @@ export type ReminderScheduler = {
 	reschedule: () => Promise<void>;
 };
 
+type TimingRevision = { backend_id: string; message_id: number; changed_at: number };
+
 export class ReminderState {
 	private mutations = Promise.resolve();
 	private readonly kv: SyncKvStorage;
 	private readonly sql: SqlStorage;
+	private stagedLocal?: { name: string; id: string; schedule: ThinkWallClockSchedule };
 
 	constructor(
 		private readonly storage: DurableObjectStorage,
@@ -175,6 +188,169 @@ export class ReminderState {
 			expires_at INTEGER,
 			PRIMARY KEY (id, effective_at)
 		)`);
+		this.sql.exec(`CREATE TABLE IF NOT EXISTS reminder_timing (
+			id TEXT PRIMARY KEY,
+			backend_id TEXT NOT NULL,
+			message_id INTEGER NOT NULL,
+			changed_at INTEGER NOT NULL
+		)`);
+	}
+
+	private timing(id: string) {
+		return this.sql
+			.exec<TimingRevision>("SELECT * FROM reminder_timing WHERE id = ?", id)
+			.toArray()[0];
+	}
+
+	private writeTiming(id: string, backend: string, messageId: number, at = Date.now()) {
+		this.sql.exec(
+			"INSERT OR REPLACE INTO reminder_timing (id, backend_id, message_id, changed_at) VALUES (?, ?, ?, ?)",
+			id,
+			backend,
+			messageId,
+			at,
+		);
+	}
+
+	isCurrent(id: string, backend: string, at?: number) {
+		const timing = this.timing(id);
+		return timing
+			? timing.backend_id === backend && (at === undefined || at > timing.changed_at)
+			: id === backend;
+	}
+
+	async findSchedule(scheduler: ReminderScheduler, id: string) {
+		const schedule = await scheduler.get(this.timing(id)?.backend_id ?? id);
+		if (
+			isReminder(schedule) &&
+			(schedule.payload.replacementFor ?? schedule.id) === id &&
+			this.isCurrent(id, schedule.id)
+		) {
+			return schedule;
+		}
+	}
+
+	async cleanSchedules(scheduler: ReminderScheduler, only?: string) {
+		const active = new Set<string>();
+		for (const schedule of await scheduler.list()) {
+			if (!isReminder(schedule)) {
+				continue;
+			}
+			const id = schedule.payload.replacementFor ?? schedule.id;
+			if (this.isCurrent(id, schedule.id)) {
+				active.add(id);
+			} else if (!only || id === only) {
+				await scheduler.cancel(schedule.id);
+			}
+		}
+		if (!only) {
+			const local = this.entries();
+			for (const { id } of this.sql
+				.exec<{ id: string }>("SELECT id FROM reminder_timing")
+				.toArray()) {
+				if (!active.has(id) && !Object.hasOwn(local, id)) {
+					this.sql.exec("DELETE FROM reminder_timing WHERE id = ?", id);
+				}
+			}
+		}
+	}
+
+	async reschedule(
+		scheduler: ReminderScheduler,
+		id: string,
+		input: string,
+		messageId: number,
+		current: Recurring | ReminderSchedule,
+	) {
+		const prior = this.timing(id);
+		if (prior && messageId <= prior.message_id) {
+			return messageId === prior.message_id
+				? `This timing change was already saved for ${id}.`
+				: `A newer command already changed the timing of ${id}. Check /reminders.`;
+		}
+		if ("schedule" in current) {
+			const timing = localTiming(input);
+			if (!isLocalSchedule(timing)) {
+				return "Enter a local schedule such as every weekday at 09:00.";
+			}
+			if (timing === current.schedule) {
+				this.writeTiming(id, prior?.backend_id ?? id, messageId, prior?.changed_at ?? 0);
+				return `${id} is already scheduled for ${timing} · ${this.timeZone}.`;
+			}
+			const name = `reminder-${crypto.randomUUID()}`;
+			// Declare both names until the new occurrence is armed.
+			this.stagedLocal = { name, id, schedule: timing };
+			try {
+				await scheduler.reschedule();
+				this.storage.transactionSync(() => {
+					this.kv.put(RECURRING_KEY, { ...this.entries(), [id]: { ...current, schedule: timing } });
+					this.writeTiming(id, name, messageId);
+				});
+			} finally {
+				this.stagedLocal = undefined;
+				await scheduler.reschedule().catch(() => console.error("Reminder schedule cleanup failed"));
+			}
+			return `Rescheduled ${id} for ${timing} · ${this.timeZone}.`;
+		}
+
+		const cron = current.type === "cron";
+		if (!cron && current.time * 1000 <= Date.now()) {
+			return `${id} is already due. Check /status jobs ${id}.`;
+		}
+		const date = z.iso.datetime({ offset: true }).safeParse(input);
+		const value = input.replaceAll(/\s+/gu, " ");
+		if (cron ? value.split(" ").length !== 5 : !date.success) {
+			return cron
+				? "Enter a five-field UTC cron expression such as 0 8 * * 1."
+				: "Enter an ISO 8601 timestamp with an explicit offset.";
+		}
+		const when = cron ? value : new Date(input);
+		if (typeof when !== "string" && when.getTime() < Date.now() + 1000) {
+			return "Choose a future time at least one second away.";
+		}
+		const label = typeof when === "string" ? `${when} UTC` : when.toISOString();
+		if (
+			cron
+				? current.cron === value
+				: (current.payload.dueAt ?? new Date(current.time * 1000).toISOString()) === label
+		) {
+			this.writeTiming(id, current.id, messageId, prior?.changed_at ?? 0);
+			return `${id} is already scheduled for ${label}.`;
+		}
+
+		try {
+			let replacement: ReminderSchedule;
+			try {
+				replacement = await scheduler.add(when, {
+					...current.payload,
+					replacementFor: id,
+					...(typeof when !== "string" && { dueAt: when.toISOString() }),
+				});
+			} catch (error) {
+				if (cron) {
+					return "Could not save the UTC cron schedule. Check the expression and try again.";
+				}
+				throw error;
+			}
+			if (!cron && Math.min(current.time, replacement.time) * 1000 <= Date.now()) {
+				return "The reminder is too close to its due time. Check /reminders and try again.";
+			}
+			this.storage.transactionSync(() => {
+				this.writeTiming(id, replacement.id, messageId);
+				if (!cron) {
+					this.sql.exec(
+						"UPDATE reminder_text_edits SET expires_at = ? WHERE id = ?",
+						replacement.time * 1000 + MISSED_AFTER_MS,
+						id,
+					);
+				}
+			});
+		} finally {
+			await this.cleanSchedules(scheduler, id).catch(() =>
+				console.error("Reminder schedule cleanup failed"),
+			);
+		}
+		return `Rescheduled ${id} for ${label}.`;
 	}
 
 	mutate<T>(write: () => Promise<T>) {
@@ -290,8 +466,11 @@ export class ReminderState {
 			return false;
 		}
 		delete entries[id];
-		this.kv.put(RECURRING_KEY, entries);
-		this.clear(id);
+		this.storage.transactionSync(() => {
+			this.kv.put(RECURRING_KEY, entries);
+			this.sql.exec("DELETE FROM reminder_timing WHERE id = ?", id);
+			this.clear(id);
+		});
 		return true;
 	}
 
@@ -303,27 +482,41 @@ export class ReminderState {
 	schedules(
 		run: (id: string, reminder: Reminder, at: number) => void | Promise<void>,
 	): ThinkScheduledTasks {
+		const entries = Object.entries(this.entries()).map(([id, { schedule }]) => ({
+			id,
+			name: this.timing(id)?.backend_id ?? id,
+			schedule,
+		}));
+		if (this.stagedLocal) {
+			entries.push(this.stagedLocal);
+		}
 		return Object.fromEntries(
-			Object.entries(this.entries()).map(([id, { schedule }]) => [
-				id,
+			entries.map(({ id, name, schedule }) => [
+				name,
 				{
 					schedule,
 					timezone: this.timeZone,
-					handler: async ({ scheduledFor }: { scheduledFor: number }) => {
-						const entry = this.get(id);
-						if (entry) {
-							await run(id, entry, scheduledFor);
-						}
-					},
+					handler: ({ scheduledFor }: { scheduledFor: number }) =>
+						this.mutate(async () => {
+							const entry = this.get(id);
+							if (entry && this.isCurrent(id, name, scheduledFor)) {
+								await run(id, entry, scheduledFor);
+							}
+						}),
 				},
 			]),
 		);
 	}
 }
 
-export async function listReminders(scheduler: ReminderScheduler, recurring: ReminderState) {
-	return [
-		...(await scheduler.list()).filter(isReminder).map((schedule) => describe(schedule, recurring)),
+export function listReminders(scheduler: ReminderScheduler, recurring: ReminderState) {
+	return recurring.mutate(async () => [
+		...(await scheduler.list())
+			.filter(isReminder)
+			.filter((schedule) =>
+				recurring.isCurrent(schedule.payload.replacementFor ?? schedule.id, schedule.id),
+			)
+			.map((schedule) => describe(schedule, recurring)),
 		...Object.entries(recurring.entries()).map(([id, entry]) => ({
 			id,
 			timeZone: recurring.timeZone,
@@ -331,7 +524,7 @@ export async function listReminders(scheduler: ReminderScheduler, recurring: Rem
 			text: recurring.text(id, entry.text),
 			status: recurring.status(id),
 		})),
-	];
+	]);
 }
 
 export async function cancelReminder(
@@ -347,7 +540,8 @@ export async function cancelReminder(
 			await scheduler.reschedule();
 			return true;
 		}
-		if (isReminder(await scheduler.get(id)) && (await scheduler.cancel(id))) {
+		const schedule = await recurring.findSchedule(scheduler, id);
+		if (schedule && (await scheduler.cancel(schedule.id))) {
 			recurring.clear(id);
 			return true;
 		}
@@ -402,14 +596,16 @@ export function reminderTools(
 				}
 				const reminder: Reminder = { mode, text, conversation, ...(skill && { skill }) };
 				const value = when.trim();
-				const local = value.toLowerCase().replaceAll(/\s*,\s*/gu, ",");
+				const local = localTiming(value);
 				if (isLocalSchedule(local)) {
-					const id = recurring.add({ schedule: local, ...reminder });
-					if (!id) {
-						return { error: `At most ${MAX_RECURRING} recurring reminders are allowed.` };
-					}
-					await scheduler.reschedule();
-					return { id, schedule: local, timeZone, text, mode, ...(skill && { skill }) };
+					return recurring.mutate(async () => {
+						const id = recurring.add({ schedule: local, ...reminder });
+						if (!id) {
+							return { error: `At most ${MAX_RECURRING} recurring reminders are allowed.` };
+						}
+						await scheduler.reschedule();
+						return { id, schedule: local, timeZone, text, mode, ...(skill && { skill }) };
+					});
 				}
 				const date = z.iso.datetime({ offset: true }).safeParse(value);
 				if (!date.success && value.split(/\s+/).length !== 5) {
@@ -429,10 +625,11 @@ export function reminderTools(
 						if (!isReminder(schedule) || !matchesSchedule(schedule, timing, payload)) {
 							continue;
 						}
-						const current = recurring.text(schedule.id, schedule.payload.text);
-						if (current === schedule.payload.text) {
+						const id = schedule.payload.replacementFor ?? schedule.id;
+						if (!recurring.isCurrent(id, schedule.id)) {
 							continue;
 						}
+						const current = recurring.text(id, schedule.payload.text);
 						if (current === text) {
 							return describe(schedule, recurring);
 						}
@@ -453,7 +650,7 @@ export function reminderTools(
 						// The Agents scheduler validates the cron expression before writing it.
 						return { error: "Could not schedule this UTC cron expression." };
 					}
-					return editedMatch(schedule, recurring, text);
+					return describe(schedule, recurring);
 				});
 			},
 		}),

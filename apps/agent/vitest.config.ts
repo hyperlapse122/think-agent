@@ -188,6 +188,14 @@ export default defineConfig({
 				test: { name: "skill-review", include: ["test/skill-review.test.ts"], testTimeout },
 			},
 			{
+				plugins: [worker(true, [secondBrain], "false", { OWNER_TIME_ZONE: "America/New_York" })],
+				test: {
+					name: "reminder-reschedule-dst",
+					include: ["test/reminder-reschedule-dst.test.ts"],
+					testTimeout,
+				},
+			},
+			{
 				plugins: [worker(true, [secondBrain], "true")],
 				test: { name: "owner-media", include: ["test/owner-media.test.ts"], testTimeout },
 			},

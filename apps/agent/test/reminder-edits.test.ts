@@ -243,3 +243,160 @@ it.each(["UTC cron", "one-shot"] as const)(
 		expect(listed).not.toContain(input.text);
 	},
 );
+
+it("moves a one-shot across restart without merging with an identical job", async () => {
+	const sent = fakeTelegram();
+	const now = Math.floor(Date.now() / 1000) * 1000;
+	const oldDue = now + 60_000;
+	const newDue = now + 120_000;
+	const when = new Date(newDue).toISOString();
+	const payload = { ...original, text: "Water the original colliding seedlings" };
+	const text = "Water the rescheduled colliding mint";
+	vi.useFakeTimers({ toFake: ["Date"], now });
+	try {
+		const created = await toolResult(
+			"schedule_reminder",
+			{ ...payload, when: new Date(oldDue).toISOString() },
+			sent,
+		);
+		const id = /"id":"([^"]+)"/u.exec(created)?.[1] ?? "";
+		const job = await runInDurableObject(await main(), (agent) => agent.getScheduleById(id));
+		expect(job).toBeDefined();
+		const other = await toolResult("schedule_reminder", { ...payload, when }, sent);
+		const otherId = /"id":"([^"]+)"/u.exec(other)?.[1];
+		expect(otherId).toBeDefined();
+		for (const jobId of [id, otherId]) {
+			expect(await command(`/reminders edit ${jobId} ${text}`)).toContain("Updated");
+		}
+		expect(await command(`/reminders reschedule ${id} ${when}`)).toContain(`Rescheduled ${id}`);
+		await abortAllDurableObjects();
+		expect(await command("/reminders")).toContain(`${id} · Active reminder\n${text}\n${when}`);
+		const originalRetry = await toolResult("schedule_reminder", { ...payload, when }, sent);
+		expect(originalRetry).toContain("already uses edited text");
+		const currentRetry = await toolResult("schedule_reminder", { ...payload, text, when }, sent);
+		expect(currentRetry).not.toContain('"error"');
+		const agent = await main();
+		vi.setSystemTime(oldDue);
+		if (job) {
+			await runInDurableObject(agent, (instance) =>
+				instance.deliverReminder(payload, { ...job, payload }),
+			);
+		}
+		expect(await command(`/status jobs ${id}`)).toContain("No recorded occurrences");
+		vi.setSystemTime(newDue);
+		expect(await runDurableObjectAlarm(agent)).toBe(true);
+		await vi.waitFor(() => expect(sent.filter((body) => body.includes(text))).toHaveLength(2));
+		for (const jobId of [id, otherId]) {
+			expect(await command(`/status jobs ${jobId}`)).toContain(`Due ${when}`);
+		}
+		expect(sent.some((body) => body.includes(payload.text))).toBe(false);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it("preserves a UTC schedule on invalid input, then keeps history and pause across a move", async () => {
+	fakeTelegram();
+	const payload = { ...original, text: "Water the weekly seedlings" };
+	const job = await runInDurableObject(await main(), (agent) =>
+		agent.schedule("0 0 1 1 *", "deliverReminder", payload),
+	);
+	const fire = async (time: number) =>
+		runInDurableObject(await main(), (agent) => agent.deliverReminder(payload, { ...job, time }));
+	const now = Math.floor(Date.now() / 1000);
+	await fire(now - 60);
+	const move = `/reminders reschedule ${job.id}`;
+	expect(await command(`${move} 80 0 1 1 *`)).toContain("UTC cron");
+	expect(await command("/reminders")).toContain("0 0 1 1 * UTC");
+	await Promise.all([
+		deliver(update(380, `${move} 0 8 * * 1`)),
+		deliver(update(381, `/reminders pause ${job.id}`)),
+		deliver(update(382, `/reminders edit ${job.id} Weekly check`)),
+	]);
+	await abortAllDurableObjects();
+	await fire(now + 60);
+	expect(await command("/reminders")).toContain(
+		`${job.id} · Paused reminder\nWeekly check\n0 8 * * 1 UTC`,
+	);
+	expect((await command(`/status jobs ${job.id}`)).match(/^Due /gmu)).toHaveLength(1);
+	expect(await (await deliver(update(380, `${move} 0 8 * * 1`))).text()).toContain("already saved");
+	await Promise.all([
+		deliver(update(390, `${move} 0 9 * * 1`)),
+		deliver(update(391, `/reminders cancel ${job.id}`)),
+	]);
+	await abortAllDurableObjects();
+	expect(await command("/reminders")).not.toContain(job.id);
+	expect((await command(`/status jobs ${job.id}`)).match(/^Due /gmu)).toHaveLength(1);
+});
+
+it("leaves the original one-shot armed if saving the replacement fails", async () => {
+	const sent = fakeTelegram();
+	const now = Math.floor(Date.now() / 1000) * 1000;
+	const oldDue = now + 60_000;
+	const newDue = now + 120_000;
+	const payload = { ...original, text: "Water the rollback seedlings" };
+	vi.useFakeTimers({ toFake: ["Date"], now });
+	try {
+		const job = await runInDurableObject(await main(), (agent, { storage }) => {
+			storage.sql.exec(`CREATE TRIGGER fail_timing BEFORE INSERT ON reminder_timing
+				BEGIN SELECT RAISE(ABORT, 'simulated timing write failure'); END`);
+			return agent.schedule(new Date(oldDue), "deliverReminder", payload);
+		});
+		const move = `/reminders reschedule ${job.id}`;
+		expect(await command(`${move} 2020-01-01T00:00:00Z`)).toContain("Choose a future time");
+		expect(await command(`${move} 2030-01-01T00:00:00`)).toContain("explicit offset");
+		const response = await deliver(update(480, `${move} ${new Date(newDue).toISOString()}`));
+		expect(response.status).toBe(500);
+		await abortAllDurableObjects();
+		expect(await command("/reminders")).toContain(
+			`${job.id} · Active reminder\n${payload.text}\n${new Date(oldDue).toISOString()}`,
+		);
+		const agent = await main();
+		await runInDurableObject(agent, (_, { storage }) =>
+			storage.sql.exec("DROP TRIGGER fail_timing"),
+		);
+		vi.setSystemTime(oldDue);
+		expect(await runDurableObjectAlarm(agent)).toBe(true);
+		await vi.waitFor(() =>
+			expect(sent.filter((body) => body.includes(payload.text))).toHaveLength(1),
+		);
+		vi.setSystemTime(newDue);
+		await runDurableObjectAlarm(agent);
+		expect((await command(`/status jobs ${job.id}`)).match(/^Due /gmu)).toHaveLength(1);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it("cleans up uncommitted and superseded timers on restart", async () => {
+	fakeTelegram();
+	const agent = await main();
+	const payload = { ...original, text: "Water the restart seedlings" };
+	const job = await runInDurableObject(agent, (instance) =>
+		instance.schedule("0 1 * * 1", "deliverReminder", payload),
+	);
+	// Simulate interruption after the scheduler accepted a replacement but before the public ID moved.
+	const orphan = await runInDurableObject(agent, (instance) =>
+		instance.schedule("0 2 * * 1", "deliverReminder", { ...payload, replacementFor: job.id }),
+	);
+	await abortAllDurableObjects();
+	expect(await command("/reminders")).toContain(
+		`${job.id} · Active reminder\n${payload.text}\n0 1 * * 1 UTC`,
+	);
+	await runInDurableObject(await main(), async (instance) => {
+		expect(await instance.getScheduleById(orphan.id)).toBeUndefined();
+		vi.spyOn(instance, "cancelSchedule").mockRejectedValueOnce(
+			new Error("simulated cleanup interruption"),
+		);
+	});
+	expect(await command(`/reminders reschedule ${job.id} 0 3 * * 1`)).toContain("Rescheduled");
+	await abortAllDurableObjects();
+	expect(await command("/reminders")).toContain(
+		`${job.id} · Active reminder\n${payload.text}\n0 3 * * 1 UTC`,
+	);
+	await runInDurableObject(await main(), async (instance) => {
+		expect(await instance.getScheduleById(job.id)).toBeUndefined();
+		await instance.deliverReminder(payload, job);
+	});
+	expect(await command(`/status jobs ${job.id}`)).toContain("No recorded occurrences");
+});
