@@ -11,7 +11,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/status delegates [ID]` | Shows tool history for delegated tasks in the open conversation |
 | `/stop` | Stops the running answers and the delegated tasks of all conversations |
 | `/stop delegate WORK TASK` | Stops one delegated task in the open conversation |
-| `/delegate_files REQUEST` | Starts delegated work with specific workspace text files or proposes edits to them |
+| `/delegate_files REQUEST` | Starts delegated work with specific workspace text files, runs selected checks or proposes edits |
 | `/delegate_files revoke WORK` | Revokes this work’s workspace file selection and inherited selections |
 | `/continue WORK TASK FOLLOW-UP` | Approves a follow-up to a completed delegated task in the open conversation |
 | `/resume`, `/new`, `/reset`, `/export` | See [Conversations](#conversations) |
@@ -175,6 +175,20 @@ Each edit task proposes one complete replacement of up to 8 KiB. Keep `workspace
 Think sends the exact current and proposed text to the owner as quoted JSON. Within each section, concatenate the decoded strings in order to recover the file exactly, including whitespace. In the originating conversation, choose **Approve once** or **Reject** within 24 hours. To decide using text, copy the `/approvals` command from the review. Use `/deliveries` to recover an unsuccessful or uncertain review delivery. `/stop delegate WORK TASK`, revoking the file selection, or resetting the conversation invalidates a pending edit.
 
 When two drafts target the same revision, the first approved edit to commit changes the file. Later approvals for that revision report a stale edit. If the source changed, start a new command and review the new draft. A workspace write failure preserves the original file. The agent reports the changed path and task after a successful commit. Restart and callback retries reuse the recorded outcome. Use `/deliveries` to reconcile an uncertain Telegram delivery.
+
+### Run an isolated file check
+
+In a direct private Telegram message, add `check` to a task with `workspaceFiles`.
+
+```text
+/delegate_files {"goal":"Validate exported data","tasks":[{"task":"Check JSON syntax","workspaceFiles":["/workspace/export.txt"],"check":"json"}]}
+```
+
+Use `json` for JSON syntax, `nonempty` for content beyond whitespace, or `final-newline` for a trailing line feed. Every selected file must pass. Omit `tools`, `skill`, `editFile` and `resultSchema` on check tasks.
+
+The delegate can run the owner's check once. The runtime receives temporary copies of that task's exact file revisions and returns only the status. The delegate cannot supply JavaScript or see the file contents. The check has no access to the source workspace, network, credentials, Git, or other tools.
+
+Use `/status delegates WORK` for the recorded outcome and tool history. A changed revision, cancellation, revocation or conversation reset invalidates the check. An interrupted or unavailable check requires a new `/delegate_files` command. Telegram retries and `/continue` cannot run a check again.
 
 ### Continue a completed delegated task
 

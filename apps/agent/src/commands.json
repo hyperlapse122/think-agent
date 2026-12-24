@@ -19,7 +19,7 @@
 	},
 	{
 		"command": "delegate_files",
-		"description": "Start a delegated task with exact workspace text files using a JSON request"
+		"description": "Delegate specific workspace text files or run a selected check using a JSON request"
 	},
 	{ "command": "resume", "description": "Choose a conversation or open NAME" },
 	{ "command": "new", "description": "Start a conversation, optionally with NAME" },

@@ -1,6 +1,7 @@
 import type { Workspace } from "@cloudflare/computer";
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { workspaceCheck } from "./delegate-check.ts";
 import { learningRefusal } from "./learn.ts";
 
 export const WORKSPACE_READ = "workspace_read";
@@ -66,6 +67,7 @@ export const fileSelectionSchema = z.object({
 	epoch: z.string(),
 	request: z.string(),
 	editFile: workspacePath.optional(),
+	check: workspaceCheck.optional(),
 	files: z
 		.array(z.object({ path: workspacePath, revision: z.string() }))
 		.min(1)
@@ -78,6 +80,7 @@ export function readWorkspaceFile(
 	env: Parameters<typeof learningRefusal>[1],
 	path: string,
 	forEdit = false,
+	forCheck = false,
 ) {
 	if (!workspacePath.safeParse(path).success || learningRefusal(path, env)) {
 		return;
@@ -99,12 +102,14 @@ export function readWorkspaceFile(
 		if (bytes.byteLength > MAX_FILE_BYTES) {
 			return;
 		}
-		const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: forEdit }).decode(bytes);
+		const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: forEdit || forCheck }).decode(
+			bytes,
+		);
 		if (/\p{Cc}/u.test(text.replaceAll(/[\t\r\n]/gu, "")) || learningRefusal(text, env)) {
 			return;
 		}
 		const identity = [stat.ino, stat.ctimeMs, stat.mtimeMs];
-		if (forEdit) {
+		if (forEdit || forCheck) {
 			// Computer's VFS has a monotonic inode revision. Its stat timestamps can tie.
 			const rev = workspace.db.scalar<number>(
 				"SELECT rev FROM vfs_nodes WHERE inode = ?",
@@ -112,9 +117,7 @@ export function readWorkspaceFile(
 			);
 			if (
 				rev === undefined ||
-				!(stat.mode & 0o200) ||
-				!editablePath(path) ||
-				!validFileEditText(text, env)
+				(forEdit && (!(stat.mode & 0o200) || !editablePath(path) || !validFileEditText(text, env)))
 			) {
 				return;
 			}

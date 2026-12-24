@@ -22,6 +22,8 @@ import commands from "./commands.json";
 import { Conversation } from "./conversation.ts";
 import { Conversations } from "./conversations.ts";
 import { filterCredentialText } from "./credential-filter.ts";
+import { workspaceCheckOutcome } from "./delegate-check.ts";
+import type { WorkspaceCheckOutcome } from "./delegate-check.ts";
 import {
 	applyApprovedEdit,
 	applyEditDecision,
@@ -174,7 +176,8 @@ export class Assistant extends Chat implements Hub {
 	private readonly delegations = new Delegations(this.ctx.storage.sql, {
 		grants: this.grants,
 		skills: this.skills,
-		readFile: (path, forEdit) => readWorkspaceFile(this.workspace, this.env, path, forEdit),
+		readFile: (path, forEdit, forCheck) =>
+			readWorkspaceFile(this.workspace, this.env, path, forEdit, forCheck),
 		fileTransaction: (write) => this.ctx.storage.transactionSync(write),
 		fileEdits: {
 			...workspaceEditWrites(this.ctx.storage, () => this.workspace, this.env),
@@ -1060,6 +1063,15 @@ export class Assistant extends Chat implements Hub {
 
 	readDelegationFile(run: string, path: string) {
 		return this.delegations.readFile(run, path);
+	}
+
+	claimDelegationCheck(run: string) {
+		return this.delegations.claimCheck(run);
+	}
+
+	finishDelegationCheck(run: string, outcome: WorkspaceCheckOutcome) {
+		const parsed = workspaceCheckOutcome.safeParse(outcome);
+		return parsed.success && this.delegations.finishCheck(run, parsed.data);
 	}
 
 	async admitDelegation(run: string, estimate: number) {
