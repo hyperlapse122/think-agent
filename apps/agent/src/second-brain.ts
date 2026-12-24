@@ -5,6 +5,11 @@ import { action } from "@cloudflare/think";
 import { z } from "zod";
 import type { Namespace } from "./codemode.ts";
 import {
+	containsCredential,
+	containsCredentialFields,
+	CREDENTIAL_BLOCKED,
+} from "./credential-filter.ts";
+import {
 	blockedInstruction,
 	blockedInstructionFields,
 	INSTRUCTION_BLOCKED,
@@ -60,15 +65,7 @@ export function secondBrainNamespace(
 							);
 						}
 						checkMemoryWrite(name, input);
-						const call = () => brain.call(name, input);
-						const { text, isError } = await (RETRYABLE_READS.has(name)
-							? readSecondBrain(call, abortSignal)
-							: call());
-						requireScanned(text);
-						if (isError) {
-							throw new Error(text);
-						}
-						return text;
+						return callMemoryTool(brain, name, input, abortSignal);
 					},
 				}),
 			]),
@@ -96,6 +93,12 @@ const NOTE_WRITES = new Set(["remember", "append", "update", "set_summary"]);
 function checkMemoryWrite(name: string, input: unknown) {
 	if (NOTE_WRITES.has(name) && blockedInstructionFields(input)) {
 		throw new Error(INSTRUCTION_BLOCKED);
+	}
+}
+
+function checkMemoryCredentials(input: unknown) {
+	if (containsCredentialFields(input)) {
+		throw new Error(CREDENTIAL_BLOCKED);
 	}
 }
 
@@ -149,22 +152,43 @@ export function memoryAdminAction(brain: SecondBrain) {
 				.refine((input) => JSON.stringify(input).length <= MAX_INPUT_CHARS, "Input too long"),
 		}),
 		kind: "durable-pause",
-		approval: true,
+		approval: ({ input }) => {
+			checkMemoryCredentials(input.input);
+			return true;
+		},
 		approvalRisk: "high",
 		approvalSummary: "Change Second Brain",
 		execute: async ({ operation, input }) => {
 			checkMemoryWrite(operation, input);
-			const { text, isError } = await brain.call(operation, input);
-			requireScanned(text);
-			if (isError) {
-				throw new Error(text);
-			}
-			return text;
+			return callMemoryTool(brain, operation, input);
 		},
 	});
 }
 
 const RETRYABLE_READS = new Set(["recall", "get", "brief", "list_containers", "list_recent"]);
+
+async function callMemoryTool(
+	brain: SecondBrain,
+	name: string,
+	input: unknown,
+	signal?: AbortSignal,
+) {
+	checkMemoryCredentials(input);
+	const call = async () => brain.call(name, input);
+	const { text, isError } = await (
+		RETRYABLE_READS.has(name) ? readSecondBrain(call, signal) : call()
+	).catch(() => {
+		throw new Error("Second Brain call failed.");
+	});
+	if (containsMemoryCredential(text)) {
+		throw new Error(CREDENTIAL_BLOCKED);
+	}
+	requireScanned(text);
+	if (isError) {
+		throw new Error(text);
+	}
+	return text;
+}
 
 export async function readSecondBrain<T>(read: () => Promise<T>, signal?: AbortSignal): Promise<T> {
 	signal?.throwIfAborted();
@@ -192,13 +216,25 @@ const MAX_QUERY_CHARS = 600;
 const MAX_STANDING_CHARS = 6000;
 const MAX_RECALLED_CHARS = 2500;
 
+function containsMemoryCredential(text: string) {
+	// Scan note titles at the start of the line, without Second Brain's ID or recall rank.
+	return (
+		containsCredential(text) ||
+		containsCredential(text.replaceAll(/^[ \t]*(?:(?:-|\d+\.)[ \t]+)?\[[^\]\r\n]+\][ \t]+/gmu, ""))
+	);
+}
+
+function safeMemoryText(text: string) {
+	return !containsMemoryCredential(text) && !blockedInstruction(text);
+}
+
 /** The hits in a recall's text, without their score, which drifts as notes age. */
 function hits(text: string) {
 	return text.startsWith("Nothing found")
 		? []
 		: text
 				.split(/\n(?=\d+\. \[)/u)
-				.filter((hit) => !blockedInstruction(hit))
+				.filter(safeMemoryText)
 				.map((hit) => {
 					const [title = "", excerpt = ""] = hit.split("\n", 2);
 					return {
@@ -264,12 +300,12 @@ export class Memory {
 
 	private lastStanding() {
 		const text = this.kv.get<string>(STANDING_KEY) ?? "";
-		return blockedInstruction(text) ? "" : text;
+		return safeMemoryText(text) ? text : "";
 	}
 
 	private lastRecalled() {
 		const text = this.kv.get<string>(RECALLED_KEY);
-		return text && !blockedInstruction(text) ? text : undefined;
+		return text && safeMemoryText(text) ? text : undefined;
 	}
 
 	/** Asks once for each message. Think reads the blocks again before every step of a turn. */
@@ -299,7 +335,7 @@ export class Memory {
 		}
 		const all = text.startsWith("No notes match")
 			? []
-			: text.split(/\n(?=\[[^\]\r\n]+\])/u).filter((line) => line && !blockedInstruction(line));
+			: text.split(/\n(?=\[[^\]\r\n]+\])/u).filter((line) => line && safeMemoryText(line));
 		const listed = fitting(all, MAX_STANDING_CHARS);
 		const more = all.length - listed.length;
 		const standing = [
@@ -313,12 +349,10 @@ export class Memory {
 	/** The notes that the model doesn't have yet. The block stays the same if there are none. */
 	private async recalled({ parts }: UIMessage) {
 		const last = this.lastRecalled();
-		const query = parts
-			.flatMap((part) => (part.type === "text" ? [part.text] : []))
-			.join("\n")
-			.slice(0, MAX_QUERY_CHARS)
-			.toWellFormed()
-			.trim();
+		const message = parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+		const query = containsCredential(message)
+			? ""
+			: message.slice(0, MAX_QUERY_CHARS).toWellFormed().trim();
 		const text = query && (await this.read("recall", { query, limit: 4 }));
 		if (!text) {
 			return last ?? "";
@@ -353,12 +387,7 @@ export class Memory {
 	}
 
 	/** Searches every workspace, like the recall tool. */
-	private async search(query: string) {
-		const { text, isError } = await readSecondBrain(() => this.brain.call("recall", { query }));
-		requireScanned(text);
-		if (isError) {
-			throw new Error(text);
-		}
-		return text;
+	private search(query: string) {
+		return callMemoryTool(this.brain, "recall", { query });
 	}
 }

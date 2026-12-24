@@ -265,3 +265,92 @@ it("blocks suspicious memory writes and hides existing notes from the prompt and
 	await ask(152, "tea shelf", sent);
 	expect(model.prompts.at(-1)).toContain("The kitchen has a tea shelf.");
 });
+
+it("blocks credential-bearing saves, corrections, and summaries before the memory RPC", async () => {
+	const sent = fakeTelegram();
+	const credential = "password: synthetic-write-secret";
+	const id = /n_\d+/u.exec((await otherAgent("remember", { content: "Recipe notes" })) ?? "")?.[0];
+	await otherAgent("test_requests", {});
+	model.toolCalls.push({ toolName: "second_brain__remember", input: { content: credential } });
+	runScripts(
+		`return await tools.second_brain__append(${JSON.stringify({ id, text: credential })});`,
+		`return await tools.second_brain__update(${JSON.stringify({ id, title: credential })});`,
+		`return await tools.second_brain__set_summary(${JSON.stringify({ id, summary: credential })});`,
+	);
+	model.toolCalls.push({
+		toolName: "second_brain__remember",
+		input: { content: "Recipe template says password: [redacted]" },
+	});
+	await ask(153, "Save the recipe details", sent);
+
+	const requests: Array<{ name: string }> = JSON.parse(
+		(await otherAgent("test_requests", {})) ?? "[]",
+	);
+	expect(requests.filter(({ name }) => name !== "recall" && name !== "list_recent")).toEqual([
+		expect.objectContaining({ name: "remember" }),
+	]);
+	expect(toolResults()).toContain("blocked by the credential scan");
+	expect(toolResults()).not.toContain("synthetic-write-secret");
+	expect(await otherAgent("recall", { query: "Recipe template" })).toContain(
+		"password: [redacted]",
+	);
+});
+
+it("keeps legacy credentials out of recalled context and tool results", async () => {
+	const sent = fakeTelegram();
+	const credential = "password: syntheticlegacysecret";
+	await otherAgent("remember", {
+		content: `${credential} orchard notes`,
+		kind: "preference",
+		status: "canonical",
+	});
+	await otherAgent("remember", { content: "The orchard has pear trees." });
+	model.toolCalls.push({
+		toolName: "search_context",
+		input: { label: "memory", query: "orchard" },
+	});
+	await ask(154, "orchard", sent);
+
+	expect(model.prompts.join()).not.toContain("syntheticlegacysecret");
+	expect(model.prompts.join()).toContain("The orchard has pear trees.");
+	expect(toolResults()).toContain("blocked by the credential scan");
+	expect(await otherAgent("recall", { query: "orchard" })).toContain(credential);
+});
+
+it("does not disclose credentials from memory failures", async () => {
+	const sent = fakeTelegram();
+	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+	model.toolCalls.push(
+		{
+			toolName: "search_context",
+			input: { label: "memory", query: "unavailable-memory" },
+		},
+		{
+			toolName: "second_brain__get",
+			input: { id: "credential-error" },
+		},
+	);
+	await ask(155, "unavailable-memory", sent);
+
+	expect(toolResults()).toContain("error");
+	expect(
+		[model.prompts, sent, errors.mock.calls.map((args) => args.map(String))].join(),
+	).not.toMatch(/synthetic-(?:transport|response)-secret/u);
+});
+
+it("rejects credential-bearing administrative imports before asking for approval", async () => {
+	const sent = fakeTelegram();
+	await otherAgent("test_requests", {});
+	model.toolCalls.push({
+		toolName: "memory_admin",
+		input: {
+			operation: "import_brain",
+			input: { notes: [{ content: "password: synthetic-import-secret" }] },
+		},
+	});
+	await ask(156, "Import these notes", sent);
+
+	expect(toolResults()).toContain("blocked by the credential scan");
+	expect(sent.join()).not.toContain("Approval needed");
+	expect(await otherAgent("test_requests", {})).not.toContain("import_brain");
+});

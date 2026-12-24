@@ -35,6 +35,8 @@ const catalog = {
 			{ id, text: { type: "string", description: "The paragraph." } },
 			["id", "text"],
 		),
+		tool("update", "Correct a note.", { id, title: { type: "string" } }, ["id"]),
+		tool("set_summary", "Summarize a note.", { id, summary: { type: "string" } }, ["id"]),
 		tool(
 			"resolve",
 			"Complete a task, or deprecate a fact.",
@@ -139,6 +141,9 @@ export class ThinkAgentEntrypoint extends WorkerEntrypoint {
 			};
 		}
 		if (name === "recall") {
+			if (input.query === "unavailable-memory") {
+				throw new Error("password: synthetic-transport-secret");
+			}
 			const query = queryAliases.get(input.query) ?? input.query;
 			const found = notes.filter(
 				(note) =>
@@ -155,6 +160,9 @@ export class ThinkAgentEntrypoint extends WorkerEntrypoint {
 			};
 		}
 		const note = notes.find((candidate) => candidate.id === input.id);
+		if (name === "get" && input.id === "credential-error") {
+			return { text: "password: synthetic-response-secret", isError: true };
+		}
 		if (!note) {
 			return { text: `No note with id ${input.id}`, isError: true };
 		}

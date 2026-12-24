@@ -1,8 +1,10 @@
 import "../src/index.ts";
-import { env } from "cloudflare:workers";
+import { getAgentByName } from "agents";
+import { runInDurableObject } from "cloudflare:test";
+import { env, exports } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { ask, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
-import { readSecondBrain } from "../src/second-brain.ts";
+import { Memory, readSecondBrain } from "../src/second-brain.ts";
 
 vi.mock("../src/model.ts", async () => ({
 	createModel: (await import("./harness.ts")).createModel,
@@ -169,6 +171,38 @@ it("keeps the standing preferences while Second Brain's search fails", async () 
 	const added = messagesOf(model.prompts[1]).slice(messagesOf(model.prompts[0]).length);
 	expect(JSON.stringify(added)).not.toContain("MEMORY (");
 	expect(model.prompts[1]).toContain("Prefers tea");
+});
+
+it("does not serve credential-bearing legacy cache entries", async () => {
+	const brain = secondBrain();
+	await runInDurableObject(
+		await getAgentByName(exports.Assistant, "main"),
+		async (_instance, state) => {
+			const { kv } = state.storage;
+			const standing = "- [n_old] password: syntheticcachecredential — personal/Inbox";
+			const recalled = "- [n_old] Old note\n   password: syntheticcachecredential";
+			kv.put("memory:standing", standing);
+			kv.put("memory:recalled", recalled);
+			const memory = new Memory(
+				brain,
+				"personal",
+				kv,
+				() => undefined,
+				async () => "",
+			);
+			const cached = () => Promise.all(memory.blocks().map(({ provider }) => provider?.get()));
+			expect(await cached()).toEqual(["", ""]);
+			expect(kv.get("memory:standing")).toBe(standing);
+			expect(kv.get("memory:recalled")).toBe(recalled);
+
+			kv.put("memory:standing", "- [n_safe] password: [redacted] — personal/Inbox");
+			kv.put("memory:recalled", "- [n_safe] Prefers tea");
+			expect(await cached()).toEqual([
+				"- [n_safe] password: [redacted] — personal/Inbox",
+				"- [n_safe] Prefers tea",
+			]);
+		},
+	);
 });
 
 it("retries a marked transient read once", async () => {
