@@ -105,6 +105,23 @@ Only owner-started turns can read or update a list through the assistant. The li
 
 Use `/status delegates` to see recent delegated tasks in the open conversation. Add the work ID to inspect a specific group of tasks. The assistant can read the same history through `delegate` status.
 
+For a task that needs a validated JSON reply, the assistant can pass a `{task, resultSchema}` entry to `delegate` start. `resultSchema` is a JSON string, such as `{"type":"object","properties":{"code":{"type":"string"}},"required":["code"],"additionalProperties":false}`. Plain task strings still return text and can share a batch with structured tasks.
+
+The contract uses a subset of JSON Schema draft 7. Every schema node declares one type from `object`, `array`, `string`, `number`, `integer`, `boolean` or `null`. Supported keywords include `title`, `description`, scalar `const` and `enum`, and these type-specific constraints.
+
+| Type              | Constraints                                                                                |
+| ----------------- | ------------------------------------------------------------------------------------------ |
+| Object            | `properties`, `required`, boolean `additionalProperties`, `minProperties`, `maxProperties` |
+| Array             | Single schema in `items`, `minItems`, `maxItems`                                           |
+| String            | `minLength`, `maxLength`                                                                   |
+| Number or integer | `minimum`, `maximum`                                                                       |
+
+The schema may use up to 4,096 UTF-8 bytes and the reply up to 20,000. Both are limited to 16 levels of nesting and 2,000 JSON values. References, regular expressions, combinators and other keywords are rejected. Credential scans apply to the encoded and decoded data. A malformed, unsupported or unsafe schema rejects the batch before any task starts.
+
+Numbers in contracts and replies must survive parsing and serialization with the same decimal value. Equivalent decimal and exponent spellings are accepted. Integers must be between −9,007,199,254,740,991 and 9,007,199,254,740,991 inclusive. For larger exact values, use a string in the schema and reply.
+
+The parent stores the contract before launch and validates the child's JSON against that same contract after completion, including after a restart. Malformed, truncated, oversized, unsafe or mismatched JSON produces a generic task failure in the combining turn, with the child's tool history still available. Valid siblings are delivered in the same reply. Structured replies use the existing model, tool permissions and run budget.
+
 Each task shows up to 32 actual tool executions in start order. An execution can succeed, fail, or end without a recorded outcome. The report distinguishes tasks that ran no tools from tasks with unavailable history and shows when the limit was reached. History becomes visible when the task ends. A task from before this feature can have unavailable history.
 
 The record contains tool names and outcomes. It excludes tool inputs, outputs, error details, and file changes. Delegates remain read-only. File mutation evidence is tracked separately in [#84](https://github.com/hyperlapse122/think-agent/issues/84).

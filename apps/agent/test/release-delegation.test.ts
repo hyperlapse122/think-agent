@@ -47,12 +47,18 @@ const ownerInstruction = prompt.split("\n")[0];
 
 resetFakes();
 
-async function evaluate(id: number, fault?: Fault, dedicated?: string) {
+async function evaluate(id: number, fault?: Fault, dedicated?: string, structured = false) {
 	const conversation = `dispatch-${id}`;
 	const parent = `messenger:telegram:message:telegram:42:42:${id}`;
 	const code = "DISPATCH-" + crypto.randomUUID().slice(0, 13).toUpperCase();
 	const label = `[${conversation}]`;
 	const expected = `${label} ${code}`;
+	const resultSchema = JSON.stringify({
+		type: "object",
+		properties: { code: { type: "string" } },
+		required: ["code"],
+		additionalProperties: false,
+	});
 	const seen = new Set<Phase>();
 	const opened: Array<string> = [];
 	const switched = Promise.withResolvers<void>();
@@ -104,7 +110,13 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string) {
 					? fixtureResponse("No lookup.")
 					: fixtureResponse("", {
 							name: "delegate",
-							input: { request: { operation: "start", goal, tasks: [task] } },
+							input: {
+								request: {
+									operation: "start",
+									goal,
+									tasks: [structured ? { task, resultSchema } : task],
+								},
+							},
 						});
 			case "owner-reply":
 				return fixtureResponse("Work started.");
@@ -119,7 +131,10 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string) {
 				if (fault === "empty-child-result") {
 					return fixtureResponse("");
 				}
-				return fixtureResponse(fault === "wrong-child-result" ? "Wrong dispatch code." : code);
+				if (fault === "wrong-child-result") {
+					return fixtureResponse("Wrong dispatch code.");
+				}
+				return fixtureResponse(structured ? JSON.stringify({ code }) : code);
 			case "completion":
 				return fixtureResponse(code);
 		}
@@ -174,6 +189,9 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string) {
 				if (!seen.has("child-read")) {
 					phase = "child-read";
 					expect(recent).toContain(url);
+					if (structured) {
+						expect(recent).toContain("additionalProperties");
+					}
 					expect(body).not.toContain(code);
 					await switched.promise;
 					signal.throwIfAborted();
@@ -319,7 +337,11 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string) {
 			return run;
 		});
 		expect(finished.state).toBe("completed");
-		expect(finished.result).toContain(code);
+		if (structured) {
+			expect(JSON.parse(finished.result)).toEqual({ code });
+		} else {
+			expect(finished.result).toContain(code);
+		}
 		expect(await getRun(child.run)).toMatchObject({
 			status: "completed",
 			model: dedicated ?? choiceModel,
@@ -426,6 +448,10 @@ if (!live) {
 	it("accounts for a dedicated model on a scoped delegated task", async () => {
 		expect(await evaluate(1507, undefined, "claude-delegation-fixture")).toBeNull();
 	}, 65_000);
+	it("delivers a structured result within the existing release request and evidence gates", async () => {
+		expect(await evaluate(1508, undefined, undefined, true)).toBeNull();
+	}, 65_000);
+
 	it.each([
 		{ fault: "no-delegate", assertion: "delegation", id: 1501 },
 		{ fault: "no-child-read", assertion: "child-result", id: 1502 },
