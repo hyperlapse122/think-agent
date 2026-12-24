@@ -444,14 +444,16 @@ it("deletes old conversations, but not the open one or one with work", async () 
 			.spyOn(instance.dynamicAgents, "get")
 			.mockImplementation(async (type, name, ...rest) => {
 				if (name === "stuck") {
-					throw new Error("It doesn't start");
+					throw new Error("Bearer synthetic-token: private conversation payload");
 				}
 				if (name === "opened") {
 					await instance.ownerCommand("/resume opened", "");
 				}
 				return get(type, name, ...rest);
 			});
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
 		await instance.expireConversations(30);
+		expect(errors).toHaveBeenCalledExactlyOnceWith("Conversation was not checked or deleted");
 		starts.mockRestore();
 		storage.sql.exec("DELETE FROM approvals WHERE id = 'w'");
 	});
