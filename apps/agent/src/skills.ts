@@ -124,6 +124,9 @@ type Draft = z.infer<typeof draftSchema>;
 type Patch = Extract<z.infer<typeof skillRequest>, { operation: "patch" }>;
 type SkillVersion = { name: string; id: string };
 type SkillPair = [SkillVersion, SkillVersion];
+export type SkillRepositorySource = { url: string; fingerprint: string };
+export type RepositorySkillRevision = SkillVersion & { repository: SkillRepositorySource };
+type ImportedSkill = { text: string; reason: string; repository?: SkillRepositorySource };
 type Revision = {
 	id: string;
 	name: string;
@@ -132,6 +135,7 @@ type Revision = {
 	restoredFrom?: string;
 	archived?: true;
 	archivedSources?: SkillPair;
+	repository?: SkillRepositorySource;
 };
 type Pending = {
 	id: string;
@@ -139,6 +143,7 @@ type Pending = {
 	draft: Draft;
 	editTarget?: string;
 	sources?: SkillPair;
+	repository?: SkillRepositorySource;
 };
 type LoadedSkill = { revision: Revision; contentId: string; draft: Draft };
 type State = { revisions: Array<Revision>; pending: Array<Pending> };
@@ -518,13 +523,29 @@ export class Skills {
 		);
 	}
 
+	repositorySkill(name: string): RepositorySkillRevision | { error: string } {
+		const state = this.state();
+		const revision = skillName.safeParse(name).success ? current(state, name) : undefined;
+		const content = contentRevision(state, revision);
+		if (!revision || revision.archived || !content?.draft || draftRefusal(content.draft)) {
+			return { error: "Use /learn refresh NAME with an active skill from /skills usage." };
+		}
+		if (!content.repository) {
+			return {
+				error: "This revision has no repository source. Use /learn with a raw GitHub SKILL.md URL.",
+			};
+		}
+		return { name, id: revision.id, repository: content.repository };
+	}
+
 	async importProposal(
-		load: () => Promise<{ text: string; reason: string } | { error: string }>,
+		load: () => Promise<ImportedSkill | { error: string }>,
 		options: {
 			stale: string;
 			sourceChanged?: () => boolean;
 			scan?: (text: string) => string | undefined;
 			backgroundReview?: boolean;
+			refresh?: RepositorySkillRevision;
 		},
 	) {
 		const beforeImport = new Map(latest(this.state()).map(({ name, id }) => [name, id]));
@@ -535,7 +556,7 @@ export class Skills {
 		if ("error" in source) {
 			return source.error;
 		}
-		const { text, reason } = source;
+		const { text, reason, repository } = source;
 		const sourceRefused = options.scan?.(text);
 		if (sourceRefused) {
 			return sourceRefused;
@@ -551,6 +572,10 @@ export class Skills {
 			return "That isn't a skill with valid frontmatter.";
 		}
 		const { name, description, body } = parsed.value;
+		const { refresh } = options;
+		if (refresh && name !== refresh.name) {
+			return "The repository skill name changed. Use /learn with the raw URL to review it as a separate skill.";
+		}
 		if (!skillName.safeParse(name).success || text.length > MAX_FILE_CHARS || !body.trim()) {
 			return `A skill needs instructions, at most ${MAX_FILE_CHARS} characters, and a name of lowercase letters, digits and hyphens.`;
 		}
@@ -558,7 +583,7 @@ export class Skills {
 			name,
 			description,
 			body: body.trim(),
-			reason,
+			reason: refresh ? "Repository update requested with /learn refresh." : reason,
 		};
 		const refusal =
 			draftRefusal(draft) ?? options.scan?.([name, description, body, reason].join("\n"));
@@ -567,11 +592,19 @@ export class Skills {
 		}
 		const state = this.state();
 		const revision = current(state, name);
+		if (beforeImport.get(name) !== revision?.id || (refresh && refresh.id !== revision?.id)) {
+			return options.stale;
+		}
 		if (revision?.archived) {
 			return archivedName;
 		}
-		if (beforeImport.get(name) !== revision?.id) {
-			return options.stale;
+		if (refresh) {
+			if (repository?.url !== refresh.repository.url) {
+				return "The repository source is unavailable. Check the raw GitHub SKILL.md URL.";
+			}
+			if (repository.fingerprint === refresh.repository.fingerprint) {
+				return `The repository file for ${name} is unchanged.`;
+			}
 		}
 		const reviewKey = "skill-review:proposed";
 		const reviewed = options.backgroundReview ? (this.kv.get<Array<string>>(reviewKey) ?? []) : [];
@@ -589,7 +622,7 @@ export class Skills {
 				return "A similar skill was already proposed.";
 			}
 		}
-		const id = this.propose(state, draft);
+		const id = this.propose(state, draft, repository ? { repository } : undefined);
 		if (id && options.backgroundReview) {
 			this.kv.put(reviewKey, [...reviewed.slice(-127), name]);
 		}
@@ -611,7 +644,11 @@ export class Skills {
 		return true;
 	}
 
-	private propose(state: State, draft: Draft, details?: Pick<Pending, "editTarget" | "sources">) {
+	private propose(
+		state: State,
+		draft: Draft,
+		details?: Pick<Pending, "editTarget" | "sources" | "repository">,
+	) {
 		const revisionsNeeded = details?.sources ? 3 : 1;
 		if (
 			state.pending.length >= 10 ||
@@ -904,7 +941,7 @@ export class Skills {
 		if (!proposal) {
 			return "That proposal is no longer pending.";
 		}
-		const { draft, base, editTarget, sources } = proposal;
+		const { draft, base, editTarget, sources, repository } = proposal;
 		if (action === "review" || action === "approve") {
 			const refusal = draftRefusal(draft);
 			if (refusal) {
@@ -923,6 +960,7 @@ export class Skills {
 				draft.name,
 				draft.description,
 				draft.reason,
+				...(repository ? [repository.url, `SHA-256 ${repository.fingerprint}`] : []),
 				...(sources
 					? [
 							"Approval activates the combined skill and archives these two originals. Undo restores both originals.",
@@ -946,7 +984,7 @@ export class Skills {
 			if (state.revisions.length >= MAX_APPROVAL_RECORDS) {
 				return "Skill revision capacity reached.";
 			}
-			state.revisions.push({ id, name: draft.name, parent: base, draft });
+			state.revisions.push({ id, name: draft.name, parent: base, draft, repository });
 		} else if (action !== "reject") {
 			return "Use /skills review ID, /skills approve ID, or /skills reject ID.";
 		}

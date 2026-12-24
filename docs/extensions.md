@@ -270,6 +270,27 @@ then use `/skills approve ID` to activate it or `/skills reject ID` to discard i
 unloaded. If another revision changes the skill during drafting or review,
 run `/learn` again to propose against the current revision.
 
+### Check a repository skill for updates
+
+Import a public raw GitHub file with
+`/learn https://raw.githubusercontent.com/OWNER/REPO/REF/path/SKILL.md`.
+Use a direct URL without a query string. The review shows the source URL
+and SHA-256 fingerprint of the downloaded file. Approval stores both with
+the revision.
+
+Run `/learn refresh NAME` in the authenticated owner chat to check the
+source of an active revision. Find the name with `/skills usage`. The command
+reads the same URL within the existing `/learn` limits and reports when the
+file is unchanged. A changed file with the same skill name becomes a proposal
+you can approve or reject with `/skills`. If the skill changes during the check
+or before approval, run the check again against the current revision.
+
+Each check reads only that one file through public HTTPS, with redirects
+disabled. Linked files and scripts stay unloaded. Checks run on request and
+use no model. Revisions created by ordinary imports or local edits need a new
+raw GitHub import to enable refresh. Undo restores the source and fingerprint
+of the revision it brings back.
+
 ## When the credential scan blocks a skill
 
 The scan recognizes common credential formats, inline assignments, and
