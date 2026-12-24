@@ -8,7 +8,7 @@ import type { TaskStep } from "agents/tasks";
 import { asSchema } from "ai";
 import type { ToolSet } from "ai";
 import { Approvals, approvalChoice } from "./approvals.ts";
-import type { ApprovalChoice } from "./approvals.ts";
+import type { ApprovalDecision } from "./approvals.ts";
 import { BrowserSessions } from "./browser.ts";
 import type { BrowserRequest } from "./browser.ts";
 import { classifyCapabilityGap } from "./capability-gap.ts";
@@ -144,6 +144,11 @@ export class Assistant extends Chat implements Hub {
 		this.ctx.storage,
 		this.env.TELEGRAM_OWNER_ID,
 		(conversation, message) => this.say(conversation, message),
+		// The scheduler retries after a restart and Telegram gets its answer at once.
+		async (decision) => {
+			await this.schedule(1, "applyDecision", decision, { idempotent: true });
+		},
+		(conversation) => this.open(conversation),
 	);
 	private readonly delegations = new Delegations(this.ctx.storage.sql, {
 		grants: this.grants,
@@ -642,7 +647,7 @@ export class Assistant extends Chat implements Hub {
 			case "/approvals": {
 				const extra = text.trim().split(/\s+/u)[3];
 				if (!extra && id && approvalChoice(action)) {
-					return this.decideApproval(id, action);
+					return this.approvals.record(id, action);
 				}
 				if (action === "grants" && !id) {
 					return this.replyOrFile(this.approvals.describeMcpGrants(), "mcp-approvals.md");
@@ -653,12 +658,7 @@ export class Assistant extends Chat implements Hub {
 				if (action) {
 					return "Use /approvals, /approvals grants, or /approvals revoke ID.";
 				}
-				return (
-					this.approvals
-						.pending()
-						.map((row) => `${row.id} ${row.action}`)
-						.join("\n") || "Nothing is waiting for approval."
-				);
+				return this.approvals.queue();
 			}
 			default:
 				return this.ownerStatus();
@@ -680,46 +680,11 @@ export class Assistant extends Chat implements Hub {
 		if (id && action === "reset") {
 			return this.conversations.confirmReset(id);
 		}
-		return id && approvalChoice(action) ? this.decideApproval(id, action) : "Unknown button.";
+		return this.approvals.press(data);
 	}
 
-	private async decideApproval(id: string, choice: ApprovalChoice) {
-		const { text, row } = this.approvals.decide(id, choice);
-		if (row) {
-			const { execution, conversation } = row;
-			// The scheduler retries it after a restart, and Telegram gets its answer at once.
-			await this.schedule(
-				1,
-				"applyDecision",
-				{ execution, conversation, decision: choice === "reject" ? "rejected" : "approved" },
-				{ idempotent: true },
-			);
-		}
-		return text;
-	}
-
-	async applyDecision({
-		execution,
-		conversation,
-		decision,
-	}: {
-		execution: string;
-		conversation: string;
-		decision: "approved" | "rejected" | "expired";
-	}) {
-		if (!this.approvals.matchesDecision(conversation, execution, decision)) {
-			return;
-		}
-		const chat = await this.open(conversation);
-		if (decision === "approved") {
-			await chat.approveExecution(execution);
-		} else if (decision === "rejected") {
-			await chat.rejectExecution(execution, "The owner rejected this action.");
-		} else {
-			await chat.rejectExecution(execution, "Nobody approved this in 24 hours.", {
-				autoContinue: false,
-			});
-		}
+	async applyDecision(decision: ApprovalDecision) {
+		await this.approvals.apply(decision);
 	}
 
 	private turnAccess(conversation: string, run: string): TurnAccess {
@@ -730,16 +695,7 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	async askForApprovals(conversation: string, waiting: EndedTurn["waiting"]) {
-		for (const expired of this.approvals.expire()) {
-			// Not from here: a turn of the terminal client ends inside its readonly connection.
-			await this.schedule(
-				1,
-				"applyDecision",
-				{ ...expired, decision: "expired" },
-				{ idempotent: true },
-			);
-		}
-		await this.approvals.ask(
+		await this.approvals.askFor(
 			conversation,
 			waiting,
 			(run) => this.turnAccess(conversation, run) === "owner",

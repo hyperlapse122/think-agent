@@ -26,6 +26,7 @@ export default defineConfig({
 			traces: { enabled: false },
 		},
 		exports: {
+			ApprovalSmoke: exports.durableObject({ storage: "sqlite" }),
 			Assistant: exports.durableObject({ storage: "sqlite" }),
 			CheckpointSmoke: exports.durableObject({ storage: "sqlite" }),
 			TranscriptSmoke: exports.durableObject({ storage: "sqlite" }),

@@ -2,6 +2,8 @@ import { getAgentByName } from "agents";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vite-plus/test";
+import { ApprovalSmokeFacet } from "../src/approval-smoke.ts";
+import { Approvals } from "../src/approvals.ts";
 import { Checkpoints } from "../src/checkpoints.ts";
 import { ConversationSmokeFacet } from "../src/conversation-smoke.ts";
 import { Conversations } from "../src/conversations.ts";
@@ -18,7 +20,7 @@ const checks = {
 function smoke(
 	secret?: string,
 	release = env.RELEASE_SHA,
-	fixture?: "checkpoints" | "transcript" | "diagnostics" | "conversations",
+	fixture?: "checkpoints" | "transcript" | "diagnostics" | "conversations" | "approvals",
 ) {
 	const headers = new Headers({ "if-match": `"${release}"` });
 	if (fixture) {
@@ -141,6 +143,7 @@ it.each([
 		checkpoints: unexpectedFixture,
 		transcript: unexpectedFixture,
 		conversations: unexpectedFixture,
+		approvals: unexpectedFixture,
 	});
 	expect(response.status).toBe(test.code);
 	expect(await response.json()).toEqual({
@@ -595,3 +598,89 @@ it.each(["selection", "reroute", "search leak", "storage error"])(
 		await expectConversationFixtureClean();
 	},
 );
+
+function approvalFixture() {
+	return getAgentByName(exports.ApprovalSmoke, "approval-smoke");
+}
+
+async function expectApprovalFixtureClean() {
+	await runInDurableObject(await approvalFixture(), async (fixture, { storage }) => {
+		expect(fixture.dynamicAgents.list(ApprovalSmokeFacet)).toEqual([]);
+		expect(
+			storage.sql
+				.exec("SELECT name FROM sqlite_master WHERE name IN ('approvals', 'mcp_approval_grants')")
+				.toArray(),
+		).toEqual([]);
+	});
+}
+
+function approvalSmoke() {
+	return smoke("client-secret", env.RELEASE_SHA, "approvals");
+}
+
+it("runs the synthetic approval probe concurrently without calling providers", async () => {
+	const gateway = spyOnGateway().mockRejectedValue(new Error("Unexpected gateway call"));
+	const search = vi.spyOn(env.AI, "websearch").mockRejectedValue(new Error("Unexpected search"));
+	const outbound = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected fetch"));
+	await env.SECOND_BRAIN?.call("test_requests", {});
+	const responses = await Promise.all([approvalSmoke(), approvalSmoke()]);
+	for (const response of [...responses, await approvalSmoke()]) {
+		expect(response.status).toBe(200);
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(await response.json()).toEqual({
+			release: env.RELEASE_SHA,
+			checks: { approvals: "ok" },
+		});
+	}
+	expect(gateway).not.toHaveBeenCalled();
+	expect(search).not.toHaveBeenCalled();
+	expect(outbound).not.toHaveBeenCalled();
+	expect((await env.SECOND_BRAIN?.call("test_requests", {}))?.text).toBe("[]");
+	await expectApprovalFixtureClean();
+});
+
+it("denies unauthorized and stale approval smoke before consulting the approval queue", async () => {
+	const ask = vi.spyOn(Approvals.prototype, "ask");
+	const denied = await Promise.all([
+		smoke(undefined, env.RELEASE_SHA, "approvals"),
+		smoke("wrong", env.RELEASE_SHA, "approvals"),
+		smoke("client-secret", "stale", "approvals"),
+	]);
+	expect(denied.map(({ status }) => status)).toEqual([401, 401, 412]);
+	expect(await Promise.all(denied.map((response) => response.text()))).toEqual(["", "", ""]);
+	expect(ask).not.toHaveBeenCalled();
+});
+
+it.each(["missing queue", "storage error"])(
+	"returns a sanitized failure and recovers after approval fixture %s",
+	async (failure) => {
+		if (failure === "missing queue") {
+			vi.spyOn(Approvals.prototype, "queue").mockReturnValueOnce(
+				"Nothing is waiting for approval.",
+			);
+		} else {
+			vi.spyOn(Approvals.prototype, "ask").mockRejectedValueOnce(
+				new Error("Private fixture error"),
+			);
+		}
+		const response = await approvalSmoke();
+		expect(response.status).toBe(503);
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(await response.json()).toEqual({
+			release: env.RELEASE_SHA,
+			checks: { approvals: "failed" },
+		});
+		await expectApprovalFixtureClean();
+		expect((await approvalSmoke()).status).toBe(200);
+	},
+);
+
+it("clears interrupted approval state through the scheduled cleanup", async () => {
+	const fixture = await approvalFixture();
+	await runInDurableObject(fixture, async (instance, { storage }) => {
+		storage.sql.exec("CREATE TABLE approvals (synthetic_marker TEXT)");
+		await instance.dynamicAgents.get(ApprovalSmokeFacet, "approval-smoke");
+		await instance.schedule(0, "clearInterruptedFixture", null);
+	});
+	await vi.waitFor(expectApprovalFixtureClean);
+});
