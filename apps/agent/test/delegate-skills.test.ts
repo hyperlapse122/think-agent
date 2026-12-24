@@ -95,13 +95,14 @@ async function rows(...tasks: Array<string>) {
 }
 
 const children = () => model.prompts.filter((prompt) => prompt.includes("You do one task"));
-function combining(prompt: string, task = "") {
+function latestUserContent(prompt: string) {
 	const history: Array<{ role: string; content: unknown }> = JSON.parse(prompt);
 	const last = history.at(-1);
-	if (last?.role !== "user") {
-		return false;
-	}
-	const text = JSON.stringify(last.content);
+	return last?.role === "user" ? JSON.stringify(last.content) : "";
+}
+
+function combining(prompt: string, task = "") {
+	const text = latestUserContent(prompt);
 	return text.includes("Combine these results") && text.includes(task);
 }
 
@@ -112,14 +113,19 @@ it("scopes simultaneous plain and structured attachments and opens only requeste
 	const fetch = vi
 		.spyOn(env.BROWSER, "quickAction")
 		.mockRejectedValue(new Error("unexpected fetch"));
-	model.toolCalls.push(
-		start(
-			{ task: "Attached plain", skill },
-			{ task: "Attached JSON", resultSchema, skill },
-			"Plain sibling",
-		),
-	);
+	const ownerPrompt = "Use the approved packing skill on two parcels";
+	const followUp = "Confirm the attached procedure";
 	model.respond = (prompt) => {
+		if (latestUserContent(prompt).includes(ownerPrompt)) {
+			return start(
+				{ task: "Attached plain", skill },
+				{ task: "Attached JSON", resultSchema, skill },
+				"Plain sibling",
+			);
+		}
+		if (combining(prompt, followUp)) {
+			return "Parcel follow-up delivered.";
+		}
 		if (combining(prompt, "Attached plain")) {
 			return "Parcel results combined.";
 		}
@@ -142,7 +148,7 @@ it("scopes simultaneous plain and structured attachments and opens only requeste
 		}
 		return "Unaffiliated parcel result.";
 	};
-	await deliver(update(16_201, "Use the approved packing skill on two parcels"));
+	await deliver(update(16_201, ownerPrompt));
 	await vi.waitFor(() => expect(sent.join()).toContain("Parcel results combined."), {
 		timeout: 10_000,
 	});
@@ -184,9 +190,9 @@ it("scopes simultaneous plain and structured attachments and opens only requeste
 			has_more: false,
 		}),
 	);
-	const followUp = "Confirm the attached procedure";
 	expect(await command(`/continue ${plain?.work} 1 ${followUp}`)).toContain("Queued continuation");
-	await vi.waitFor(async () => expect((await rows(followUp))[0]?.state).toBe("completed"));
+	await vi.waitFor(() => expect(sent.join()).toContain("Parcel follow-up delivered."));
+	expect((await rows(followUp))[0]?.state).toBe("completed");
 	const continued = children().find((prompt) => prompt.includes(followUp));
 	expect(continued).toContain(procedure);
 	expect(continued).not.toContain(unseen);
@@ -202,14 +208,15 @@ it("scopes simultaneous plain and structured attachments and opens only requeste
 it("keeps a skill attachment inside the task's explicit tool list", async () => {
 	const sent = fakeTelegram();
 	const skill = await approve("delegate-restrict-references");
-	model.toolCalls.push(
-		start(
-			{ task: "No skill references", skill, tools: [] },
-			{ task: "Only skill references", skill, tools: ["skill_reference"] },
-		),
-	);
+	const ownerPrompt = "Use the approved skill with scoped tools";
 	const attempted = new Set<string>();
 	model.respond = (prompt) => {
+		if (latestUserContent(prompt).includes(ownerPrompt)) {
+			return start(
+				{ task: "No skill references", skill, tools: [] },
+				{ task: "Only skill references", skill, tools: ["skill_reference"] },
+			);
+		}
 		if (combining(prompt, "No skill references")) {
 			return "Restricted attachments finished.";
 		}
@@ -225,7 +232,14 @@ it("keeps a skill attachment inside the task's explicit tool list", async () => 
 		}
 		return "Done.";
 	};
-	await deliver(update(16_210, "Use the approved skill with scoped tools"));
+	model.answer = "Unrelated work finished.";
+	await (await main()).startTurn("delegate:unrelated-scope-fixture", "Finish unrelated work.");
+	await vi.waitFor(() => expect(sent.join()).toContain("Unrelated work finished."));
+	expect(await rows("No skill references", "Only skill references")).toEqual([
+		undefined,
+		undefined,
+	]);
+	await deliver(update(16_210, ownerPrompt));
 	await vi.waitFor(() => expect(sent.join()).toContain("Restricted attachments finished."), {
 		timeout: 10_000,
 	});
