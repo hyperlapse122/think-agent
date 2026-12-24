@@ -14,6 +14,7 @@ export type ModelRoute = {
 
 export type ModelPolicy = {
 	fallback?: ModelRoute;
+	fallbacks?: ReadonlyArray<ModelRoute>;
 	maxOutputTokens?: number;
 	meter: Meter;
 };
@@ -74,6 +75,10 @@ const preambleTypes = new Set<LanguageModelV4StreamPart["type"]>([
 	"ping",
 ]);
 
+function modelKey(model: LanguageModelV4) {
+	return JSON.stringify([model.provider, model.modelId]);
+}
+
 export function routeModel(primary: LanguageModelV4, policy: ModelPolicy): LanguageModelV4 {
 	function limit(call: LanguageModelV4CallOptions): LanguageModelV4CallOptions {
 		const cap = policy.maxOutputTokens;
@@ -82,19 +87,67 @@ export function routeModel(primary: LanguageModelV4, policy: ModelPolicy): Langu
 			: { ...call, maxOutputTokens: Math.min(cap, call.maxOutputTokens ?? cap) };
 	}
 
+	function* eligibleFallbacks(call: LanguageModelV4CallOptions) {
+		// A provider can execute its own tools before it sends any output.
+		if (call.tools?.some((tool) => tool.type === "provider")) {
+			return;
+		}
+
+		const seen = new Set([modelKey(primary)]);
+		const routes = policy.fallback
+			? [policy.fallback, ...(policy.fallbacks ?? [])]
+			: policy.fallbacks;
+		for (const route of routes ?? []) {
+			const identity = modelKey(route.model);
+			if (!seen.has(identity) && supports(route, call)) {
+				seen.add(identity);
+				yield route.model;
+			}
+		}
+	}
+
 	async function route<T>(
 		call: LanguageModelV4CallOptions,
-		attempt: (model: LanguageModelV4, probe: boolean) => Promise<T>,
+		attempt: (
+			model: LanguageModelV4,
+			probe: boolean,
+			settle: (usage?: LanguageModelV4Usage) => Promise<void>,
+		) => Promise<{ result: T; usage?: LanguageModelV4Usage }>,
 	) {
-		const fallback = policy.fallback;
-		const eligible = fallback && supports(fallback, call);
-		try {
-			return await attempt(primary, Boolean(eligible));
-		} catch (error) {
-			if (!eligible || !canFallback(error, call)) {
-				throw error;
+		const remaining = eligibleFallbacks(call);
+		let model = primary;
+		while (true) {
+			const next = remaining.next().value;
+			await policy.meter.admit(call);
+
+			const attemptedModel = model;
+			let settled = false;
+			async function settle(usage?: LanguageModelV4Usage) {
+				if (!settled) {
+					settled = true;
+					await policy.meter.settle(call, attemptedModel, usage);
+				}
 			}
-			return attempt(fallback.model, false);
+
+			let outcome;
+			try {
+				if (attemptedModel !== primary) {
+					call.abortSignal?.throwIfAborted();
+				}
+				outcome = await attempt(attemptedModel, next !== undefined, settle);
+			} catch (error) {
+				await settle();
+				if (next === undefined || !canFallback(error, call)) {
+					throw error;
+				}
+				model = next;
+				continue;
+			}
+
+			if (outcome.usage !== undefined) {
+				await settle(outcome.usage);
+			}
+			return outcome.result;
 		}
 	}
 
@@ -108,40 +161,43 @@ export function routeModel(primary: LanguageModelV4, policy: ModelPolicy): Langu
 		doGenerate(options) {
 			const call = limit(options);
 			return route(call, async (model) => {
-				await policy.meter.admit(call);
-				let usage: LanguageModelV4Usage | undefined;
-				try {
-					const result = await model.doGenerate(call);
-					usage = result.usage;
-					return result;
-				} finally {
-					await policy.meter.settle(call, model, usage);
-				}
+				const result = await model.doGenerate(call);
+				return { result, usage: result.usage };
 			});
 		},
 		doStream(options) {
 			const call = limit(options);
-			return route(call, async (model, probe) => {
-				await policy.meter.admit(call);
-				let settled = false;
-				async function settle(usage?: LanguageModelV4Usage) {
-					if (!settled) {
-						settled = true;
-						await policy.meter.settle(call, model, usage);
+			return route(call, async (model, probe, settle) => {
+				const result = await model.doStream(call);
+				const reader = result.stream.getReader();
+				const head: Array<LanguageModelV4StreamPart> = [];
+				if (probe) {
+					try {
+						// Keep preamble buffering bounded even if the provider keeps sending pings.
+						while (head.length < 32) {
+							const { done, value } = await reader.read();
+							if (done) {
+								break;
+							}
+							if (value.type === "error" && canFallback(value.error, call)) {
+								throw value.error;
+							}
+							head.push(value);
+							if (!preambleTypes.has(value.type)) {
+								break;
+							}
+						}
+					} catch (error) {
+						void reader.cancel(error).catch(() => {});
+						throw error;
 					}
 				}
-				let result: Awaited<ReturnType<LanguageModelV4["doStream"]>>;
-				try {
-					result = await model.doStream(call);
-				} catch (error) {
-					await settle();
-					throw error;
-				}
-				const source = result.stream.getReader();
-				const observed = new ReadableStream<LanguageModelV4StreamPart>({
+
+				const stream = new ReadableStream<LanguageModelV4StreamPart>({
 					async pull(controller) {
 						try {
-							const { done, value } = await source.read();
+							const next = head.shift();
+							const { done, value } = next ? { done: false, value: next } : await reader.read();
 							if (done) {
 								await settle();
 								controller.close();
@@ -157,55 +213,14 @@ export function routeModel(primary: LanguageModelV4, policy: ModelPolicy): Langu
 						}
 					},
 					async cancel(reason) {
-						await settle();
-						await source.cancel(reason);
+						try {
+							await settle();
+						} finally {
+							await reader.cancel(reason);
+						}
 					},
 				});
-				if (!probe) {
-					return { ...result, stream: observed };
-				}
-
-				const reader = observed.getReader();
-				const head: Array<LanguageModelV4StreamPart> = [];
-				try {
-					// Limit buffering even if a provider sends an endless series of pings.
-					while (head.length < 32) {
-						const { done, value } = await reader.read();
-						if (done) {
-							break;
-						}
-						if (value.type === "error" && canFallback(value.error, call)) {
-							throw value.error;
-						}
-						head.push(value);
-						if (!preambleTypes.has(value.type)) {
-							break;
-						}
-					}
-				} catch (error) {
-					void reader.cancel(error).catch(() => {});
-					throw error;
-				}
-
-				return {
-					...result,
-					stream: new ReadableStream<LanguageModelV4StreamPart>({
-						async pull(controller) {
-							const next = head.shift();
-							if (next) {
-								controller.enqueue(next);
-								return;
-							}
-							const { done, value } = await reader.read();
-							if (done) {
-								controller.close();
-							} else {
-								controller.enqueue(value);
-							}
-						},
-						cancel: (reason) => reader.cancel(reason),
-					}),
-				};
+				return { result: { ...result, stream } };
 			});
 		},
 	};

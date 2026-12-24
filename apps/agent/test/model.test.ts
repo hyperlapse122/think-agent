@@ -13,7 +13,7 @@ const usage = {
 	outputTokens: { total: 2, text: 2, reasoning: 0 },
 };
 const finish = { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage } as const;
-const preamble = { type: "stream-start", warnings: [] } as const;
+const preamble: Part = { type: "stream-start", warnings: [] };
 const output = { type: "text-delta", id: "1", delta: "hello" } as const;
 
 function failure(statusCode: number) {
@@ -54,8 +54,8 @@ function fakeMeter() {
 	return { admit: vi.fn(), settle: vi.fn() };
 }
 
-async function collect(model: Model) {
-	const { stream } = await model.doStream({ prompt: [] });
+async function collect(model: Model, call: Parameters<Model["doStream"]>[0] = { prompt: [] }) {
+	const { stream } = await model.doStream(call);
 	const parts: Array<Part> = [];
 	for await (const part of stream) {
 		parts.push(part);
@@ -82,6 +82,244 @@ describe("model routing", () => {
 			[{ prompt: [] }, primary, undefined],
 			[{ prompt: [] }, fallback, usage],
 		]);
+	});
+
+	it("discards intermediate preambles and settles failed streams before admitting the next", async () => {
+		const retryable = failure(503);
+		const primary = fake("primary", [preamble, { type: "error", error: retryable }]);
+		const intermediate = fake("intermediate", [
+			{ type: "response-metadata", id: "discard" },
+			{ type: "text-start", id: "discard" },
+			{ type: "error", error: retryable },
+		]);
+		const last = fake("last", [preamble, output, finish]);
+		const events: Array<string> = [];
+		const meter = fakeMeter();
+		meter.admit.mockImplementation(() => {
+			events.push("admitted");
+		});
+		meter.settle.mockImplementation(async (_call, model, counted) => {
+			await Promise.resolve();
+			events.push(counted ? model.modelId : `${model.modelId} failed`);
+		});
+		const model = routeModel(primary, {
+			fallback: { model: intermediate, capabilities: new Set() },
+			fallbacks: [{ model: last, capabilities: new Set() }],
+			maxOutputTokens: 12,
+			meter,
+		});
+
+		expect(await collect(model)).toEqual([preamble, output, finish]);
+		expect(events).toEqual([
+			"admitted",
+			"primary failed",
+			"admitted",
+			"intermediate failed",
+			"admitted",
+			"last",
+		]);
+		for (const attempted of [primary, intermediate, last]) {
+			expect(attempted.doStream).toHaveBeenCalledExactlyOnceWith({
+				prompt: [],
+				maxOutputTokens: 12,
+			});
+		}
+	});
+
+	it("routes tool history and files only to compatible, distinct provider and model pairs", async () => {
+		const retryable = failure(503);
+		const primary = fake("shared-name", []);
+		const duplicatePrimary = fake(primary.modelId, []);
+		const toolsOnly = fake("tools-only", []);
+		const filesOnly = fake("files-only", []);
+		const intermediate = fake("intermediate", []);
+		const duplicateIntermediate = fake(intermediate.modelId, []);
+		const last = { ...fake(primary.modelId, []), provider: "different" };
+		primary.doGenerate.mockRejectedValue(retryable);
+		intermediate.doGenerate.mockRejectedValue(retryable);
+		const meter = fakeMeter();
+		const both = new Set(["tools", "files"] as const);
+		const model = routeModel(primary, {
+			fallbacks: [
+				{ model: duplicatePrimary, capabilities: both },
+				{ model: toolsOnly, capabilities: new Set(["tools"]) },
+				{ model: filesOnly, capabilities: new Set(["files"]) },
+				{ model: intermediate, capabilities: both },
+				{ model: duplicateIntermediate, capabilities: both },
+				{ model: last, capabilities: both },
+			],
+			meter,
+		});
+		const call: Parameters<Model["doGenerate"]>[0] = {
+			prompt: [
+				{
+					role: "tool",
+					content: [
+						{
+							type: "tool-result",
+							toolCallId: "1",
+							toolName: "read",
+							output: {
+								type: "content",
+								value: [
+									{
+										type: "file",
+										mediaType: "image/png",
+										data: { type: "data", data: "AAAA" },
+									},
+								],
+							},
+						},
+					],
+				},
+			],
+		};
+
+		await expect(model.doGenerate(call)).resolves.toHaveProperty("usage", usage);
+		for (const skipped of [duplicatePrimary, toolsOnly, filesOnly, duplicateIntermediate]) {
+			expect(skipped.doGenerate).not.toHaveBeenCalled();
+		}
+		expect(meter.settle.mock.calls).toEqual([
+			[call, primary, undefined],
+			[call, intermediate, undefined],
+			[call, last, usage],
+		]);
+	});
+
+	it.each(["generate", "stream"] as const)(
+		"stops the %s chain when exhausted, canceled, denied admission, or unable to settle",
+		async (mode) => {
+			const retryable = failure(503);
+			const terminal = failure(429);
+			for (const stop of ["exhausted", "canceled", "denied", "settle failed"] as const) {
+				const primary = fake("primary", []);
+				const intermediate = fake("intermediate", []);
+				const last = fake("last", []);
+				const method = mode === "generate" ? "doGenerate" : "doStream";
+				primary[method].mockRejectedValue(retryable);
+				intermediate[method].mockRejectedValue(retryable);
+				last[method].mockRejectedValue(terminal);
+				const controller = new AbortController();
+				const meter = fakeMeter();
+				const model = routeModel(primary, {
+					fallbacks: [intermediate, last].map((model) => ({ model, capabilities: new Set() })),
+					meter,
+				});
+				if (stop === "denied") {
+					meter.admit.mockResolvedValueOnce(undefined).mockRejectedValueOnce(terminal);
+				}
+				if (stop === "settle failed") {
+					meter.settle.mockRejectedValueOnce(terminal);
+				}
+				if (stop === "canceled") {
+					meter.settle.mockImplementationOnce(() => controller.abort());
+				}
+
+				await expect(model[method]({ prompt: [], abortSignal: controller.signal })).rejects.toBe(
+					stop === "canceled" ? retryable : terminal,
+				);
+				expect(primary[method]).toHaveBeenCalledTimes(1);
+				expect(intermediate[method]).toHaveBeenCalledTimes(stop === "exhausted" ? 1 : 0);
+				expect(last[method]).toHaveBeenCalledTimes(stop === "exhausted" ? 1 : 0);
+				expect(meter.settle).toHaveBeenCalledTimes(stop === "exhausted" ? 3 : 1);
+			}
+		},
+	);
+
+	it.each([
+		output,
+		{ type: "tool-input-start", id: "tool", toolName: "lookup", providerExecuted: true },
+	] satisfies Array<Part>)(
+		"keeps intermediate output of type $type without calling the next model",
+		async (part) => {
+			const error = { type: "error", error: failure(503) } as const;
+			const primary = fake("primary", [error]);
+			const intermediate = fake("intermediate", [preamble, part, error]);
+			const last = fake("last", []);
+			const model = routeModel(primary, {
+				fallbacks: [intermediate, last].map((model) => ({ model, capabilities: new Set() })),
+				meter: fakeMeter(),
+			});
+
+			expect(await collect(model)).toEqual([preamble, part, error]);
+			expect(last.doStream).not.toHaveBeenCalled();
+		},
+	);
+
+	it("settles an admitted fallback without dispatching it when admission aborts the call", async () => {
+		const primary = fake("primary", []);
+		const fallback = fake("fallback", []);
+		primary.doGenerate.mockRejectedValue(failure(503));
+		const controller = new AbortController();
+		const meter = fakeMeter();
+		const aborted = new DOMException("Canceled during admission", "AbortError");
+		meter.admit
+			.mockResolvedValueOnce(undefined)
+			.mockImplementationOnce(() => controller.abort(aborted));
+		const model = routeModel(primary, {
+			fallbacks: [{ model: fallback, capabilities: new Set() }],
+			meter,
+		});
+		const call = { prompt: [], abortSignal: controller.signal };
+
+		await expect(model.doGenerate(call)).rejects.toBe(aborted);
+		expect(fallback.doGenerate).not.toHaveBeenCalled();
+		expect(meter.settle.mock.calls).toEqual([
+			[call, primary, undefined],
+			[call, fallback, undefined],
+		]);
+	});
+
+	it("retains the last stream error and cancels discarded source streams", async () => {
+		const cancel = vi.fn();
+		const retryable = failure(503);
+		const primary = fake("primary", []);
+		primary.doStream.mockResolvedValue({
+			stream: new ReadableStream<Part>({
+				start(controller) {
+					controller.enqueue(preamble);
+					controller.enqueue({ type: "error", error: retryable });
+				},
+				cancel,
+			}),
+		});
+		const intermediate = fake("intermediate", []);
+		intermediate.doStream.mockResolvedValue({
+			stream: new ReadableStream<Part>({
+				pull(controller) {
+					controller.error(retryable);
+				},
+			}),
+		});
+		const lastError = { type: "error", error: failure(429) } as const;
+		const last = fake("last", [preamble, lastError]);
+		const model = routeModel(primary, {
+			fallbacks: [intermediate, last].map((model) => ({ model, capabilities: new Set() })),
+			meter: fakeMeter(),
+		});
+
+		expect(await collect(model)).toEqual([preamble, lastError]);
+		expect(cancel).toHaveBeenCalledExactlyOnceWith(retryable);
+	});
+
+	it("does not replay requests that can execute tools at the provider before output", async () => {
+		const error = failure(503);
+		const primary = fake("primary", [preamble, { type: "error", error }]);
+		primary.doGenerate.mockRejectedValue(error);
+		const fallback = fake("fallback", []);
+		const model = routeModel(primary, {
+			fallbacks: [{ model: fallback, capabilities: new Set(["tools"]) }],
+			meter: fakeMeter(),
+		});
+		const call: Parameters<Model["doGenerate"]>[0] = {
+			prompt: [],
+			tools: [{ type: "provider", id: "fake.lookup", name: "lookup", args: {} }],
+		};
+
+		await expect(model.doGenerate(call)).rejects.toBe(error);
+		expect(await collect(model, call)).toEqual([preamble, { type: "error", error }]);
+		expect(fallback.doGenerate).not.toHaveBeenCalled();
+		expect(fallback.doStream).not.toHaveBeenCalled();
 	});
 
 	it("recognizes Anthropic overload events from a successful HTTP response", async () => {
