@@ -651,6 +651,9 @@ export class Assistant extends Chat implements Hub {
 		if ("error" in source) {
 			return source.error;
 		}
+		if (source.kind === "conversation" && this.approvals.resetInProgress(source.name)) {
+			return "A conversation reset is in progress. Run /learn again when it finishes.";
+		}
 		if (this.learning) {
 			return "A /learn command is already running. Wait for its reply, then try again.";
 		}

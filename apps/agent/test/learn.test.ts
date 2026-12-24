@@ -5,6 +5,7 @@ import { APICallError } from "ai";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import { Conversation } from "../src/conversation.ts";
+import { Delegations } from "../src/delegate.ts";
 import { ask, command, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
 
 vi.mock("../src/model.ts", async () => ({
@@ -246,4 +247,63 @@ Count the boxes.
 	);
 	expect(model.background).toHaveLength(0);
 	expect(await command("/skills pending")).toBe("No pending proposals.");
+});
+
+it("blocks conversation learning until overlapping resets finish, including a failed reset", async () => {
+	const sent = fakeTelegram();
+	await command("/new learn-reset");
+	await ask(3851, "Before reset, count the labels by hand.", sent);
+	const firstStarted = Promise.withResolvers<void>();
+	const secondStarted = Promise.withResolvers<void>();
+	const firstDrop = Promise.withResolvers<void>();
+	const secondDrop = Promise.withResolvers<void>();
+	const original = Delegations.prototype.drop;
+	let drops = 0;
+	const drop = vi.spyOn(Delegations.prototype, "drop").mockImplementation(async function (
+		this: Delegations,
+		name,
+	) {
+		if (name === "learn-reset") {
+			drops++;
+			if (drops === 1) {
+				firstStarted.resolve();
+				await firstDrop.promise;
+			} else if (drops === 2) {
+				secondStarted.resolve();
+				await secondDrop.promise;
+				throw new Error("Synthetic reset failure");
+			}
+		}
+		return original.call(this, name);
+	});
+	model.backgroundAnswer = skill("Check the labels.");
+	const first = command("/reset learn-reset confirm");
+	let second: Promise<Response> | undefined;
+	try {
+		await firstStarted.promise;
+		second = deliver(update(3852, "/reset learn-reset confirm"));
+		await secondStarted.promise;
+		const duringBoth = await command("/learn conversation");
+		firstDrop.resolve();
+		expect(await first).toBe("learn-reset is empty now.");
+		const duringSecond = await command("/learn conversation");
+		expect(model.background).toHaveLength(0);
+		expect(duringBoth).toContain("reset is in progress");
+		expect(duringSecond).toContain("reset is in progress");
+	} finally {
+		firstDrop.resolve();
+		secondDrop.resolve();
+		await Promise.allSettled([first, second]);
+		drop.mockRestore();
+	}
+	expect((await second)?.status).toBe(500);
+	expect(await command("/learn conversation")).toContain("No eligible messages");
+	expect(await command("/skills pending")).toBe("No pending proposals.");
+	await ask(3853, "After reset, compare the labels to the shipping manifest.", sent);
+	const pending = proposal(await command("/learn conversation"));
+	expect(model.background).toHaveLength(1);
+	expect(model.background[0]?.prompt).toContain("After reset");
+	expect(model.background[0]?.prompt).not.toContain("Before reset");
+	await command(`/skills reject ${pending}`);
+	await command("/resume main");
 });
