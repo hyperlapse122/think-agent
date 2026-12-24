@@ -269,9 +269,14 @@ it("rejects invalid input, untrusted results, and raw exceptions", async () => {
 	).toEqual({ kind: "invalid-response" });
 	expect(
 		await invoke(
-			twoWords,
+			'{"text":"synthetic-exception-marker"}',
 			`
-		export default { fetch() { throw new Error("synthetic-plugin-error"); } };
+		export default {
+			async fetch(request) {
+				const { text } = await request.json();
+				throw new Error(text);
+			},
+		};
 	`,
 		),
 	).toEqual({ kind: "worker-error" });
@@ -299,6 +304,35 @@ it("rejects invalid input, untrusted results, and raw exceptions", async () => {
 
 it("keeps console output out of the validated result", async () => {
 	expect(await invoke('{"text":"synthetic log-marker"}', logProbe)).toEqual(counted);
+});
+
+function transform(operation: string, rawInput: string) {
+	if (operation !== "word-count") {
+		return { kind: "unknown-operation" };
+	}
+	const input = validatePluginInput(encoder.encode(rawInput), manifest);
+	if (!input.ok) {
+		return { kind: "invalid-input", code: input.code };
+	}
+	const count = String((input.value.text.match(/\S+/gu) ?? []).length);
+	const output = validatePluginOutput(encoder.encode(JSON.stringify({ count })), manifest);
+	return output.ok
+		? { kind: "ok", value: output.value }
+		: { kind: "invalid-output", code: output.code };
+}
+
+it("runs only the declarative word counter", () => {
+	expect(transform("word-count", '{"text":"synthetic-private-valid words"}')).toEqual(counted);
+	expect(transform("word-count", '{"text":""}')).toEqual({ kind: "ok", value: { count: "0" } });
+	expect(transform("word-count", '{"text":["synthetic-private-invalid"]}')).toEqual({
+		kind: "invalid-input",
+		code: "schema",
+	});
+	expect(transform('console.log("synthetic-private-operation")', twoWords)).toEqual({
+		kind: "unknown-operation",
+	});
+	// oxlint-disable-next-line no-console -- Prove the parent also observes the host test console.
+	console.log("declarative fixture completed");
 });
 
 const hitCounts = z.object({ http: z.number(), tcp: z.number() });

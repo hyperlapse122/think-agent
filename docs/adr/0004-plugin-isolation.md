@@ -22,10 +22,10 @@ Each call pays the cost of loading code. Plugins can transform supplied data but
 
 ## Local verification
 
-Run the fixture with the installed workerd runtime through the existing Worker test runner:
+Run the local Worker tests under a Node process that captures stdout and stderr separately:
 
 ```sh
-pnpm --dir apps/agent run test test/plugin-isolation.test.ts
+node --test scripts/plugin-disclosure.test.mjs
 ```
 
 The test project uses its own loader, synthetic bindings, and HTTP and TCP sentinels on `127.0.0.1`. It loads no deployment configuration or remote bindings. Only fixed fixture source is passed to `LOADER.load()`.
@@ -36,6 +36,14 @@ The test project uses its own loader, synthetic bindings, and HTTP and TCP senti
 | Host data and authority | The fixture sees empty handler and imported binding sets, no host callback or storage handle, and no seeded global or environment values. Its synthetic request carries JSON framing headers. Explicitly passing the fake secret, service, and inbound headers makes them observable, and the host can read the seeded storage value. |
 | Module state | A second fresh load starts with a clean module counter. Reusing a single stub exposes the counter change. |
 | HTTP and TCP | With `globalOutbound: null` both operations fail and the listener counters stay unchanged. Omitting that option with the same probe and limits reaches each listener exactly once. |
-| Logs | The local runner prints the input-derived `plugin-isolation dynamic stdout synthetic log-marker` and `plugin-isolation dynamic stderr synthetic log-marker`. It also prints `synthetic-plugin-error` from a thrown exception. The fixture's validated result carries none of those strings. |
+| Logs | The local runner prints the input-derived `plugin-isolation dynamic stdout synthetic log-marker` and `plugin-isolation dynamic stderr synthetic log-marker`. It also prints `Error: synthetic-exception-marker` from a guest that throws its input. The fixture's validated result carries none of those strings. |
 
 Local results apply to these fixtures and the installed runtime. They do not establish production telemetry routing or suppression, general isolate security, CPU or subrequest limit enforcement, deadline or termination behavior, or memory limits. Approval, revocation, replay, and delivery still require host integration and verification. Log isolation failed locally. Keep plugin registration and invocation disabled until log and exception disclosure is prevented and the remaining rollout boundaries in the [contract](../plugin-contract.md#verification-before-rollout) are verified.
+
+## Disclosure experiment for #377
+
+Cloudflare's [Dynamic Workers observability guide](https://developers.cloudflare.com/dynamic-workers/usage/observability/) describes runtime collection of console calls, exceptions, and request metadata. Tail Workers receive already collected events. The installed Workers types (5.20261216.1) expose `tails` and `streamingTails` on `WorkerLoaderWorkerCode` with no documented switch to prevent collection. Local workerd (1.20261216.1) printed all three controls with both destinations omitted and outbound traffic denied. Replacing console methods or filtering forwarded logs cannot guarantee suppression of runtime diagnostics. Catching the failure at the host already proved insufficient.
+
+The [test-only alternative](../../apps/agent/test/plugin-isolation.test.ts) accepts one literal operation, `word-count`. Trusted code validates the input, counts whitespace-separated words and validates the result. No plugin module loads and no operation or input becomes executable code. Adding another operation would require a reviewed host change. This experiment leaves the proposed plugin contract and product policy unchanged.
+
+The [parent test](../../scripts/plugin-disclosure.test.mjs) requires the guest controls above and a host completion message with test logging enabled. It checks both streams for distinct synthetic markers from a successful two-word count, a schema rejection and a rejected JavaScript-shaped operation. None appeared. This covers those local paths only. Arbitrary JavaScript still lacks a verified way to prevent disclosure. Production telemetry, resource limits and the host lifecycle checks above remain open for rollout.

@@ -63,6 +63,9 @@ jobs:
       - name: Test offline plugin checker CLI
         working-directory: .
         run: node --test scripts/validate-plugin-manifest.test.mjs
+      - name: Check local plugin disclosure controls
+        working-directory: .
+        run: node --test scripts/plugin-disclosure.test.mjs
       - name: Build
         if: ${{ !cancelled() }}
         run: pnpm exec cf build
