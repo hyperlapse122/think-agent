@@ -1,4 +1,5 @@
 import "../src/index.ts";
+import { validate } from "@cfworker/json-schema";
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";
@@ -24,6 +25,8 @@ const prompt = [
 const phases = ["owner-start", "owner-reply", "child-read", "child-reply", "completion"] as const;
 type Phase = (typeof phases)[number];
 type Fault =
+	| "invalid-start"
+	| "repeated-reply"
 	| "no-delegate"
 	| "no-child-read"
 	| "empty-child-result"
@@ -89,7 +92,7 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 	});
 
 	let requests = 0;
-	let delegateBytes: number | undefined;
+	let delegateTool: Record<string, unknown> | undefined;
 	let assertion: string | null = "setup";
 	let rejection: string | undefined;
 	const evidence = {
@@ -109,6 +112,12 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 	function fixture(phase: Phase) {
 		switch (phase) {
 			case "owner-start":
+				if (fault === "invalid-start") {
+					return fixtureResponse("", {
+						name: "delegate",
+						input: { request: { operation: "start" } },
+					});
+				}
 				return fault === "no-delegate"
 					? fixtureResponse("No lookup.")
 					: fixtureResponse("", {
@@ -122,6 +131,13 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 							},
 						});
 			case "owner-reply":
+				if (fault === "repeated-reply") {
+					return fixtureResponse("", {
+						name: "delegate",
+						id: "toolu_status",
+						input: { request: { operation: "status" } },
+					});
+				}
 				return fixtureResponse("Work started.");
 			case "child-read":
 				return fault === "no-child-read"
@@ -184,7 +200,7 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 			const recent = JSON.stringify(payload.messages.at(-1));
 			const delegateDefinition = payload.tools.find(({ name }) => name === "delegate");
 			if (!live && delegateDefinition && requests === 1) {
-				delegateBytes = new TextEncoder().encode(JSON.stringify(delegateDefinition)).byteLength;
+				delegateTool = delegateDefinition;
 			}
 			const tools = payload.tools.map(({ name }) => name).sort();
 			let phase: Phase;
@@ -450,7 +466,33 @@ async function evaluate(id: number, fault?: Fault, dedicated?: string, structure
 		}
 	}
 	if (!live && !fault && assertion === null) {
-		expect(delegateBytes).toBeLessThanOrEqual(maxDelegateToolBytes);
+		expect(new TextEncoder().encode(JSON.stringify(delegateTool)).byteLength).toBeLessThanOrEqual(
+			maxDelegateToolBytes,
+		);
+		const schema = z.looseObject({ type: z.literal("object") }).parse(delegateTool?.input_schema);
+		const start = { operation: "start", goal, tasks: [task] };
+		const skill = { name: "museum", revision: crypto.randomUUID() };
+		for (const request of [
+			start,
+			{ ...start, tasks: [{ task, skill, resultSchema }] },
+			{ operation: "status" },
+			{ operation: "status", id: "work" },
+			{ operation: "cancel", id: "work" },
+		]) {
+			expect(validate({ request }, schema, "7", {}).valid, JSON.stringify(request)).toBe(true);
+		}
+		for (const request of [
+			{ operation: "start", goal },
+			{ operation: "start", tasks: [task] },
+			{ operation: "cancel" },
+			{ operation: "other" },
+			{ ...start, tasks: [{ task, skill: { name: "museum" } }] },
+		]) {
+			expect
+				.soft(validate({ request }, schema, "7", {}).valid, JSON.stringify(request))
+				.toBe(false);
+		}
+		expect(delegateTool?.description).toMatch(/start.*background/iu);
 	}
 	return assertion;
 }
@@ -468,6 +510,8 @@ if (!live) {
 	}, 65_000);
 
 	it.each([
+		{ fault: "invalid-start", assertion: "owner-reply:tool-error", id: 1509 },
+		{ fault: "repeated-reply", assertion: "owner-reply:repeated", id: 1510 },
 		{ fault: "no-delegate", assertion: "delegation", id: 1501 },
 		{ fault: "no-child-read", assertion: "child-result", id: 1502 },
 		{ fault: "wrong-child-result", assertion: "child-result", id: 1503 },
