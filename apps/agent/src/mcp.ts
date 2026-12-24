@@ -163,7 +163,7 @@ export class McpServers {
 		if (!this.isGitHub(server)) {
 			throw new Error("GitHub MCP is unavailable.");
 		}
-		return this.call({ server, tool, input }, ["auto"]);
+		return this.call({ server, tool, input });
 	}
 
 	private entries() {
@@ -281,11 +281,7 @@ export class McpServers {
 			.digest("hex");
 	}
 
-	private async call(
-		{ server, tool: name, input }: McpCall,
-		allowed: Array<Mode>,
-		target?: string,
-	) {
+	private async call({ server, tool: name, input }: McpCall, target?: string) {
 		const found = (await this.usable()).find(
 			({ offered }) => offered.serverId === server && offered.name === name,
 		);
@@ -298,11 +294,12 @@ export class McpServers {
 			}
 			throw new Error("The owner has not allowed this tool, or its server is unavailable.");
 		}
-		if (!allowed.includes(found.mode)) {
+		if (target !== undefined) {
+			if (target !== this.currentTarget({ server, tool: name, input })) {
+				throw new Error("The MCP approval is stale. Request a new approval.");
+			}
+		} else if (found.mode !== "auto") {
 			throw new Error("This tool needs the owner's approval. Call mcp_ask directly.");
-		}
-		if (target !== undefined && target !== this.currentTarget({ server, tool: name, input })) {
-			throw new Error("The MCP approval is stale. Request a new approval.");
 		}
 		const { content, structuredContent, isError } = await this.host.mcp
 			.callTool({ serverId: server, name, arguments: input }, { timeout: CALL_MS })
@@ -411,7 +408,7 @@ export class McpServers {
 			}),
 			execute: async ({ request }) => {
 				if (request.operation === "call") {
-					return this.call(request, ["auto"]);
+					return this.call(request);
 				}
 				if (request.operation === "read_skill") {
 					return this.readSkill(request);
@@ -431,7 +428,7 @@ export class McpServers {
 		if (!target) {
 			throw new Error("Missing MCP approval. Request a new approval.");
 		}
-		return this.call(call, ["ask", "auto"], target);
+		return this.call(call, target);
 	}
 
 	async ownerCommand(command: string, origin: string): Promise<string> {

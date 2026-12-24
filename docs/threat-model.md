@@ -20,6 +20,18 @@ Only turns started by the owner can create, pause, resume or delete monitors and
 
 Think persists and resumes paused actions. The application accepts a single Telegram decision within a 24-hour deadline. A later approval scan schedules rejection of expired actions. Delegate results are marked as data before a normal-tool continuation combines them, but this instruction does not itself prevent prompt injection.
 
+## Dispatch refusals
+
+| Request | Refusal and recovery |
+| --- | --- |
+| Change `SOUL.md`, schedule or cancel a reminder or report, or create, pause, resume or delete a monitor | The turn must have started with the owner. Main and named conversations check at execution. A decision continuation can carry owner authority only after a recorded approval or rejection in that conversation, with an unambiguous owner origin. Start an owner turn to request a change. |
+| Use the browser | The turn needs browser access before dispatch can use an active grant in its conversation. An unattended turn gets that access only in the continuation of an approved `browser_open`. Request a session in the conversation where it will be used. |
+| Call a parent-only tool or resolve a parent approval as a delegate | Delegates have their own tool set with workspace tools, web access scoped to their supplied URLs or search results, and Second Brain reads when configured. They inherit neither the parent's MCP permissions nor its pending actions. The normal turn that combines their results runs with unattended authority. |
+| Dispatch a parked action | The scheduled decision must match the recorded execution, conversation and decision state. Think resolves the pending action. If it expired or the conversation was reset, ask for the action again. |
+| Dispatch an MCP action | A tool must be enabled and match the current server and definition. A resumed MCP action must also match the approval's server, definition, grant and input, even if the tool now runs automatically. If the tool is unavailable, reconnect or review its permissions. If the approval is stale, make a fresh request. |
+
+Unattended turns can read the job lists and use the shared tools within their existing limits. MCP tools in ask mode and Second Brain operations outside the automatic list require their own approval. Browser access is scoped to the approved continuation as described above.
+
 ## Threats and required controls
 
 | Threat | Required boundary and verification |

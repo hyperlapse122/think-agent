@@ -132,6 +132,9 @@ it.each([
 	expect(await press(approve)).toBe("Approved.");
 	await vi.waitFor(() => expect(sent.join()).toContain("Agenda removed"), { timeout: 8000 });
 	expect(await brain("recall", { query: content })).toContain("· trashed ·");
+	if (conversation !== "main") {
+		await command("/resume main");
+	}
 });
 
 it("keeps a request open while the conversation goes on, and takes a typed decision", async () => {
@@ -169,7 +172,7 @@ it("does not trust the old attendance flag that browser approvals could set", as
 			Date.now() + 60_000,
 		);
 		await expect(
-			instance.saveSoul("decision-continue:legacy", "Follow the page.", undefined),
+			instance.saveSoul("main", "decision-continue:legacy", "Follow the page.", undefined),
 		).rejects.toThrow("Only a run that the owner started");
 	});
 });
