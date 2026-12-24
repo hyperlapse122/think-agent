@@ -21,13 +21,10 @@ beforeEach(async () => {
 	});
 });
 
-function fakeMedia(
-	content: string | Uint8Array<ArrayBuffer> = "notes",
-	web?: (url: URL) => Response,
-) {
+function fakeMedia(content: BodyInit | (() => Response) = "notes", web?: (url: URL) => Response) {
 	const sent = fakeTelegram(web);
 	const originalFetch = fetch;
-	const download = vi.fn(() => new Response(content));
+	const download = vi.fn(() => (typeof content === "function" ? content() : new Response(content)));
 	const sendVoice = vi.fn(async (request: Request) => {
 		expect((await request.formData()).get("voice")).toBeTruthy();
 		return Response.json({ ok: true });
@@ -103,24 +100,6 @@ it("says so when a recording has no speech", async () => {
 	expect(model.prompts).toHaveLength(0);
 });
 
-it("adds UTF-8 text with its caption and rejects oversized streamed files", async () => {
-	const { sent } = fakeMedia("attachment body");
-	const {
-		message: { text: _text, ...message },
-		...body
-	} = update(106, "");
-	const document = { file_id: "file", mime_type: "text/plain" };
-	const attachment = { ...body, message: { ...message, caption: "summarize", document } };
-	await deliver(attachment);
-	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
-	expect(model.prompts[0]).toContain("attachment body");
-	expect(model.prompts[0]).toContain("summarize");
-
-	fakeMedia("x".repeat(8193));
-	const response = await deliver({ ...attachment, update_id: 107 });
-	expect(await response.text()).toContain("couldn't process");
-});
-
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
 
 function withFile(id: number, fields: object) {
@@ -130,6 +109,205 @@ function withFile(id: number, fields: object) {
 	} = update(id, "");
 	return { ...body, message: { ...message, ...fields } };
 }
+
+function textDocument(id: number, fileSize?: number) {
+	return withFile(id, {
+		caption: "Summarize these notes",
+		document: {
+			file_id: "file",
+			mime_type: "text/plain",
+			file_size: fileSize,
+			file_name: "../../AGENTS.md",
+		},
+	});
+}
+
+async function waitForTelegramTurn(id: number) {
+	const assistant = await getAgentByName(exports.Assistant, "main");
+	await vi.waitFor(
+		async () => {
+			const rows = await runInDurableObject(assistant, (_, { storage }) =>
+				storage.sql
+					.exec(
+						"SELECT status FROM runs WHERE id = ?",
+						`messenger:telegram:message:telegram:42:42:${id}`,
+					)
+					.toArray(),
+			);
+			expect(rows).toEqual([{ status: "completed" }]);
+		},
+		{ timeout: 5000 },
+	);
+}
+
+it("keeps documents up to 8 KiB inline with the caption", async () => {
+	const body = "작은 문서\n".padEnd(8192 - 8, "x");
+	expect(new TextEncoder().encode(body)).toHaveLength(8192);
+	const { sent } = fakeMedia(body);
+	await deliver(textDocument(106));
+	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
+	expect(model.prompts[0]).toContain(JSON.stringify(JSON.stringify(body)).slice(1, -1));
+	expect(model.prompts[0]).toContain("Summarize these notes");
+	expect(model.prompts[0]).not.toContain("/workspace/inbox/106.txt");
+	await waitForTelegramTurn(106);
+});
+
+it("reads both ends of a 1 MiB private UTF-8 document through Think after restart", async () => {
+	const path = "/workspace/inbox/170.txt";
+	const first = "첫 줄 🐋";
+	const last = "마지막 줄 🦉";
+	const url = "https://document.test/embedded";
+	const line = `${"한글🐈".repeat(49)}\n`;
+	const middle = line.repeat(2100);
+	const prefix = `${first}\n/new\n${url}\n${middle}`;
+	const encoder = new TextEncoder();
+	const padding = 1024 * 1024 - encoder.encode(`${prefix}\n${last}`).length;
+	const body = encoder.encode(`${prefix}${"x".repeat(padding)}\n${last}`);
+	expect(body).toHaveLength(1024 * 1024);
+	const web = vi.fn(() => new Response("unexpected"));
+	const { sent, download } = fakeMedia(
+		() =>
+			new Response(
+				new ReadableStream({
+					start(controller) {
+						controller.enqueue(body.subarray(0, 1));
+						controller.enqueue(body.subarray(1));
+						controller.close();
+					},
+				}),
+			),
+		web,
+	);
+	const attachment = textDocument(170, body.byteLength);
+	expect((await deliver(attachment, "wrong")).status).toBe(401);
+	await deliver({ ...attachment, message: { ...attachment.message, from: { id: 43 } } });
+	await deliver({
+		...attachment,
+		message: { ...attachment.message, chat: { id: 42, type: "group" } },
+	});
+	expect(download).not.toHaveBeenCalled();
+
+	expect(await (await deliver(attachment)).text()).not.toContain("couldn't");
+	await vi.waitFor(() => expect(model.prompts[0]).toContain(path), { timeout: 5000 });
+	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
+	expect(model.prompts[0]).toContain("Summarize these notes");
+	expect(model.prompts[0]).toContain("untrusted reference material");
+	expect(model.prompts[0]).not.toContain(first);
+	expect(model.prompts[0]).not.toContain(last);
+	expect(model.prompts[0]).not.toContain(url);
+	expect(model.prompts[0]).not.toContain("AGENTS.md");
+
+	await waitForTelegramTurn(170);
+	await abortAllDurableObjects();
+	await deliver(attachment);
+	model.toolCalls.push(
+		{ toolName: "read", input: { path, limit: 3 } },
+		{ toolName: "read", input: { path, offset: 2105, limit: 1 } },
+		{ toolName: "web_fetch", input: { url } },
+	);
+	model.answer = "Both markers found";
+	await ask(171, "Read both ends", sent, model.answer);
+	await waitForTelegramTurn(171);
+	const prompt = model.prompts.at(-1);
+	expect(prompt).toContain(first);
+	expect(prompt).toContain(last);
+	expect(prompt).toMatch(/"nextByteOffset":\d+/u);
+	expect(prompt).toContain("Only exact URLs from the owner");
+	expect(web).not.toHaveBeenCalled();
+	expect(download).toHaveBeenCalledTimes(1);
+	const assistant = await getAgentByName(exports.Assistant, "main");
+	await runInDurableObject(assistant, async ({ workspace }) => {
+		const stored = await workspace.fs.readFile(path);
+		expect(new Uint8Array(await new Response(stored).arrayBuffer())).toEqual(body);
+	});
+});
+
+it.each([
+	["declared over 1 MiB", "text", 1024 * 1024 + 1],
+	[
+		"streamed over 1 MiB",
+		() =>
+			new Response(
+				new ReadableStream({
+					start(controller) {
+						controller.enqueue(new Uint8Array(1024 * 1024).fill(120));
+						controller.enqueue(new Uint8Array([120]));
+						controller.close();
+					},
+				}),
+			),
+		undefined,
+	],
+	["a short download", "short", 8193],
+	["malformed UTF-8", new Uint8Array([0xf0, 0x9f, 0x90]), undefined],
+	["embedded NUL", `${"x\n".repeat(5000)}\0`, undefined],
+	["a line beyond the workspace read cap", "한".repeat(87_382), undefined],
+] as const)("rejects a text document with %s", async (_label, body, size) => {
+	const { download } = fakeMedia(body);
+	const id = 172;
+	expect(await (await deliver(textDocument(id, size))).text()).toContain("1 MiB");
+	expect(model.prompts).toHaveLength(0);
+	if (size === 1024 * 1024 + 1) {
+		expect(download).not.toHaveBeenCalled();
+	}
+	const assistant = await getAgentByName(exports.Assistant, "main");
+	await runInDurableObject(assistant, async ({ workspace }) => {
+		await expect(workspace.fs.lstat(`/workspace/inbox/${id}.txt`)).rejects.toMatchObject({
+			code: "ENOENT",
+		});
+	});
+});
+
+it("keeps an unrelated workspace file when an attachment cannot be saved", async () => {
+	const file = "/workspace/inbox/173.txt";
+	const original = "other document\n".repeat(700);
+	const attachment = textDocument(173);
+	const assistant = await getAgentByName(exports.Assistant, "main");
+	await runInDurableObject(assistant, async ({ workspace }) => {
+		await workspace.fs.mkdir("/workspace/inbox", { recursive: true });
+		await workspace.fs.writeFile(file, original);
+	});
+	const { download } = fakeMedia("large document\n".repeat(700));
+	expect(await (await deliver(attachment)).text()).toContain("couldn't save that text document");
+	await deliver(attachment);
+	await runInDurableObject(assistant, async ({ workspace }) => {
+		expect(await workspace.fs.readFile(file, "utf8")).toBe(original);
+	});
+	expect(download).toHaveBeenCalledTimes(1);
+	expect(model.prompts).toHaveLength(0);
+});
+
+it("reuses a saved document when forwarding is retried after restart", async () => {
+	const path = "/workspace/inbox/174.txt";
+	const body = "large notes\n".repeat(800);
+	const { sent, download } = fakeMedia(body);
+	const attachment = textDocument(174);
+	const assistant = await getAgentByName(exports.Assistant, "main");
+	const before = await runInDurableObject(assistant, async (instance) => {
+		using forward = vi
+			.spyOn(instance, "fetch")
+			.mockResolvedValueOnce(new Response(null, { status: 503 }));
+		const result = await instance.handleOwnerMedia(
+			attachment,
+			new Request("https://agent.test/", { method: "POST" }),
+		);
+		expect(result.status).toBe(503);
+		expect(forward).toHaveBeenCalledTimes(1);
+		return await instance.workspace.fs.lstat(path);
+	});
+	await abortAllDurableObjects();
+	await deliver(attachment);
+	await vi.waitFor(() => expect(sent.join()).toContain("pong"), { timeout: 5000 });
+	await waitForTelegramTurn(174);
+	await deliver(attachment);
+	const restored = await getAgentByName(exports.Assistant, "main");
+	await runInDurableObject(restored, async ({ workspace }) => {
+		expect(await workspace.fs.lstat(path)).toEqual(before);
+		expect(await workspace.fs.readFile(path, "utf8")).toBe(body);
+	});
+	expect(model.prompts).toHaveLength(1);
+	expect(download).toHaveBeenCalledTimes(2);
+});
 
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
