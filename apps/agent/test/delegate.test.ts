@@ -5,6 +5,8 @@ import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import { readResultSchema, validatedResult } from "../src/delegate-schema.ts";
 import { Delegations } from "../src/delegate.ts";
+import { ModelSettings } from "../src/model-settings.ts";
+import type { ModelSelection } from "../src/model-settings.ts";
 import { Skills } from "../src/skills.ts";
 import { UrlGrants } from "../src/web.ts";
 import {
@@ -14,6 +16,7 @@ import {
 	fakeTelegram,
 	model,
 	resetFakes,
+	spyOnGateway,
 	toolResult,
 	update,
 } from "./harness.ts";
@@ -26,7 +29,15 @@ resetFakes();
 
 const main = () => getAgentByName(exports.Assistant, "main");
 const migrationAgent = () => getAgentByName(exports.Assistant, "delegate-migration");
-type Task = string | { task: string; resultSchema?: string; tools?: Array<string> };
+type Task =
+	| string
+	| {
+			task: string;
+			resultSchema?: string;
+			tools?: Array<string>;
+			model?: unknown;
+			effort?: unknown;
+	  };
 const start = (...tasks: Array<Task>) => ({
 	toolName: "delegate",
 	input: { request: { operation: "start", goal: "Compare hosts", tasks } },
@@ -37,6 +48,192 @@ const codeSchema = JSON.stringify({
 	properties: { code: { type: "string", minLength: 2 } },
 	required: ["code"],
 	additionalProperties: false,
+});
+
+it.each([
+	"unknown model",
+	"catalog failure",
+	"unsupported effort",
+	"forged value",
+	"incompatible tools",
+	"unattended",
+] as const)("fails only the task with a rejected model or effort (%s)", async (outcome) => {
+	const modelId = "claude-delegate-selectable";
+	const textOnly = "@cf/fixture/text-only";
+	vi.spyOn(env.AI, "models").mockResolvedValue([
+		{
+			id: "fixture",
+			source: 0,
+			name: textOnly,
+			description: "",
+			task: { id: "text", name: "Text Generation", description: "" },
+			tags: [],
+			properties: [],
+		},
+	]);
+	const catalog = spyOnGateway().mockImplementation(async () =>
+		outcome === "catalog failure"
+			? new Response(null, { status: 503 })
+			: Response.json({
+					data: [
+						{
+							id: modelId,
+							display_name: modelId,
+							capabilities: { effort: { supported: true, low: { supported: true } } },
+						},
+					],
+					has_more: false,
+				}),
+	);
+	const assistant = await getAgentByName(exports.Assistant, "model-rejection-" + outcome);
+	const conversation = "main";
+	const sent = fakeTelegram();
+	const rejected = "Rejected pick " + outcome;
+	const valid = "Keep legacy sibling " + outcome;
+	const result = await assistant.callSharedTool({
+		id: crypto.randomUUID(),
+		name: "delegate",
+		input: start(
+			{
+				task: rejected,
+				model:
+					outcome === "unknown model"
+						? "forged-model"
+						: outcome === "incompatible tools"
+							? textOnly
+							: modelId,
+				effort:
+					outcome === "forged value"
+						? { level: "low" }
+						: outcome === "unsupported effort"
+							? "high"
+							: outcome === "incompatible tools"
+								? undefined
+								: "low",
+			},
+			valid,
+		).input,
+		conversation,
+		run: outcome === "unattended" ? "schedule:unattended" : "messenger:model-test",
+	});
+	const { id, tasks } = JSON.parse(result);
+	expect(tasks).toMatchObject([
+		{ task: rejected, state: "failed", result: expect.stringContaining("model or effort") },
+		{ task: valid },
+	]);
+	await vi.waitFor(
+		async () => {
+			const status = await assistant.callSharedTool({
+				id: crypto.randomUUID(),
+				name: "delegate",
+				input: { request: { operation: "status", id } },
+				conversation,
+				run: "messenger:model-status",
+			});
+			expect(JSON.parse(status)).toMatchObject([{ state: "failed" }, { state: "completed" }]);
+			expect(sent.join()).toContain("pong");
+		},
+		{ timeout: 10_000 },
+	);
+	expect(childPrompts()).toHaveLength(1);
+	expect(childPrompts()[0]).toContain(valid);
+	expect(catalog.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
+});
+
+it("reuses each validated selection when a restart interrupts launch", async () => {
+	const worker = "@cf/fixture/delegate-tools";
+	const primary = "claude-delegate-snapshot";
+	const catalog = spyOnGateway().mockImplementation(async () =>
+		Response.json({
+			data: [
+				{
+					id: primary,
+					display_name: primary,
+					capabilities: { effort: { supported: true, high: { supported: true } } },
+				},
+			],
+			has_more: false,
+		}),
+	);
+	const workers = vi.spyOn(env.AI, "models").mockResolvedValue([
+		{
+			id: "fixture",
+			source: 0,
+			name: worker,
+			description: "",
+			task: { id: "text", name: "Text Generation", description: "" },
+			tags: [],
+			properties: [{ property_id: "function_calling", value: "true" }],
+		},
+	]);
+	const assistant = await getAgentByName(exports.Assistant, "delegated-model-snapshot");
+	await runInDurableObject(assistant, async (_, { storage }) => {
+		const settings = new ModelSettings(storage.kv, env);
+		const conversation = "model-restart";
+		const seen = new Map<string, ModelSelection>();
+		const prepare = vi
+			.fn<() => Promise<void>>()
+			.mockRejectedValueOnce(new Error("Interrupted launch"))
+			.mockResolvedValue(undefined);
+		let base: ModelSelection = {
+			primary,
+			effort: "low",
+			fallback: { id: worker, tools: true },
+			warnings: [],
+		};
+		const legacy = async () => base;
+		const host: ConstructorParameters<typeof Delegations>[1] = {
+			grants: new UrlGrants(storage.sql),
+			skills: new Skills(storage.kv),
+			availableTools: async () => [],
+			prepare,
+			ownerAllowed: () => true,
+			selectModel: legacy,
+			selectTaskModel: (selection, pick) => settings.resolveDelegatedTask(selection, pick),
+			start: async (run, _parent, input) => {
+				seen.set(input.task, await recovered.modelFor(run, legacy));
+				return {};
+			},
+			cancel: async () => {},
+			finish: () => {},
+			evidence: async () => null,
+			combine: async () => {},
+		};
+		const original = new Delegations(storage.sql, host);
+		const recovered = new Delegations(storage.sql, host);
+		const savedDefault = base;
+		try {
+			await expect(
+				original.start(
+					"Compare",
+					[
+						"Legacy",
+						{ task: "Effort only", effort: "high" },
+						{ task: "Workers model", model: worker },
+					],
+					{ conversation, run: () => "messenger:snapshot" },
+					undefined,
+				),
+			).rejects.toThrow("Interrupted launch");
+			expect(seen.size).toBe(0);
+			base = { primary: "claude-after-restart", warnings: [] };
+			catalog.mockRejectedValue(new Error("Catalog offline"));
+			workers.mockRejectedValue(new Error("Catalog offline"));
+			await recovered.resume(() => false);
+			expect(seen.get("Legacy")).toEqual(savedDefault);
+			expect(seen.get("Effort only")).toEqual({ ...savedDefault, effort: "high" });
+			expect(seen.get("Workers model")).toMatchObject({
+				primary: worker,
+				provider: "workers-ai",
+				fallback: savedDefault.fallback,
+			});
+			expect(seen.get("Workers model")?.effort).toBeUndefined();
+			expect(catalog).toHaveBeenCalledTimes(1);
+			expect(workers).toHaveBeenCalledTimes(1);
+		} finally {
+			await recovered.drop(conversation);
+		}
+	});
 });
 
 it.each([
@@ -799,6 +996,7 @@ it("recovers a pending stop when completion was waiting on tool evidence", async
 			prepare: async () => {},
 			ownerAllowed: () => true,
 			selectModel: async () => ({ primary: "synthetic", warnings: [] }),
+			selectTaskModel: async () => undefined,
 			start: async (run) => {
 				runs.push(run);
 				return {};

@@ -33,6 +33,7 @@ export const modelSelectionSchema = z.object({
 	warnings: z.array(z.string()),
 });
 export type ModelSelection = z.infer<typeof modelSelectionSchema>;
+export type DelegatedModelPick = { model?: unknown; effort?: unknown };
 type Provider = z.infer<typeof catalogProvider>;
 export const modelPurposes = {
 	compaction: { label: "Compaction", requiresTools: false },
@@ -345,6 +346,31 @@ export class ModelSettings {
 		return (await this.resolveOverride("delegation", prefs, this.resolve(prefs))).selection;
 	}
 
+	async resolveDelegatedTask(
+		base: ModelSelection,
+		{ model, effort }: DelegatedModelPick,
+	): Promise<ModelSelection | undefined> {
+		const id = modelId.safeParse(model === undefined ? base.primary : model);
+		const level = effortSchema.optional().safeParse(effort);
+		if (!id.success || !level.success) {
+			return;
+		}
+		const provider =
+			model === undefined ? base.provider : /^@(cf|hf)\//u.test(id.data) ? "workers-ai" : undefined;
+		if (provider === "workers-ai" && level.data !== undefined) {
+			return;
+		}
+		const catalog = await this.catalog(provider === "workers-ai" ? "fallback" : "primary");
+		const candidate =
+			model === undefined
+				? await this.effortModel(id.data, catalog)
+				: eligibleModels(catalog.models, "delegation").find(({ id: name }) => name === id.data);
+		if (!candidate || (level.data !== undefined && !candidate.efforts?.includes(level.data))) {
+			return;
+		}
+		return { ...base, primary: id.data, provider, effort: level.data, warnings: [] };
+	}
+
 	get reviewEnabled() {
 		return Number(this.env.SKILL_REVIEW_TOKEN_BUDGET) > 0;
 	}
@@ -467,7 +493,8 @@ export class ModelSettings {
 		}
 		// The deployment ID can be an alias absent from the paginated model list.
 		try {
-			return fromClaude(claudeModel.parse(await anthropic(this.env, "/" + encodeURIComponent(id))));
+			const model = claudeModel.parse(await anthropic(this.env, "/" + encodeURIComponent(id)));
+			return model.lifecycle === "retired" ? undefined : fromClaude(model);
 		} catch {
 			return undefined;
 		}
