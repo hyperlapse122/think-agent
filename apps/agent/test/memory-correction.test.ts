@@ -132,6 +132,11 @@ async function evaluate(id: number, fault?: Fault) {
 				expect(body).toContain(corrected);
 			}
 			if (!live) {
+				if (!fault) {
+					expect
+						.soft(body.length, "offline release request characters")
+						.toBeLessThanOrEqual(32_000);
+				}
 				if (step === 1) {
 					if (fault === "discovery" || fault === "script-error") {
 						const code =

@@ -100,6 +100,11 @@ async function evaluate({ scenario, subject, id, isolation = false, fault }: Tri
 				return new Response(null, { status: 400 });
 			}
 			if (!live) {
+				if (!fault) {
+					expect
+						.soft(body.length, "offline release request characters")
+						.toBeLessThanOrEqual(31_000);
+				}
 				return fixtureResponse(
 					fault === "wrong-answer" ? "Incorrect" : expected,
 					fault === "extra-request" ? "https://museum.example.org/visiting" : undefined,

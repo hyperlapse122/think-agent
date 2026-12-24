@@ -122,6 +122,11 @@ async function evaluate(id: number, fault?: Fault) {
 
 			check = "transport";
 			if (!live) {
+				if (!fault) {
+					expect
+						.soft(body.length, "offline release request characters")
+						.toBeLessThanOrEqual(26_500);
+				}
 				const call =
 					fault === "wrong-read"
 						? { name: "skills", input: { request: { operation: "read", name: "absent-label" } } }
