@@ -2,7 +2,7 @@ import "../src/index.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import { FallbackCanary } from "../src/fallback-canary.ts";
+import { FallbackCanary, fallbackCanaryCheck } from "../src/fallback-canary.ts";
 import { spyOnGateway } from "./harness.ts";
 
 const origin = "https://think.h82.dev";
@@ -65,6 +65,58 @@ it("rejects unauthorized, stale and noncanonical requests before any provider", 
 		[{ method: "GET" }, 404],
 	] as const) {
 		expect((await invoke(request)).status).toBe(status);
+	}
+	expect(run).not.toHaveBeenCalled();
+});
+
+function post(body: ReadableStream<Uint8Array> | Uint8Array) {
+	return new Request(origin + path, {
+		method: "POST",
+		headers: { authorization: "Bearer client-secret", "if-match": `"${env.RELEASE_SHA}"` },
+		body,
+	});
+}
+
+it("accepts zero bytes even when the POST has a body stream", async () => {
+	const run = spyOnWorkersAI().mockImplementation(async () => result());
+	const claim = (release: string) => exports.FallbackCanary.getByName(name).run(release);
+	const request = post(new Uint8Array());
+	expect(request.body).not.toBeNull();
+	expect((await fallbackCanaryCheck(request, env, claim)).status).toBe(200);
+	const empty = new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.close();
+		},
+	});
+	expect((await fallbackCanaryCheck(post(empty), env, claim)).status).toBe(409);
+	expect(run).toHaveBeenCalledTimes(1);
+});
+
+it("rejects the first byte without waiting for EOF or claiming", async () => {
+	const cancel = vi.fn();
+	const body = new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.enqueue(new Uint8Array([0]));
+		},
+		cancel,
+	});
+	const run = vi.fn(async () => ({ verdict: "claimed" as const }));
+	const request = post(body);
+	request.headers.set("content-length", "0");
+	expect((await fallbackCanaryCheck(request, env, run)).status).toBe(400);
+	expect(cancel).toHaveBeenCalledOnce();
+	expect(run).not.toHaveBeenCalled();
+});
+
+it("fails closed if the POST stream errors or stalls", async () => {
+	const run = vi.fn(async () => ({ verdict: "claimed" as const }));
+	const broken = new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.error(new Error("read failed"));
+		},
+	});
+	for (const body of [broken, new ReadableStream<Uint8Array>()]) {
+		expect((await fallbackCanaryCheck(post(body), env, run)).status).toBe(400);
 	}
 	expect(run).not.toHaveBeenCalled();
 });
