@@ -62,7 +62,7 @@ echo "Telegram confirmed the deployed webhook URL."
 
 check_readiness() {
 	local start=$SECONDS attempt=0 remaining result readiness reason=skew_deadline
-	local deadline=$((start + 35))
+	local deadline=$((start + 35)) worker_skew=0 object_skew=0 stats
 	while true; do
 		remaining=$((deadline - SECONDS))
 		((remaining > 0)) || break
@@ -78,7 +78,7 @@ check_readiness() {
 		fi
 		((SECONDS < deadline)) || { reason=deadline; break; }
 		case $result in
-			$'\n412') ;;
+			$'\n412') ((worker_skew += 1)) ;;
 			*$'\n200')
 				if ! readiness=$(jq -ers --arg sha "$expected" '
 					select(length == 1) | .[0]
@@ -89,10 +89,10 @@ check_readiness() {
 					break
 				fi
 				if [[ $readiness == ready ]]; then
-					((SECONDS < deadline)) && return 0
-					reason=deadline
+					if ((SECONDS < deadline)); then reason=ready; else reason=deadline; fi
 					break
 				fi
+				((object_skew += 1))
 				;;
 			*$'\n401'|*$'\n403') reason=auth; break ;;
 			*$'\n503') reason=unavailable; break ;;
@@ -102,7 +102,12 @@ check_readiness() {
 		((SECONDS + 2 < deadline)) || break
 		sleep 2
 	done
-	echo "Smoke object readiness verification failed (reason=$reason elapsed=$((SECONDS - start))s attempts=$attempt)" >&2
+	stats="elapsed=$((SECONDS - start))s attempts=$attempt worker_skew=$worker_skew object_skew=$object_skew"
+	if [[ $reason == ready ]]; then
+		echo "Smoke object readiness verified ($stats)"
+		return 0
+	fi
+	echo "Smoke object readiness verification failed (reason=$reason $stats)" >&2
 	return 1
 }
 

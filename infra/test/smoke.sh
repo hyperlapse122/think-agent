@@ -33,6 +33,10 @@ case "$*" in
 		read_count=$(wc -l <"$MOCK_DIR/reads")
 		[[ $* == *"--max-time $((35 - 2 * (read_count - 1))) "* ]]
 		case ${READINESS:-ready} in
+			mixed|mixed_deadline)
+				if ((read_count <= 2)); then printf '\n412'; exit 0; fi
+				if [[ $READINESS == mixed_deadline ]] || ((read_count == 3)); then printf '{"release":"test-sha","readiness":"skew"}\n200'; exit 0; fi
+				;;
 			transient) if ((read_count <= ${SKEW_READS:-1})); then printf '{"release":"test-sha","readiness":"skew"}\n200'; exit 0; fi ;;
 			skew) printf '{"release":"test-sha","readiness":"skew"}\n200'; exit 0 ;;
 			worker) if ((read_count == 1)); then printf '\n412'; exit 0; fi ;;
@@ -220,6 +224,11 @@ expect_success() {
 		exit 1
 	fi
 	[[ $output == *'Primary search: ok.'* && $output != *'private detail'* && $output != *test-secret* ]]
+	local stats=${EXPECTED_READINESS:-"elapsed=0s attempts=1 worker_skew=0 object_skew=0"}
+	if [[ $output != *"Smoke object readiness verified ($stats)"* ]]; then
+		echo "$label should report $stats" >&2
+		exit 1
+	fi
 	local evidence='{"release":"test-sha","checks":{"checkpoints":"ok"}}'
 	if [[ $output != *"Checkpoint smoke: $evidence"* ]]; then
 		echo "$label should record a release-matched checkpoint pass" >&2
@@ -292,17 +301,22 @@ expect_failure 'Wrong webhook URL' "$(webhook_info 0 | jq '.result.url = "https:
 MOCK_MEMORY=disabled expect_failure 'Missing required memory binding' "$(webhook_info 0)" 'Worker dependency verification failed'
 MEMORY_ENABLED=false MOCK_MEMORY=disabled expect_success 'Explicitly disabled memory' "$(webhook_info 0)"
 healthy=$(webhook_info 0)
-for state in transient worker; do
-	READINESS=$state expect_success "$state" "$healthy"
-	[[ $(wc -l <"$MOCK_DIR/reads") == 2 && $(wc -l <"$attempts") == 1 ]]
-done
-READINESS=transient SKEW_READS=17 expect_success 'Ready on the last poll' "$healthy"
+READINESS=transient EXPECTED_READINESS='elapsed=2s attempts=2 worker_skew=0 object_skew=1' expect_success 'Object skew' "$healthy"
+[[ $(wc -l <"$MOCK_DIR/reads") == 2 && $(wc -l <"$attempts") == 1 ]]
+READINESS=worker EXPECTED_READINESS='elapsed=2s attempts=2 worker_skew=1 object_skew=0' expect_success 'Worker skew' "$healthy"
+[[ $(wc -l <"$MOCK_DIR/reads") == 2 && $(wc -l <"$attempts") == 1 ]]
+READINESS=mixed EXPECTED_READINESS='elapsed=6s attempts=4 worker_skew=2 object_skew=1' expect_success 'Mixed skew' "$healthy"
+[[ $(wc -l <"$MOCK_DIR/reads") == 4 && $(wc -l <"$attempts") == 1 ]]
+READINESS=transient SKEW_READS=17 EXPECTED_READINESS='elapsed=34s attempts=18 worker_skew=0 object_skew=17' expect_success 'Ready on the last poll' "$healthy"
 [[ $(wc -l <"$MOCK_DIR/reads") == 18 && $(wc -l <"$attempts") == 1 ]]
-for state in wrong extra multiple timeout transport 401 403 404 412 503 200 skew; do
+for state in wrong extra multiple timeout transport 401 403 404 412 503 200 skew mixed_deadline; do
 	count=1
 	elapsed=0
+	worker_skew=0
+	object_skew=0
 	case $state in
-		skew) reason=skew_deadline; count=18; elapsed=34 ;;
+		skew) reason=skew_deadline; count=18; elapsed=34; object_skew=18 ;;
+		mixed_deadline) reason=skew_deadline; count=18; elapsed=34; worker_skew=2; object_skew=16 ;;
 		timeout|transport) reason=transport ;;
 		401|403) reason=auth ;;
 		404) reason=http ;;
@@ -310,7 +324,7 @@ for state in wrong extra multiple timeout transport 401 403 404 412 503 200 skew
 		*) reason=malformed ;;
 	esac
 	READINESS=$state expect_failure "$state" "$healthy" \
-		"Smoke object readiness verification failed (reason=$reason elapsed=${elapsed}s attempts=$count)"
+		"Smoke object readiness verification failed (reason=$reason elapsed=${elapsed}s attempts=$count worker_skew=$worker_skew object_skew=$object_skew)"
 	[[ $(wc -l <"$MOCK_DIR/reads") == "$count" ]]
 	[[ ! -s $attempts && ! -s $checkpoint_attempts && ! -s $GITHUB_STEP_SUMMARY ]]
 done
