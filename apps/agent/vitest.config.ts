@@ -169,6 +169,23 @@ export default defineConfig({
 			},
 			{
 				plugins: [
+					worker(
+						true,
+						[secondBrain],
+						"false",
+						{ ...releaseModel, SECOND_BRAIN_CONTEXT_WORKSPACE: "release-fixture" },
+						provider("correction"),
+					),
+				],
+				test: {
+					name: "memory-correction",
+					include: ["test/memory-correction.test.ts"],
+					env: liveEnv,
+					sequence: { groupOrder: 2 },
+				},
+			},
+			{
+				plugins: [
 					worker("test/memory-off.config.ts", [], "false", {
 						OWNER_CLIENT_SECRET: "",
 						ASSISTANT_FALLBACK_MODEL: "@cf/test/fallback",

@@ -2,9 +2,15 @@ import { parseJsonEventStream } from "ai";
 import { z } from "zod";
 
 export const choiceModel = "claude-sonnet-5-6";
+export const correctionLimits = [
+	{ maxInput: 13_000, maxOutput: 224 },
+	{ maxInput: 13_300, maxOutput: 32 },
+	{ maxInput: 13_000, maxOutput: 32 },
+] as const;
 export const releaseLimits = {
 	toolChoice: { maxInput: 11_600, maxCalls: 6 },
 	memory: { maxInput: 13_000, maxCalls: 2 },
+	correction: { maxInput: 13_300, maxCalls: correctionLimits.length },
 } as const;
 export type ReleaseProfile = keyof typeof releaseLimits;
 export const maxOutput = 512;
@@ -59,8 +65,13 @@ export function createReleaseLedger(limit = releaseBudget) {
 	let committed = 0;
 	let pending = false;
 	return {
-		reserve(profile: ReleaseProfile, outputLimit: number) {
-			const reserved = releaseLimits[profile].maxInput * rates.write + outputLimit * rates.output;
+		reserve(
+			profile: ReleaseProfile,
+			outputLimit: number,
+			inputLimit = releaseLimits[profile].maxInput,
+		) {
+			const inputRate = profile === "correction" ? rates.input : rates.write;
+			const reserved = inputLimit * inputRate + outputLimit * rates.output;
 			if (pending) {
 				return "busy";
 			}
@@ -166,11 +177,15 @@ async function generationCost(stream: ReadableStream<Uint8Array>) {
 	return Number.isSafeInteger(cost) ? cost : null;
 }
 
-export function parseChoiceRequest(body: string) {
+export function parseChoiceRequest(body: string, cache = true) {
 	return choiceRequest.parse(
-		JSON.parse(body, (key, value: unknown) =>
-			key === "cache_control" ? cacheControl.parse(value) : value,
-		),
+		JSON.parse(body, (key, value: unknown) => {
+			if (key !== "cache_control") {
+				return value;
+			}
+			const control = cacheControl.parse(value);
+			return cache ? control : undefined;
+		}),
 	);
 }
 
@@ -208,7 +223,12 @@ export function releaseProvider(
 			return report(400);
 		}
 		try {
-			const payload = parseChoiceRequest(body);
+			const payload = parseChoiceRequest(body, profile !== "correction");
+			const correction = profile === "correction" ? correctionLimits[calls - 1] : undefined;
+			const inputLimit = correction?.maxInput ?? maxInput;
+			if (correction) {
+				payload.max_tokens = Math.min(payload.max_tokens, correction.maxOutput);
+			}
 			const headers = new Headers({
 				"content-type": "application/json",
 				"anthropic-version": wire.headers.get("anthropic-version") ?? "2023-06-01",
@@ -229,7 +249,7 @@ export function releaseProvider(
 				});
 			const { model, messages, tools, tool_choice, system, thinking } = payload;
 			const input = { model, messages, tools, tool_choice, system, thinking };
-			const settle = ledger.reserve(profile, payload.max_tokens);
+			const settle = ledger.reserve(profile, payload.max_tokens, inputLimit);
 			if (typeof settle === "string") {
 				stage = "budget";
 				return report(settle === "busy" ? 429 : 413);
@@ -246,7 +266,7 @@ export function releaseProvider(
 					return report(502);
 				}
 				counted = tokenCount.parse(await count.json()).input_tokens;
-				if (counted > maxInput) {
+				if (counted > inputLimit) {
 					stage = "budget";
 					return report(413);
 				}

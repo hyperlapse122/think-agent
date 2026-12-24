@@ -44,12 +44,18 @@ jobs:
           rows=$(infra/scripts/tool-choice.sh) || status=$?
           printf '%s\n' "$rows"
           if ! jq -e '
-            (map(.scenario) | sort) == ["control-1", "control-2", "memory-isolation", "memory-recall", "page-1", "page-2"] and
+            (map(.scenario) | sort) == ["control-1", "control-2", "memory-correction", "memory-isolation", "memory-recall", "page-1", "page-2"] and
             all(.[]; .verdict == "pass") and
-            all(.[] | select(.scenario | startswith("memory-"));
+            all(.[] | select(.scenario | IN("memory-recall", "memory-isolation"));
               .requests == 1 and .recalled == (.scenario == "memory-recall") and
               (.provider | length == 1 and all(.[];
                 .stage == "generation" and .http == 200 and (.spend.committed | type == "number") and
+                .spend.committed <= 210000000))) and
+            all(.[] | select(.scenario == "memory-correction");
+              .requests == 3 and
+              (.provider | map(.spend.reserved) == [28240000, 26920000, 26320000] and all(.[];
+                .stage == "generation" and .http == 200 and
+                (.spend.actual | type == "number") and .spend.actual <= .spend.reserved and
                 .spend.committed <= 210000000)))
           ' <<<"$rows" >/dev/null; then
             status=1

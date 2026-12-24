@@ -446,3 +446,72 @@ it.each([0, -1])(
 		await response.body?.cancel();
 	},
 );
+
+it.each([0, 161_801])(
+	"bounds three cold correction generations after the recorded release spend plus %i nanodollars",
+	async (extra) => {
+		const counts = [13_000, 13_300, 13_000];
+		const caps = [224, 32, 32];
+		let countCalls = 0;
+		const generate = vi.fn((body: string) => {
+			expect(body).not.toContain("cache_control");
+			const payload: { max_tokens: number } = JSON.parse(body);
+			const step = countCalls - 1;
+			expect(payload.max_tokens).toBe(caps[step]);
+			return sse(
+				{
+					...streamStart,
+					message: {
+						model: choiceModel,
+						usage: {
+							input_tokens: counts[step],
+							cache_creation_input_tokens: 0,
+							cache_read_input_tokens: 0,
+						},
+					},
+				},
+				{ ...streamDelta, usage: { output_tokens: caps[step] } },
+				streamStop,
+			);
+		});
+		vi.stubGlobal("fetch", async (url: string, init: { body: string }) =>
+			url.endsWith("/count_tokens")
+				? Response.json({ input_tokens: counts[countCalls++] })
+				: generate(init.body),
+		);
+		const ledger = createReleaseLedger();
+		for (const actual of [27_425_500, 2_646_900, 26_910_500, 2_753_400, 2_281_200, 2_252_200]) {
+			const settle = ledger.reserve("toolChoice", maxOutput);
+			if (typeof settle !== "function") {
+				throw new Error(settle);
+			}
+			settle(actual);
+		}
+		for (const actual of [32_200_500 + extra, 31_888_000]) {
+			const settle = ledger.reserve("memory", maxOutput);
+			if (typeof settle !== "function") {
+				throw new Error(settle);
+			}
+			settle(actual);
+		}
+		const correct = releaseProvider("fixture-only", ledger, "correction");
+		const cached = {
+			...modelRequest,
+			system: [{ ...modelRequest.system[0], cache_control: { type: "ephemeral" } }],
+		};
+		for (const [step, reserved] of [28_240_000, 26_920_000, 26_320_000].entries()) {
+			const response = await correct(request(cached));
+			if (extra && step === 2) {
+				expect(response.status).toBe(413);
+				expect(response.headers.get("x-choice-stage")).toBe("budget");
+			} else {
+				expect(response.status).toBe(200);
+				expect(spend(response)).toMatchObject({ reserved, actual: reserved });
+				await response.body?.cancel();
+			}
+		}
+		expect((await correct(request(cached))).status).toBe(400);
+		expect(countCalls).toBe(extra ? 2 : 3);
+		expect(generate).toHaveBeenCalledTimes(extra ? 2 : 3);
+	},
+);
