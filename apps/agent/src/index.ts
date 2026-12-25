@@ -3,6 +3,7 @@ import { CLIENT_PATH, clientSocket } from "./client.ts";
 import { EVENT_PATH, eventWebhook } from "./events.ts";
 import { FALLBACK_CANARY_PATH, fallbackCanaryCheck } from "./fallback-canary.ts";
 import { MCP_GRANT_SMOKE } from "./mcp-grant-smoke.ts";
+import { GOAL_COMMAND } from "./owner-goals.ts";
 import { CLIENT_METADATA_PATH, clientMetadataDocument, MCP_CALLBACK_PATH } from "./mcp-oauth.ts";
 import { mediaUpdate } from "./owner-media.ts";
 import { SMOKE_PATH, smokeCheck } from "./smoke.ts";
@@ -112,8 +113,8 @@ export default {
 			const assistant = await getAgentByName(ctx.exports.Assistant, "main");
 			const menu = press.data.startsWith("menu:");
 			const result = menu
-				? await assistant.menuPress(press.data, origin)
-				: await assistant.ownerPress(press.data);
+				? await assistant.menuPress(press.data, origin, press.updateId)
+				: await assistant.ownerPress(press.data, press.updateId);
 			const text = typeof result === "string" ? result : result?.text;
 			const keepMessage = typeof result === "object" && "keepMessage" in result;
 			if (result && press.messageId && !keepMessage && (menu || !text?.includes("no longer"))) {
@@ -145,8 +146,10 @@ export default {
 				origin,
 				route.message,
 				route.capabilityInput !== undefined,
+				route.telegram,
 			);
 			if (reply !== undefined) {
+				const goal = GOAL_COMMAND.test(route.input ?? "");
 				const { text, buttons, transcript } =
 					typeof reply === "string" ? { text: reply, buttons: undefined } : reply;
 				const outcome = await sendMessage(env, text, {
@@ -154,7 +157,8 @@ export default {
 					kind: transcript ? "transcript" : "command",
 					disablePreview: true,
 				});
-				if (outcome !== "sent" && !transcript) {
+				// Goal details belong to the current generation, so don't queue them for later delivery.
+				if (outcome !== "sent" && !transcript && !goal) {
 					await assistant.failedReply(route.message, reply, outcome);
 				}
 				return Response.json(

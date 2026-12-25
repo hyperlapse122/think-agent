@@ -20,6 +20,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/context` | Shows retained context usage for the open conversation |
 | `/compact` | Summarizes older messages in the open conversation |
 | `/tasks` | See [Task lists](#task-lists) |
+| `/goal` | See [Conversation goals](#conversation-goals) |
 | `/deliveries` | Lists failed and uncertain messages. Add `resend ID` or `dismiss ID` |
 | `/approvals` | Lists open approvals. Add `approve ID` or `reject ID` |
 | `/web_tools` | Shows or changes [web search and fetch settings](#web-search-and-fetch) |
@@ -224,7 +225,7 @@ The agent starts in the conversation `main`. Each conversation has its own messa
 | --- | --- |
 | `/resume` | Lists the conversations and when you last used each |
 | `/new [NAME]` | Starts a new conversation. Use `/resume NAME` to reopen one. A name is one word |
-| `/reset [NAME]` | Asks you to confirm deletion of the messages and task list. Also drops unfinished work |
+| `/reset [NAME]` | Asks you to confirm deletion of the messages, task list, and saved goals. Also drops unfinished work |
 | `/export [NAME]` | Sends the messages as a Markdown file |
 | `/search TEXT` | Finds saved text across conversations |
 | `/tasks` | Shows progress on the open conversation's task list |
@@ -270,6 +271,24 @@ A successful reply gives the estimated history tokens before and after compactio
 ### Task lists
 
 Ask the agent to keep a checklist or task list for multi-step work. In Korean, use `작업 목록` or `체크리스트`. The agent can update an open list when you ask it to continue. Use `/tasks` at any time to see which items are pending, in progress, or done.
+
+## Conversation goals
+
+Type these commands in the private owner chat. They use the currently open conversation.
+
+| Command | Result |
+| --- | --- |
+| `/goal` | Shows command syntax |
+| `/goal create 3 12000 \| Check inventory \| Verify every row against the count sheet` | Saves a goal with a cap of 3 runs and 12,000 tokens, and returns its ID |
+| `/goal list` | Lists saved goals, newest first |
+| `/goal status ID` | Shows the objective, completion criteria, status, budget usage, and latest progress |
+| `/goal cancel ID` | Shows the confirmation command. Send `/goal cancel ID confirm` to cancel |
+
+Use whole numbers from 1 to 20 for the run cap and 1 to 1,000,000 for the token cap. Write the objective and completion criteria on one line each with 1 to 500 characters per field. Use `|` only to separate the fields. Each conversation can hold 20 goals, including cancelled goals.
+
+Saved goals stay **Pending** until execution is available. Goal commands make no model calls. The bot rejects forwarded, replayed, out-of-order, and over-ten-minute-old goal commands. If a reply goes missing, check `/goal list` or `/goal status ID` in that conversation. Goal replies are omitted from `/deliveries`.
+
+Reset and conversation retention deletion remove that conversation's saved goals. Reusing its name starts a new goal list.
 
 Each conversation has one list, with up to 12 items of 160 characters each. Finished items stay visible until you ask the agent to replace or clear the list. The list survives restarts and conversation summaries. A reset or retention deletion clears it.
 

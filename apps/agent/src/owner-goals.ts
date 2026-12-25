@@ -1,0 +1,163 @@
+import { GoalLedger } from "./goal-ledger.ts";
+import type { Goal } from "./goal-ledger.ts";
+
+const MAX_GOALS = 20;
+const MAX_TEXT = 500;
+const MAX_RUNS = 20;
+const MAX_TOKENS = 1_000_000;
+export const GOAL_COMMAND = /^\/goal(?:@\w+)?(?=\s|$)/iu;
+export const GOAL_MAX_AGE_MS = 10 * 60_000;
+const UPDATE_WINDOW_MS = 24 * 60 * 60_000;
+const UPDATE_CURSOR = "owner-goal:update-cursor";
+export const GOAL_STALE = "This /goal request was already handled or expired. Send a new command.";
+export const GOAL_PRIVATE = "Type /goal in your private chat.";
+const BUDGET_HELP = `Use 1–${MAX_RUNS} runs and 1–${MAX_TOKENS.toLocaleString("en-US")} tokens.`;
+const TEXT_HELP = `Objective and completion criteria each need one line of 1–${MAX_TEXT} characters.`;
+
+export const GOAL_HELP = [
+	"/goal create RUNS TOKENS | OBJECTIVE | COMPLETION CRITERIA",
+	"/goal list",
+	"/goal status ID",
+	"/goal cancel ID",
+	BUDGET_HELP,
+	TEXT_HELP,
+	"New goals stay pending until goal execution is available.",
+].join("\n");
+
+const STOP_LABELS = {
+	criteria_met: "Completed",
+	cancelled: "Cancelled",
+	failed: "Stopped · Run failed",
+	run_limit: "Stopped · Run cap reached",
+	token_limit: "Stopped · Token cap reached",
+} satisfies Record<NonNullable<Goal["reason"]>, string>;
+
+function status(goal: Goal) {
+	if (goal.reason) {
+		return STOP_LABELS[goal.reason];
+	}
+	if (goal.activeOccurrence) {
+		return "Running";
+	}
+	return goal.runs ? "Open · Between runs" : "Pending · Execution has not started";
+}
+
+function cap(text: string | undefined, max: number) {
+	const value = Number(text);
+	return text && /^[1-9]\d*$/u.test(text) && value <= max ? value : undefined;
+}
+
+function goalText(text: string | undefined): text is string {
+	return (
+		!!text &&
+		text.length <= MAX_TEXT &&
+		text.isWellFormed() &&
+		!/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(text)
+	);
+}
+
+export function goalScope(conversation: string, epoch: string) {
+	return JSON.stringify([conversation, epoch]);
+}
+
+export class OwnerGoals {
+	readonly ledger: GoalLedger;
+
+	constructor(
+		private storage: DurableObjectStorage,
+		private containsCredential: (text: string) => boolean,
+	) {
+		this.ledger = new GoalLedger(storage);
+	}
+
+	/** Telegram can restart its update sequence after a week without updates. */
+	observe(updateId: number | undefined, now = Date.now()) {
+		if (updateId === undefined || !Number.isSafeInteger(updateId) || updateId <= 0) {
+			return false;
+		}
+		const { kv } = this.storage;
+		const last = kv.get<{ id: number; received: number }>(UPDATE_CURSOR);
+		if (last && now - last.received < UPDATE_WINDOW_MS && updateId <= last.id) {
+			return false;
+		}
+		kv.put(UPDATE_CURSOR, { id: updateId, received: now });
+		return true;
+	}
+
+	command(text: string, conversation: string, messageId: number) {
+		const args = text.replace(GOAL_COMMAND, "").trim();
+		const [action] = args.split(/\s+/u, 1);
+		if (action === "create") {
+			return this.create(args, conversation, messageId);
+		}
+		if (args === "list") {
+			const goals = this.ledger.list(conversation, MAX_GOALS);
+			return goals.length
+				? goals
+						.map(({ id, ...goal }) => {
+							const objective = goal.objective ?? goal.criteria;
+							const preview =
+								objective.length > 65 ? objective.slice(0, 65).toWellFormed() + "…" : objective;
+							return `${id} · ${status(goal)}\n${preview}`;
+						})
+						.join("\n\n")
+				: "No goals in this conversation. Send /goal to see how to create one.";
+		}
+		const request = /^(status|cancel)\s+(g-[1-9]\d{0,15})(?:\s+(confirm))?$/u.exec(args);
+		if (!request || (request[1] === "status" && request[3])) {
+			return GOAL_HELP;
+		}
+		const [, verb, id, confirm] = request;
+		const scope = { id, conversation };
+		const goal = this.ledger.get(scope);
+		if (!goal) {
+			return `No goal ${id} in this conversation. See /goal list.`;
+		}
+		if (verb === "status") {
+			return [
+				`${id} · ${status(goal)}`,
+				...(goal.objective ? [`Objective\n${goal.objective}`] : []),
+				`Completion criteria\n${goal.criteria}`,
+				`Runs ${goal.runs} / ${goal.runLimit}`,
+				`Tokens ${goal.tokens} / ${goal.tokenLimit}`,
+				goal.progress ? `Latest progress\n${goal.progress}` : "No progress yet.",
+			].join("\n");
+		}
+		if (goal.reason) {
+			return `${id} · ${status(goal)}`;
+		}
+		if (!confirm) {
+			return `Cancel ${id}? The goal will stay in /goal list as cancelled. Send /goal cancel ${id} confirm to cancel it.`;
+		}
+		this.ledger.cancel(scope);
+		return `Cancelled ${id}.`;
+	}
+
+	private create(args: string, conversation: string, messageId: number) {
+		if (args.length > MAX_TEXT * 2 + 100) {
+			return TEXT_HELP;
+		}
+		const [caps, objective, criteria, extra] = args.split("|", 4).map((part) => part.trim());
+		const [, runs, tokens, extraCap] = caps.split(/\s+/u, 4);
+		if (criteria === undefined || extra !== undefined || extraCap) {
+			return GOAL_HELP;
+		}
+		const runLimit = cap(runs, MAX_RUNS);
+		const tokenLimit = cap(tokens, MAX_TOKENS);
+		if (!runLimit || !tokenLimit) {
+			return BUDGET_HELP;
+		}
+		if (!goalText(objective) || !goalText(criteria)) {
+			return TEXT_HELP;
+		}
+		if (this.containsCredential(objective) || this.containsCredential(criteria)) {
+			return "Remove credentials from the objective and completion criteria, then send /goal create again.";
+		}
+		if (this.ledger.list(conversation, MAX_GOALS).length >= MAX_GOALS) {
+			return `This conversation already has ${MAX_GOALS} saved goals. Use /new to start another conversation.`;
+		}
+		const id = `g-${messageId}`;
+		this.ledger.create({ conversation, id }, { objective, criteria, runLimit, tokenLimit });
+		return `Saved ${id}. Pending until goal execution is available.\nSee /goal status ${id}.`;
+	}
+}

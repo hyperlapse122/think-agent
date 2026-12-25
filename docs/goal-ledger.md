@@ -10,9 +10,11 @@ guards, model accounting and tool permissions.
    token charges. A goal with budget left can accept a new occurrence.
 2. Derive the conversation scope from authenticated routing. Use a stable ID
    for the lifetime of the conversation, including a generation if the name
-   can be reused. Cancel old goals before resetting or deleting that scope.
-   `create` fixes the criteria and both budgets. Replaying the same definition
-   is safe. A terminal goal stays in storage to reject old requests.
+   can be reused. The Telegram owner commands key goals by conversation name
+   and reset epoch, and remove the old generation's ledger atomically with
+   respect to ledger readers before resetting or deleting the conversation.
+   `create` fixes the objective, criteria and both budgets. Replaying the same
+   definition is safe. A terminal goal stays in storage for that generation.
 3. Give each logical run a stable occurrence ID and reuse it on delivery or
    callback retries. Dispatch only on `claim(...) === "claimed"`, after the
    claim is durably committed and with the existing execution permissions.
@@ -38,5 +40,7 @@ guards, model accounting and tool permissions.
 The ledger stores claims and stop reasons. A caller owns dispatch, cancellation
 of in-flight work, evaluation of the completion criteria and reporting. The
 ledger cannot retract an external call already dispatched. Goal and occurrence
-records carry no expiry. Any future retention policy must preserve replay
-protection for old requests.
+records carry no time-based expiry. Retiring a conversation generation removes
+its rows. Future executors must verify the generation before dispatching or
+reporting old work. See [Conversation goals](operations.md#conversation-goals)
+for the owner commands and limits.

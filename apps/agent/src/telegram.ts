@@ -1,13 +1,16 @@
 import type { MessengerDefinition } from "@cloudflare/think/messengers";
 import { routeOwnerMessage } from "@h82/channels";
 import { z } from "zod";
+import { GOAL_COMMAND } from "./owner-goals.ts";
 
 export const TELEGRAM_WEBHOOK_PATH = "/messengers/telegram/webhook";
 
 const updateSchema = z.looseObject({
+	update_id: z.number().optional(),
 	message: z
 		.looseObject({
 			message_id: z.number(),
+			date: z.number().optional(),
 			text: z.string().optional(),
 			caption: z.string().optional(),
 			from: z.looseObject({ id: z.number() }).optional(),
@@ -32,6 +35,7 @@ export async function secretsMatch(given: string, secret: string): Promise<boole
 }
 
 const callbackSchema = z.looseObject({
+	update_id: z.number().optional(),
 	callback_query: z.looseObject({
 		id: z.string(),
 		data: z.string(),
@@ -51,12 +55,12 @@ export function ownerPress(update: unknown, ownerId: string) {
 	}
 	const { id, data, from, message } = press.data.callback_query;
 	return from.id.toString() === ownerId && message.chat.type === "private"
-		? { id, data, messageId: message.message_id }
+		? { id, data, messageId: message.message_id, updateId: press.data.update_id }
 		: undefined;
 }
 
 export function ownerMessage(update: unknown, ownerId: string) {
-	const { message } = updateSchema.parse(update);
+	const { message, update_id: updateId } = updateSchema.parse(update);
 	if (!message) {
 		return;
 	}
@@ -75,8 +79,11 @@ export function ownerMessage(update: unknown, ownerId: string) {
 	const text = message.text?.trim();
 	return {
 		...route,
-		input: text,
+		input:
+			text ??
+			(GOAL_COMMAND.test(message.caption?.trim() ?? "") ? message.caption?.trim() : undefined),
 		capabilityInput: !("forward_origin" in message || "forward_date" in message) ? text : undefined,
+		telegram: { updateId, sentAt: message.date },
 		// As Think's Telegram adapter names it.
 		message: `${message.chat.id}:${message.message_id}`,
 	};

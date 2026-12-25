@@ -164,6 +164,7 @@ export default defineConfig({
 						"test/status.test.ts",
 						"test/run-guardrails.test.ts",
 						"test/goal-ledger.test.ts",
+						"test/owner-goals.test.ts",
 						"test/doctor.test.ts",
 						"test/approvals.test.ts",
 						"test/conversations.test.ts",

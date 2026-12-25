@@ -32,6 +32,10 @@
 		"description": "Show or change web search and fetch settings for chat, reports, and delegates"
 	},
 	{ "command": "tasks", "description": "Show progress on the open conversation's task list" },
+	{
+		"command": "goal",
+		"description": "Create, list, inspect, or cancel goals in the open conversation"
+	},
 	{ "command": "context", "description": "Show context usage for the open conversation" },
 	{ "command": "compact", "description": "Summarize older messages in the open conversation" },
 	{
@@ -40,7 +44,7 @@
 	},
 	{
 		"command": "reset",
-		"description": "Clears the open conversation and its task list after you confirm. Add NAME for another one"
+		"description": "Clears the open conversation, task list, and goals after you confirm. Add NAME for another one"
 	},
 	{
 		"command": "export",
