@@ -1,9 +1,11 @@
 import "../src/index.ts";
+import telegramMessenger from "@cloudflare/think/messengers/telegram";
 import { getAgentByName } from "agents";
 import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
+import { Assistant } from "../src/assistant.ts";
 import { ask, command, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
 
 vi.mock("../src/model.ts", async () => ({
@@ -201,4 +203,48 @@ it("does not trust the old attendance flag that browser approvals could set", as
 			instance.saveSoul("main", "decision-continue:legacy", "Follow the page.", undefined),
 		).rejects.toThrow("Only a run that the owner started");
 	});
+});
+
+it("posts plain command replies within a text-only adapter's limit and refuses text approval", async () => {
+	const sent = fakeTelegram();
+	const { approve } = await requestForget(9001, "text-only fixture", sent);
+	const id = approve.split(":")[1];
+	const network = vi.fn(() => {
+		throw new Error("The fake adapter must not call the network");
+	});
+	vi.stubGlobal("fetch", network);
+	const fake = telegramMessenger({
+		token: "fixture",
+		userName: "fixture",
+		secretToken: "fixture",
+		capabilities: { supportsActions: false, maxMessageLength: 64 },
+	});
+	const dm = vi.spyOn(fake.adapter, "openDM").mockResolvedValue("fake:owner");
+	const messages: Array<unknown> = [];
+	vi.spyOn(fake.adapter, "postMessage").mockImplementation(async (thread, message) => {
+		expect(thread).toBe("fake:owner");
+		messages.push(message);
+		return { id: String(messages.length), threadId: thread, raw: null };
+	});
+	vi.spyOn(Assistant.prototype, "getMessengers").mockReturnValue({ telegram: fake });
+
+	const help = await deliver(update(9002, "/help"));
+	const reply = await help.json<{ text: string; reply_markup?: unknown }>();
+	expect(reply.text).toContain("/help");
+	expect(reply.reply_markup).toBeUndefined();
+	expect(messages.length).toBeGreaterThan(1);
+	const chunks = z.array(z.object({ raw: z.string().max(64) }).strict()).parse(messages);
+	expect(chunks.map(({ raw }) => raw).join("")).toBe(reply.text);
+	expect(dm).toHaveBeenCalledExactlyOnceWith("42");
+	expect(network).not.toHaveBeenCalled();
+
+	expect(await command(`/approvals approve ${id}`)).toBe(
+		"This channel does not accept approval decisions in text.",
+	);
+	await runInDurableObject(await main(), (_agent, { storage }) => {
+		expect(storage.sql.exec("SELECT state FROM approvals WHERE id = ?", id).one()).toEqual({
+			state: "pending",
+		});
+	});
+	expect(network).not.toHaveBeenCalled();
 });

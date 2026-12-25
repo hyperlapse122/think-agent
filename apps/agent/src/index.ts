@@ -3,7 +3,6 @@ import { CLIENT_PATH, clientSocket } from "./client.ts";
 import { EVENT_PATH, eventWebhook } from "./events.ts";
 import { FALLBACK_CANARY_PATH, fallbackCanaryCheck } from "./fallback-canary.ts";
 import { MCP_GRANT_SMOKE } from "./mcp-grant-smoke.ts";
-import { GOAL_COMMAND } from "./owner-goals.ts";
 import { CLIENT_METADATA_PATH, clientMetadataDocument, MCP_CALLBACK_PATH } from "./mcp-oauth.ts";
 import { mediaUpdate } from "./owner-media.ts";
 import { SMOKE_PATH, smokeCheck } from "./smoke.ts";
@@ -147,7 +146,7 @@ export default {
 		}
 		const assistant = await getAgentByName(ctx.exports.Assistant, route.session);
 		try {
-			const reply = await assistant.ownerInput(
+			const reply = await assistant.replyToOwnerInput(
 				route.input,
 				origin,
 				route.message,
@@ -155,18 +154,7 @@ export default {
 				route.telegram,
 			);
 			if (reply !== undefined) {
-				const goal = GOAL_COMMAND.test(route.input ?? "");
-				const { text, buttons, transcript } =
-					typeof reply === "string" ? { text: reply, buttons: undefined } : reply;
-				const outcome = await sendMessage(env, text, {
-					buttons,
-					kind: transcript ? "transcript" : "command",
-					disablePreview: true,
-				});
-				// Goal details belong to the current generation, so don't queue them for later delivery.
-				if (outcome !== "sent" && !transcript && !goal) {
-					await assistant.failedReply(route.message, reply, outcome);
-				}
+				const { text, buttons } = reply;
 				return Response.json(
 					{
 						chat_id: env.TELEGRAM_OWNER_ID,

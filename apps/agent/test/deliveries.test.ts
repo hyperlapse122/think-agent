@@ -3,6 +3,7 @@ import { getAgentByName } from "agents";
 import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
+import { Assistant } from "../src/assistant.ts";
 import { Deliveries } from "../src/deliveries.ts";
 import type { Outgoing } from "../src/deliveries.ts";
 import { deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
@@ -459,6 +460,53 @@ it("falls back only after Telegram rejects a rich message", async () => {
 		expect(await stateOf("rich-fallback")).toMatchObject({ state: "sent" }),
 	);
 	expect(methods).toEqual(["sendRichMessage", "sendMessage"]);
+});
+
+it("sends command parts in order and retains only the uncertain suffix for manual recovery", async () => {
+	const prefix = "a".repeat(3999);
+	const suffix = "🙂 Next page";
+	const buttons = [[{ text: "Next", callback_data: "menu:fixture:1" }]];
+	vi.spyOn(Assistant.prototype, "ownerInput").mockResolvedValue({ text: prefix + suffix, buttons });
+	const requests: Array<{ method?: string; body: unknown }> = [];
+	vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+		const request = new Request(input, init);
+		requests.push({
+			method: new URL(request.url).pathname.split("/").at(-1),
+			body: await request.json(),
+		});
+		return requests.length === 1
+			? rejected(400)
+			: requests.length === 2
+				? accepted()
+				: rejected(502);
+	});
+
+	const response = await deliver(update(811, "/help"));
+	expect(response.status).toBe(200);
+	expect(await response.json()).toEqual({
+		chat_id: "42",
+		text: prefix + suffix,
+		reply_markup: { inline_keyboard: buttons },
+	});
+	expect(requests.map(({ method }) => method)).toEqual([
+		"sendRichMessage",
+		"sendMessage",
+		"sendRichMessage",
+	]);
+	expect(requests[0]?.body).not.toHaveProperty("reply_markup");
+	expect(requests[1]?.body).toEqual({
+		chat_id: "42",
+		link_preview_options: { is_disabled: true },
+		text: prefix,
+	});
+	expect(requests[2]?.body).toMatchObject({
+		rich_message: { blocks: [{ type: "paragraph", text: [suffix] }] },
+		reply_markup: { inline_keyboard: buttons },
+	});
+	expect(await stateOf("command:42:811")).toMatchObject({
+		state: "uncertain",
+		parts: JSON.stringify([suffix]),
+	});
 });
 
 it("keeps fenced code together and blocks remote media in model output", async () => {
