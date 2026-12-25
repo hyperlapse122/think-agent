@@ -781,6 +781,7 @@ export class Assistant extends Chat implements Hub {
 			this.skills,
 			terms,
 			authorize,
+			key,
 		);
 	}
 

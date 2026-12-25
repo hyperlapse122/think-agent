@@ -2,6 +2,8 @@ import "../src/index.ts";
 import { getAgentByName } from "agents";
 import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
+import { scheduleTerms } from "../src/schedule-action.ts";
+import { isReminder } from "../src/reminders.ts";
 import { expect, it, vi } from "vite-plus/test";
 import {
 	ask,
@@ -296,3 +298,161 @@ it("recovers a saved approval whose decision wake was interrupted", async () => 
 	const job = /recurring-[a-f0-9]+/u.exec(reports)?.[0];
 	expect(await command(`/reminders cancel ${job}`)).toContain("Cancelled");
 });
+
+it("recovers an approved local schedule interrupted after saving its job", async () => {
+	const sent = fakeTelegram();
+	const input = { ...proposal, text: "Interrupted wall-clock creation", mode: "report" };
+	const request = "Schedule a recurring interruption report";
+	const answer = "Interruption report proposal";
+	model.respond = (prompt) => {
+		const turn = prompt.slice(prompt.lastIndexOf('"role":"user"'));
+		if (turn.includes(request)) {
+			return turn.includes('"toolName":"schedule_reminder"')
+				? answer
+				: { toolName: "schedule_reminder", input };
+		}
+	};
+	try {
+		await ask(260, request, sent, answer);
+		await vi.waitFor(() => expect(sent.join()).toContain("Confirm reminder or report schedule"), {
+			timeout: 8000,
+		});
+	} finally {
+		model.respond = undefined;
+	}
+	const parked = await runInDurableObject(await main(), async (agent) =>
+		(await agent.pendingApprovals()).find(
+			({ descriptor }) => descriptor.action === "schedule_reminder",
+		),
+	);
+	if (!parked) {
+		throw new Error("No pending schedule");
+	}
+	const terms = scheduleTerms.parse(parked.descriptor.input);
+	const run = parked.descriptor.requestId;
+	try {
+		await runInDurableObject(await main(), async (agent, { storage }) => {
+			// The owner decision has committed. The scheduler wake is interrupted inside the action.
+			storage.sql.exec(
+				"UPDATE approvals SET state = 'approved' WHERE execution = ?",
+				parked.executionId,
+			);
+			vi.spyOn(agent, "internal_reconcileScheduledTasks").mockRejectedValueOnce(
+				new Error("Interrupted after job write"),
+			);
+			await expect(
+				agent.dispatchSchedule("main", run, terms, new AbortController().signal),
+			).rejects.toThrow("Interrupted after job write");
+		});
+		const id = await findJob(input.text);
+		expect(id).toBeDefined();
+		await abortAllDurableObjects();
+		const replay = await runInDurableObject(await main(), (agent) =>
+			agent.dispatchSchedule("main", run, terms, new AbortController().signal),
+		);
+		expect(replay).toMatchObject({ id });
+		expect((await command("/reminders")).match(/Interrupted wall-clock creation/gu)).toHaveLength(
+			1,
+		);
+
+		expect(await command(`/reminders reschedule ${id} every weekday at 10:00`)).toContain(
+			"Rescheduled",
+		);
+		expect(
+			await runInDurableObject(await main(), (agent) =>
+				agent.dispatchSchedule("main", run, terms, new AbortController().signal),
+			),
+		).toMatchObject({ id, schedule: "every weekday at 10:00" });
+
+		const newJob = await runInDurableObject(await main(), (agent) =>
+			agent.dispatchSchedule(
+				"main",
+				"client:independent-schedule",
+				{ ...terms, direct: true },
+				new AbortController().signal,
+			),
+		);
+		expect(newJob).toHaveProperty("id");
+		expect(newJob).not.toMatchObject({ id });
+		expect(await command(`/reminders cancel ${id}`)).toContain("Cancelled");
+		expect(
+			await runInDurableObject(await main(), (agent) =>
+				agent.dispatchSchedule("main", run, terms, new AbortController().signal),
+			),
+		).toHaveProperty("error");
+		expect((await command("/reminders")).match(/Interrupted wall-clock creation/gu)).toHaveLength(
+			1,
+		);
+	} finally {
+		const rows = (await command("/reminders")).split("\n\n");
+		for (const row of rows) {
+			if (row.includes(input.text)) {
+				const id = row.split(" · ")[0];
+				await command(`/reminders cancel ${id}`);
+			}
+		}
+	}
+});
+
+it.each(["cron", "once"] as const)(
+	"fences a %s schedule interrupted after the SDK enqueues it",
+	async (kind) => {
+		fakeTelegram();
+		const run = `client:interrupted-${kind}-creation`;
+		const input = {
+			mode: "message" as const,
+			when: kind === "cron" ? "0 0 1 1 *" : new Date(Date.now() + 86_400_000).toISOString(),
+			text: `Interrupted ${kind} creation`,
+		};
+		const matching = async () =>
+			runInDurableObject(await main(), async (agent) =>
+				(await agent.listSchedules())
+					.filter((entry) => isReminder(entry) && entry.payload.text === input.text)
+					.map((entry) => entry.id),
+			);
+		const terms = await runInDurableObject(await main(), (agent) =>
+			agent.prepareSchedule("main", run, input, true),
+		);
+		const dispatch = () =>
+			main().then((stub) =>
+				runInDurableObject(stub, (agent) =>
+					agent.dispatchSchedule("main", run, terms, new AbortController().signal),
+				),
+			);
+		try {
+			await runInDurableObject(await main(), async (agent) => {
+				const schedule = agent.schedule.bind(agent);
+				const fault = vi.spyOn(agent, "schedule").mockImplementationOnce(async (...args) => {
+					await schedule(...args);
+					throw new Error("Interrupted after SDK enqueue");
+				});
+				try {
+					const result = agent.dispatchSchedule("main", run, terms, new AbortController().signal);
+					if (kind === "cron") {
+						expect(await result).toHaveProperty("error");
+					} else {
+						await expect(result).rejects.toThrow("Interrupted after SDK enqueue");
+					}
+				} finally {
+					fault.mockRestore();
+				}
+			});
+			const recorded = await matching();
+			expect(recorded).toHaveLength(1);
+			const [id] = recorded;
+			await abortAllDurableObjects();
+			if (kind === "cron") {
+				expect(await command(`/reminders reschedule ${id} 0 0 2 1 *`)).toContain("Rescheduled");
+				expect(await dispatch()).toMatchObject({ id, cron: "0 0 2 1 *" });
+				expect(await matching()).toHaveLength(1);
+			}
+			expect(await command(`/reminders cancel ${id}`)).toContain("Cancelled");
+			expect(await dispatch()).toHaveProperty("error");
+			expect(await matching()).toEqual([]);
+		} finally {
+			for (const id of await matching()) {
+				await command(`/reminders cancel ${id}`);
+			}
+		}
+	},
+);

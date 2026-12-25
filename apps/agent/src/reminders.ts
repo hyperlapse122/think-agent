@@ -16,6 +16,7 @@ const callback = "deliverReminder";
 const RECURRING_KEY = "recurring:v1";
 const TOKEN_CAP_PREFIX = "reminder-token-cap:";
 const MODEL_PREFIX = "reminder-model:";
+const RECEIPT_PREFIX = "reminder-creation:";
 const MAX_RECURRING = 50;
 const MISSED_AFTER_MS = 24 * 60 * 60 * 1000;
 
@@ -119,7 +120,7 @@ export async function dispatchReminder(
 	return "dispatched";
 }
 
-type ScheduledReminder = Reminder & { replacementFor?: string };
+type ScheduledReminder = Reminder & { replacementFor?: string; creationKey?: string };
 export type ReminderSchedule = Schedule<ScheduledReminder>;
 type Recurring = Omit<Reminder, "dueAt"> & {
 	schedule: ThinkWallClockSchedule;
@@ -139,7 +140,7 @@ export function isReminder(schedule: Schedule<unknown> | undefined): schedule is
 function describe(schedule: ReminderSchedule, state: ReminderState) {
 	const {
 		time,
-		payload: { replacementFor, ...payload },
+		payload: { replacementFor, creationKey: _creationKey, ...payload },
 	} = schedule;
 	const id = replacementFor ?? schedule.id;
 	return {
@@ -515,6 +516,24 @@ export class ReminderState {
 		return changed ? "changed" : "unchanged";
 	}
 
+	creationReceipt(key: string) {
+		return this.kv.get<string | null>(RECEIPT_PREFIX + key);
+	}
+
+	recordCreation(key: string, id: string | null) {
+		this.kv.put(RECEIPT_PREFIX + key, id);
+	}
+
+	addLocalForAction(entry: Recurring, key: string) {
+		return this.storage.transactionSync(() => {
+			const id = this.add(entry);
+			if (id) {
+				this.recordCreation(key, id);
+			}
+			return id;
+		});
+	}
+
 	add(entry: Recurring) {
 		const entries = this.entries();
 		if (Object.keys(entries).length >= MAX_RECURRING) {
@@ -641,48 +660,86 @@ export async function scheduleReminder(
 	skills: Skills,
 	{ when, text, mode, skill }: ReminderInput,
 	authorize: () => void,
+	actionKey?: string,
 ) {
-	const timeZone = recurring.timeZone;
-	if (skill) {
-		if (mode !== "report") {
-			return {
-				error: "Only reports can use a skill. Schedule a report or remove the attachment.",
-			};
-		}
-		const checked = skills.readReportSkill(skill);
-		if ("error" in checked) {
-			return {
-				error: `${checked.error} Use /skills usage to find an active revision. Use /skills archived to find skills you can restore.`,
-			};
-		}
-	}
-	const reminder: Reminder = { mode, text, conversation, ...(skill && { skill }) };
-	const value = when.trim();
-	const local = parseLocalSchedule(value);
-	if (local) {
-		return recurring.mutate(async () => {
+	return recurring.mutate(async () => {
+		authorize();
+		const receipt = actionKey === undefined ? undefined : recurring.creationReceipt(actionKey);
+		if (receipt !== undefined) {
+			const local = receipt && recurring.get(receipt);
+			if (local) {
+				await scheduler.reschedule();
+				return {
+					id: receipt,
+					schedule: local.schedule,
+					timeZone: recurring.timeZone,
+					text: recurring.text(receipt, local.text),
+					mode: local.mode,
+					...(local.skill && { skill: local.skill }),
+				};
+			}
+			let existing = receipt ? await recurring.findSchedule(scheduler, receipt) : undefined;
+			if (receipt === null && actionKey !== undefined) {
+				// The scheduler can commit its row before its call returns.
+				existing = (await scheduler.list()).find(
+					(schedule): schedule is ReminderSchedule =>
+						isReminder(schedule) &&
+						schedule.payload.creationKey === actionKey &&
+						recurring.isCurrent(schedule.payload.replacementFor ?? schedule.id, schedule.id),
+				);
+				if (existing) {
+					recurring.recordCreation(actionKey, existing.payload.replacementFor ?? existing.id);
+				}
+			}
 			authorize();
-			const id = recurring.add({ schedule: local, ...reminder });
+			return existing
+				? describe(existing, recurring)
+				: {
+						error:
+							"This scheduling request was already used. Check /reminders or make a new request.",
+					};
+		}
+		const timeZone = recurring.timeZone;
+		if (skill) {
+			if (mode !== "report") {
+				return {
+					error: "Only reports can use a skill. Schedule a report or remove the attachment.",
+				};
+			}
+			const checked = skills.readReportSkill(skill);
+			if ("error" in checked) {
+				return {
+					error: `${checked.error} Use /skills usage to find an active revision. Use /skills archived to find skills you can restore.`,
+				};
+			}
+		}
+		const reminder: Reminder = { mode, text, conversation, ...(skill && { skill }) };
+		const value = when.trim();
+		const local = parseLocalSchedule(value);
+		if (local) {
+			const entry = { schedule: local, ...reminder };
+			const id =
+				actionKey === undefined
+					? recurring.add(entry)
+					: recurring.addLocalForAction(entry, actionKey);
 			if (!id) {
 				return { error: `At most ${MAX_RECURRING} recurring reminders are allowed.` };
 			}
 			await scheduler.reschedule();
 			return { id, schedule: local, timeZone, text, mode, ...(skill && { skill }) };
-		});
-	}
-	const date = z.iso.datetime({ offset: true }).safeParse(value);
-	if (!date.success && value.split(/\s+/).length !== 5) {
-		return { error: "Provide one of the forms that `when` describes." };
-	}
-	const timing = date.success ? new Date(value) : value;
-	if (typeof timing !== "string" && timing.getTime() < Date.now() + 1000) {
-		return { error: "Choose a future time at least one second away." };
-	}
-	const payload = {
-		...reminder,
-		...(typeof timing === "string" ? null : { dueAt: timing.toISOString() }),
-	};
-	return recurring.mutate(async () => {
+		}
+		const date = z.iso.datetime({ offset: true }).safeParse(value);
+		if (!date.success && value.split(/\s+/).length !== 5) {
+			return { error: "Provide one of the forms that `when` describes." };
+		}
+		const timing = date.success ? new Date(value) : value;
+		if (typeof timing !== "string" && timing.getTime() < Date.now() + 1000) {
+			return { error: "Choose a future time at least one second away." };
+		}
+		const payload = {
+			...reminder,
+			...(typeof timing === "string" ? null : { dueAt: timing.toISOString() }),
+		};
 		let originalMatch: ReminderSchedule | undefined;
 		for (const schedule of await scheduler.list()) {
 			if (!isReminder(schedule) || !matchesSchedule(schedule, timing, payload)) {
@@ -694,25 +751,43 @@ export async function scheduleReminder(
 			}
 			const current = recurring.text(id, schedule.payload.text);
 			if (current === text) {
+				authorize();
+				if (actionKey !== undefined) {
+					recurring.recordCreation(actionKey, id);
+				}
 				return describe(schedule, recurring);
 			}
 			if (schedule.payload.text === text) {
 				originalMatch ??= schedule;
 			}
 		}
+		authorize();
 		if (originalMatch) {
+			if (actionKey !== undefined) {
+				recurring.recordCreation(
+					actionKey,
+					originalMatch.payload.replacementFor ?? originalMatch.id,
+				);
+			}
 			return editedMatch(originalMatch, recurring, text);
 		}
-		authorize();
+		if (actionKey !== undefined) {
+			// Reserve before handing off to the async scheduler. A missing row on replay may
+			// have been cancelled or already delivered, so a replay must not enqueue again.
+			recurring.recordCreation(actionKey, null);
+		}
 		let schedule: ReminderSchedule;
 		try {
-			schedule = await scheduler.add(timing, payload);
+			schedule = await scheduler.add(timing, { ...payload, creationKey: actionKey });
 		} catch (error) {
 			if (typeof timing !== "string") {
 				throw error;
 			}
 			// The Agents scheduler validates the cron expression before writing it.
 			return { error: "Could not schedule this UTC cron expression." };
+		}
+		if (actionKey !== undefined) {
+			recurring.recordCreation(actionKey, schedule.id);
 		}
 		return describe(schedule, recurring);
 	});

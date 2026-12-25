@@ -46,7 +46,6 @@ export function scheduleApprovalKey(terms: ScheduleTerms, run: string) {
 				terms.text,
 				terms.skill?.name,
 				terms.skill?.revision,
-				terms.direct,
 			]),
 		)
 		.digest("hex");
