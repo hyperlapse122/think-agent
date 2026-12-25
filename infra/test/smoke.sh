@@ -128,6 +128,12 @@ case "$*" in
 			[[ $* == *'-X POST'* ]]
 			[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == 'Text attachment smoke: '* ]]
 			;;
+		*'Accept: application/vnd.think-agent.goals-smoke+json'*)
+			fixture=goals
+			verdict=${GOALS_PROBE:-ok}
+			[[ $* == *'-X POST'* ]]
+			[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == 'Web policy smoke: '* ]]
+			;;
 		*'Accept: application/vnd.think-agent.transcript-smoke+json'*)
 			fixture=transcript
 			verdict=${TRANSCRIPT_PROBE:-ok}
@@ -245,6 +251,7 @@ run_smoke() {
 	: >"$MOCK_DIR/documents-attempts"
 	: >"$MOCK_DIR/text-attachments-attempts"
 	: >"$MOCK_DIR/web-policy-attempts"
+	: >"$MOCK_DIR/goals-attempts"
 	: >"$GITHUB_STEP_SUMMARY"
 	BASH_ENV="$mock_dir/clock" WEBHOOK_INFO=$1 bash "$smoke" "$origin" test-sha
 }
@@ -327,7 +334,13 @@ expect_success() {
 		exit 1
 	fi
 	[[ $(wc -l <"$MOCK_DIR/web-policy-attempts") == "${EXPECTED_WEB_POLICY_ATTEMPTS:-1}" ]]
-	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`"$'\n'"Approval smoke: \`$approvals\`"$'\n'"MCP grant smoke: \`$grants\`"$'\n'"Event smoke: \`$events\`"$'\n'"Skills smoke: \`$skills\`"$'\n'"Model settings smoke: \`$models\`"$'\n'"Office document smoke: \`$documents\`"$'\n'"Text attachment smoke: \`$text_attachments\`"$'\n'"Web policy smoke: \`$web_policy\`" ]]
+	local goals='{"release":"test-sha","checks":{"goals":"ok"}}'
+	if [[ $output != *"Goal controls smoke: $goals"* ]]; then
+		echo "$label should record a release-matched goal controls pass" >&2
+		exit 1
+	fi
+	[[ $(wc -l <"$MOCK_DIR/goals-attempts") == 1 ]]
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`"$'\n'"Approval smoke: \`$approvals\`"$'\n'"MCP grant smoke: \`$grants\`"$'\n'"Event smoke: \`$events\`"$'\n'"Skills smoke: \`$skills\`"$'\n'"Model settings smoke: \`$models\`"$'\n'"Office document smoke: \`$documents\`"$'\n'"Text attachment smoke: \`$text_attachments\`"$'\n'"Web policy smoke: \`$web_policy\`"$'\n'"Goal controls smoke: \`$goals\`" ]]
 	[[ $(wc -l <"$mcp_grant_attempts") == 1 ]]
 	[[ $(wc -l <"$checkpoint_attempts") == 1 && $(wc -l <"$transcript_attempts") == "$expected_transcripts" ]]
 	[[ $(wc -l <"$conversation_attempts") == 1 && $(wc -l <"$approval_attempts") == 1 ]]
@@ -561,7 +574,8 @@ for probe in wrong-release false-pass unexpected-status extra-fields extra-docum
 done
 WEB_POLICY_PROBE=transient EXPECTED_WEB_POLICY_ATTEMPTS=2 expect_success 'Web policy release propagation' "$healthy"
 summary=$(cat "$GITHUB_STEP_SUMMARY")
-prior_summaries=${summary%$'\n'*}
+web_policy_summary=${summary%$'\n'*}
+prior_summaries=${web_policy_summary%$'\n'*}
 web_policy_failure='{"release":"test-sha","checks":{"web-policy":"failed"}}'
 WEB_POLICY_PROBE=failed expect_failure 'Web policy isolated check failed' "$healthy" "Web policy smoke: $web_policy_failure"
 [[ $(cat "$GITHUB_STEP_SUMMARY") == "$prior_summaries"$'\n'"Web policy smoke: \`$web_policy_failure\`" ]]
@@ -578,5 +592,14 @@ for probe in wrong-release false-pass unexpected-status extra-fields extra-docum
 	WEB_POLICY_PROBE=$probe expect_failure "Web policy $probe" "$healthy" "Web policy smoke $message"
 	[[ $(cat "$GITHUB_STEP_SUMMARY") == "$prior_summaries" ]]
 	expect_fixture_attempts "$probe" "$MOCK_DIR/web-policy-attempts"
+done
+goal_failure='{"release":"test-sha","checks":{"goals":"failed"}}'
+GOALS_PROBE=failed expect_failure 'Goal controls check failed' "$healthy" "Goal controls smoke: $goal_failure"
+[[ $(cat "$GITHUB_STEP_SUMMARY") == "$web_policy_summary"$'\n'"Goal controls smoke: \`$goal_failure\`" ]]
+expect_fixture_attempts failed "$MOCK_DIR/goals-attempts"
+for probe in wrong-release false-pass unexpected-status extra-fields extra-document invalid stale auth timeout; do
+	GOALS_PROBE=$probe expect_failure "Goal controls $probe" "$healthy" 'Goal controls smoke'
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "$web_policy_summary" ]]
+	expect_fixture_attempts "$probe" "$MOCK_DIR/goals-attempts"
 done
 echo 'Deploy smoke checks passed.'

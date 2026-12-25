@@ -8,6 +8,7 @@ import { Conversations } from "./conversations.ts";
 import { containsCredential, CREDENTIAL_BLOCKED } from "./credential-filter.ts";
 import { waitFor } from "./delegated-edit-smoke.ts";
 import type { Outgoing } from "./deliveries.ts";
+import { clearGoalFixture, exerciseGoals } from "./goal-smoke.ts";
 import { OwnerSearch } from "./owner-search.ts";
 import { Runs } from "./runs.ts";
 import type { RunStatus } from "./runs.ts";
@@ -332,6 +333,22 @@ export class ConversationSmoke extends Agent<Env> {
 		});
 	}
 
+	async runGoals(release: string) {
+		if (!release || release !== this.env.RELEASE_SHA) {
+			return false;
+		}
+		return this.serialize(async () => {
+			const cleanup = await this.schedule(CLEANUP_DELAY_SECONDS, "clearInterruptedFixture", null);
+			try {
+				await this.clearFixture();
+				return await exerciseGoals(this.ctx.storage, this.approvals);
+			} finally {
+				await this.clearFixture();
+				await this.cancelSchedule(cleanup.id);
+			}
+		});
+	}
+
 	async runWebPolicy(release: string) {
 		if (!release || release !== this.env.RELEASE_SHA) {
 			return false;
@@ -362,6 +379,7 @@ export class ConversationSmoke extends Agent<Env> {
 	}
 
 	private async clearFixture() {
+		clearGoalFixture(this.ctx.storage);
 		clearWebPolicyFixture(this.ctx.storage);
 		const { kv } = this.ctx.storage;
 		for (const prefix of ["owner-transcript-search:", "mcp:epoch:"]) {

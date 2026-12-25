@@ -482,6 +482,29 @@ The offline Worker test substitutes responses at the two AI binding calls. It ex
 
 Live acceptance remains pending under [#197](https://github.com/hyperlapse122/think-agent/issues/197). The owner authorized one Workers AI invocation with synthetic input and zero retries, outside recurring Deploy checks and the release evaluation ledger. The live operation must persist the claim before calling the provider, reject concurrent claims and replays across releases, and fail closed if the outcome is ambiguous.
 
+### Conversation goal controls smoke
+
+Deploy runs the goal probe in the existing isolated `ConversationSmoke` Durable
+Object. The fixture uses synthetic conversations and the shipped owner command
+admission, conversation selection and reset, and goal ledger. It checks
+private-message admission, stale and replayed commands, goal count and budget bounds,
+reservation and settlement replay, and the run and token stop reasons. It also
+checks progress, confirmation before cancellation, preserved charges after
+cancellation, sibling isolation, and retirement of the reset generation. The
+fixture removes its records and replay cursors before returning. A cleanup
+alarm covers interrupted runs.
+
+To rerun this probe alone, use the authenticated checkpoint command with
+`Accept: application/vnd.think-agent.goals-smoke+json` and the deployed release
+in `If-Match`. Deploy accepts HTTP 200 with
+`{"release":"<release-sha>","checks":{"goals":"ok"}}`. HTTP 503 reports
+`goals: "failed"`. Deploy validates the release and exact response shape. The
+`Goal controls smoke` entry contains only the release and verdict.
+
+The probe uses local command inputs and synthetic ledger charges. Its effects
+are confined to the smoke object's storage. Telegram delivery, conversation
+message history, and future goal execution require separate verification.
+
 ### Releases
 
 Before publishing, the live tool-choice check runs two page lookups and two controls with Claude Sonnet 5.6. Each lookup gets two model calls and each control gets one. The check counts the full prompt before each call and rejects estimates over 11,600 input tokens. It caps each response at 512 tokens and permits only five-minute cache writes.

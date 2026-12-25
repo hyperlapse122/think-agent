@@ -5,6 +5,7 @@ import { checkpointStages } from "./checkpoint-smoke.ts";
 import { inspectDoctor } from "./doctor.ts";
 import { documentSmoke } from "./document-smoke.ts";
 import type { EventStage } from "./event-smoke.ts";
+import { GOALS_MEDIA } from "./goal-smoke.ts";
 import { modelStages } from "./model-smoke.ts";
 import { primaryModel } from "./model.ts";
 import { deploymentDiagnosticFallbacks } from "./fallback-routes.ts";
@@ -74,6 +75,7 @@ export async function smokeCheck(
 		(release: string) => Promise<boolean>
 	> & {
 		releases: () => Promise<Array<string>>;
+		goals: (release: string) => Promise<boolean>;
 		webPolicy: (release: string) => Promise<boolean>;
 		textAttachments: (release: string) => Promise<boolean>;
 		checkpoints: (release: string) => Promise<boolean | string>;
@@ -165,7 +167,7 @@ export async function smokeCheck(
 			{ status: verdict === "ok" ? 200 : 503, headers },
 		);
 	}
-	const fixture = fixtureMediaTypes.get(accept);
+	const fixture = accept === GOALS_MEDIA ? "goals" : fixtureMediaTypes.get(accept);
 	if (fixture === "events") {
 		let result: boolean | EventStage | "rpc";
 		try {

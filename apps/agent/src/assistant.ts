@@ -73,9 +73,7 @@ import { OwnerSearch } from "./owner-search.ts";
 import {
 	GOAL_COMMAND,
 	GOAL_HELP,
-	GOAL_MAX_AGE_MS,
-	GOAL_PRIVATE,
-	GOAL_STALE,
+	LAST_OWNER_MESSAGE,
 	goalScope,
 	OwnerGoals,
 } from "./owner-goals.ts";
@@ -122,7 +120,6 @@ const CAPABILITY_MESSAGE_MS = 10 * 60 * 1000;
 const DELEGATE_BUDGET_MS = 15 * 60 * 1000;
 const KEEP_DELEGATES_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_REPLY_CHARS = 4000;
-const LAST_OWNER_MESSAGE = "last-owner-message";
 const REMINDER_RETRY = { maxAttempts: 3, baseDelayMs: 1000, maxDelayMs: 5000 };
 const REPORT_BUDGET_USAGE =
 	"Use /reminders budget ID to view a report's cap, add TOKENS to set it, or add clear to remove it.";
@@ -695,10 +692,7 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	private resetConversation(name: string, clear: () => Promise<void>) {
-		const epoch = this.approvals.mcpEpoch(name);
-		if (epoch !== undefined) {
-			this.ownerGoals.ledger.removeConversation(goalScope(name, epoch));
-		}
+		this.ownerGoals.retire(name, this.approvals.mcpEpoch(name));
 		return this.mcpApprovals.reset(name, clear);
 	}
 
@@ -824,30 +818,16 @@ export class Assistant extends Chat implements Hub {
 		const last = kv.get<number>(LAST_OWNER_MESSAGE) ?? 0;
 		const validId = Number.isSafeInteger(messageId) && messageId > 0;
 		const now = Date.now();
-		const freshUpdate =
-			chatId === this.env.TELEGRAM_OWNER_ID && validId
-				? this.ownerGoals.observe(telegram?.updateId, now)
-				: false;
+		const owner = !!chatId && chatId === this.env.TELEGRAM_OWNER_ID;
 		if (text && GOAL_COMMAND.test(text)) {
-			if (!direct || !validId || !chatId || chatId !== this.env.TELEGRAM_OWNER_ID) {
-				return GOAL_PRIVATE;
-			}
-			const sentAt = (telegram?.sentAt ?? 0) * 1000;
-			if (
-				!freshUpdate ||
-				messageId <= last ||
-				!Number.isSafeInteger(sentAt) ||
-				sentAt < now - GOAL_MAX_AGE_MS ||
-				sentAt > now + 60_000
-			) {
-				return GOAL_STALE;
-			}
-			kv.put(LAST_OWNER_MESSAGE, messageId);
-			const conversation = this.conversations.active();
-			const epoch = this.approvals.mcpEpoch(conversation);
-			return epoch === undefined
-				? "This conversation is being reset. Send /goal when it finishes."
-				: this.ownerGoals.command(text, goalScope(conversation, epoch), messageId);
+			return this.ownerGoals.handle(text, { owner, direct, messageId, ...telegram, now }, () => {
+				const conversation = this.conversations.active();
+				const epoch = this.approvals.mcpEpoch(conversation);
+				return epoch === undefined ? undefined : goalScope(conversation, epoch);
+			});
+		}
+		if (owner && validId) {
+			this.ownerGoals.observe(telegram?.updateId, now);
 		}
 		if (text && /^\/reminders\s+run(?:\s|$)/u.test(text)) {
 			if (!direct || !validId || chatId !== this.env.TELEGRAM_OWNER_ID) {
