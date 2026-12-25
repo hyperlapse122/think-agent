@@ -92,7 +92,9 @@ it("offers commands, cancels prompts and ignores a non-owner", async () => {
 	expect(button(await press(add), "Cancel")).toBeTruthy();
 	expect(await input("/cancel")).toBe("Cancelled.");
 	expect(await input("normal message")).toBeUndefined();
-	expect(button(await input("/help"), "/resume")).toBeTruthy();
+	const help = await input("/help");
+	expect(help).toMatchObject({ text: expect.stringContaining("/monitors") });
+	expect(button(help, "/resume")).toBeTruthy();
 	expect(button(await input("/mcp"), "Add server")).toBeTruthy();
 });
 

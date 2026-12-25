@@ -89,7 +89,7 @@ import { createModel } from "./model.ts";
 import { allowsReportTool, parseReportTools, REPORT_TOOL_DENIED } from "./report-tools.ts";
 import { eligibleModels, ModelSettings } from "./model-settings.ts";
 import type { BackgroundModelRun, ModelPick } from "./model-settings.ts";
-import { Monitors, quietUntil } from "./monitors.ts";
+import { MONITOR_COMMAND, Monitors, quietUntil } from "./monitors.ts";
 import { MEDIA_DAILY_LIMIT, mediaNotice, prepareMedia } from "./owner-media.ts";
 import type { MediaUpdate } from "./owner-media.ts";
 import {
@@ -324,7 +324,7 @@ export class Assistant extends Chat implements Hub {
 			}
 		},
 	});
-	private readonly monitors = new Monitors(this.ctx.storage.sql, {
+	private readonly monitors = new Monitors(this.ctx.storage, {
 		grants: this.grants,
 		read: async (url) => {
 			const page = await readPage(this.env, url);
@@ -856,6 +856,11 @@ export class Assistant extends Chat implements Hub {
 		}
 		if (validId && messageId > last) {
 			kv.put(LAST_OWNER_MESSAGE, messageId);
+		}
+		if (text && MONITOR_COMMAND.test(text)) {
+			return direct && validId && owner
+				? this.monitors.historyCommand(text)
+				: "Type /monitors in your private chat.";
 		}
 		if (text && /^\/web_tools(?:\s|$)/u.test(text)) {
 			return direct && validId && chatId === this.env.TELEGRAM_OWNER_ID
