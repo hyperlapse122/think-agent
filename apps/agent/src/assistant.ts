@@ -200,8 +200,8 @@ export class Assistant extends Chat implements Hub {
 	private readonly reminderScheduler: ReminderScheduler = {
 		add: (when, reminder) =>
 			this.schedule(when, "deliverReminder", reminder, {
-				// ReminderState deduplicates creation by public ID and effective text.
-				idempotent: false,
+				// Replay of the same creation uses the same tagged payload.
+				idempotent: reminder.creationKey !== undefined && reminder.replacementFor === undefined,
 				retry: REMINDER_RETRY,
 			}),
 		list: () => this.listSchedules(),
@@ -2385,6 +2385,7 @@ export class Assistant extends Chat implements Hub {
 
 	async deliverReminder(reminder: ReminderSchedule["payload"], schedule: ReminderSchedule) {
 		await this.recurring.mutate(async () => {
+			this.recurring.recordEnqueued(schedule);
 			const id = reminder.replacementFor ?? schedule.id;
 			const at = schedule.time * 1000;
 			if (

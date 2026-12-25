@@ -359,6 +359,7 @@ export class ReminderState {
 			return `${id} is already scheduled for ${label}.`;
 		}
 
+		this.recordEnqueued(current);
 		try {
 			let replacement: ReminderSchedule;
 			try {
@@ -524,6 +525,13 @@ export class ReminderState {
 		this.kv.put(RECEIPT_PREFIX + key, id);
 	}
 
+	recordEnqueued(schedule: ReminderSchedule) {
+		const { creationKey, replacementFor } = schedule.payload;
+		if (creationKey !== undefined && !this.creationReceipt(creationKey)) {
+			this.recordCreation(creationKey, replacementFor ?? schedule.id);
+		}
+	}
+
 	addLocalForAction(entry: Recurring, key: string) {
 		return this.storage.transactionSync(() => {
 			const id = this.add(entry);
@@ -628,11 +636,15 @@ export async function cancelReminder(
 			return true;
 		}
 		const schedule = await recurring.findSchedule(scheduler, id);
-		if (schedule && (await scheduler.cancel(schedule.id))) {
-			recurring.clear(id);
-			return true;
+		if (!schedule) {
+			return false;
 		}
-		return false;
+		recurring.recordEnqueued(schedule);
+		if (!(await scheduler.cancel(schedule.id))) {
+			return false;
+		}
+		recurring.clear(id);
+		return true;
 	});
 }
 
@@ -678,26 +690,25 @@ export async function scheduleReminder(
 					...(local.skill && { skill: local.skill }),
 				};
 			}
-			let existing = receipt ? await recurring.findSchedule(scheduler, receipt) : undefined;
-			if (receipt === null && actionKey !== undefined) {
-				// The scheduler can commit its row before its call returns.
-				existing = (await scheduler.list()).find(
-					(schedule): schedule is ReminderSchedule =>
-						isReminder(schedule) &&
-						schedule.payload.creationKey === actionKey &&
-						recurring.isCurrent(schedule.payload.replacementFor ?? schedule.id, schedule.id),
-				);
-				if (existing) {
-					recurring.recordCreation(actionKey, existing.payload.replacementFor ?? existing.id);
-				}
-			}
+			const existing = receipt
+				? await recurring.findSchedule(scheduler, receipt)
+				: (await scheduler.list()).find(
+						(schedule): schedule is ReminderSchedule =>
+							isReminder(schedule) &&
+							schedule.payload.creationKey === actionKey &&
+							recurring.isCurrent(schedule.payload.replacementFor ?? schedule.id, schedule.id),
+					);
 			authorize();
-			return existing
-				? describe(existing, recurring)
-				: {
-						error:
-							"This scheduling request was already used. Check /reminders or make a new request.",
-					};
+			if (existing) {
+				recurring.recordEnqueued(existing);
+				return describe(existing, recurring);
+			}
+			if (receipt !== null) {
+				return {
+					error:
+						"This scheduling request was already used. Check /reminders or make a new request.",
+				};
+			}
 		}
 		const timeZone = recurring.timeZone;
 		if (skill) {
@@ -772,8 +783,8 @@ export async function scheduleReminder(
 			return editedMatch(originalMatch, recurring, text);
 		}
 		if (actionKey !== undefined) {
-			// Reserve before handing off to the async scheduler. A missing row on replay may
-			// have been cancelled or already delivered, so a replay must not enqueue again.
+			// Null means the SDK enqueue has not been observed. Cancellation and delivery
+			// save the logical ID before the SDK can remove an observed row.
 			recurring.recordCreation(actionKey, null);
 		}
 		let schedule: ReminderSchedule;

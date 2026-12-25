@@ -456,3 +456,124 @@ it.each(["cron", "once"] as const)(
 		}
 	},
 );
+
+it.each(["cron", "once"] as const)(
+	"retries a %s schedule interrupted before the SDK enqueues it",
+	async (kind) => {
+		fakeTelegram();
+		const run = `client:before-enqueue-${kind}`;
+		const input = {
+			mode: "message" as const,
+			when: kind === "cron" ? "0 0 3 1 *" : new Date(Date.now() + 86_400_000).toISOString(),
+			text: `Before enqueue ${kind}`,
+		};
+		const terms = await runInDurableObject(await main(), (agent) =>
+			agent.prepareSchedule("main", run, input, true),
+		);
+		try {
+			await runInDurableObject(await main(), async (agent) => {
+				const fault = vi
+					.spyOn(agent, "schedule")
+					.mockRejectedValueOnce(new Error("Interrupted before SDK enqueue"));
+				try {
+					const result = agent.dispatchSchedule("main", run, terms, new AbortController().signal);
+					if (kind === "cron") {
+						expect(await result).toHaveProperty("error");
+					} else {
+						await expect(result).rejects.toThrow("Interrupted before SDK enqueue");
+					}
+					expect(await agent.listSchedules()).not.toContainEqual(
+						expect.objectContaining({
+							payload: expect.objectContaining({ text: input.text }),
+						}),
+					);
+				} finally {
+					fault.mockRestore();
+				}
+			});
+			await abortAllDurableObjects();
+			await runInDurableObject(await main(), async (agent) => {
+				const dispatch = () =>
+					agent.dispatchSchedule("main", run, terms, new AbortController().signal);
+				const recovered = await dispatch();
+				expect(recovered).toHaveProperty("id");
+				expect(await dispatch()).toEqual(recovered);
+				expect(
+					(await agent.listSchedules()).filter(
+						(schedule) => isReminder(schedule) && schedule.payload.text === input.text,
+					),
+				).toHaveLength(1);
+			});
+		} finally {
+			const ids = await runInDurableObject(await main(), async (agent) =>
+				(await agent.listSchedules())
+					.filter((job) => isReminder(job) && job.payload.text === input.text)
+					.map(({ id }) => id),
+			);
+			for (const id of ids) {
+				await command(`/reminders cancel ${id}`);
+			}
+		}
+	},
+);
+
+it("keeps a one-shot complete when its initial enqueue outcome was lost", async () => {
+	const sent = fakeTelegram();
+	const run = "client:complete-before-creation-receipt";
+	const due = Date.now() + 60_000;
+	const input = {
+		mode: "message" as const,
+		when: new Date(due).toISOString(),
+		text: "Deliver this one-shot exactly once",
+	};
+	const terms = await runInDurableObject(await main(), (agent) =>
+		agent.prepareSchedule("main", run, input, true),
+	);
+	const dispatch = () =>
+		main().then((stub) =>
+			runInDurableObject(stub, (agent) =>
+				agent.dispatchSchedule("main", run, terms, new AbortController().signal),
+			),
+		);
+	const matching = async () =>
+		runInDurableObject(await main(), async (agent) =>
+			(await agent.listSchedules()).filter(
+				(job) => isReminder(job) && job.payload.text === input.text,
+			),
+		);
+	try {
+		await runInDurableObject(await main(), async (agent) => {
+			const schedule = agent.schedule.bind(agent);
+			const fault = vi.spyOn(agent, "schedule").mockImplementationOnce(async (...args) => {
+				await schedule(...args);
+				throw new Error("Lost enqueue outcome");
+			});
+			try {
+				await expect(
+					agent.dispatchSchedule("main", run, terms, new AbortController().signal),
+				).rejects.toThrow("Lost enqueue outcome");
+			} finally {
+				fault.mockRestore();
+			}
+		});
+		expect(await matching()).toHaveLength(1);
+		vi.useFakeTimers({ toFake: ["Date"], now: due + 1000 });
+		await abortAllDurableObjects();
+		await vi.waitFor(
+			async () => {
+				await runDurableObjectAlarm(await main());
+				expect(await matching()).toHaveLength(0);
+				expect(sent.filter((notice) => notice.includes(input.text))).toHaveLength(1);
+			},
+			{ timeout: 8000 },
+		);
+		vi.useRealTimers();
+		expect(await dispatch()).toHaveProperty("error");
+		expect(await matching()).toHaveLength(0);
+	} finally {
+		vi.useRealTimers();
+		for (const job of await matching()) {
+			await command(`/reminders cancel ${job.id}`);
+		}
+	}
+});
