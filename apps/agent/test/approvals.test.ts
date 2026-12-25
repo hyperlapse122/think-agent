@@ -62,6 +62,17 @@ it("runs an action once after the owner's press, also after a restart", async ()
 	const sent = fakeTelegram();
 	const { content, approve } = await requestForget(701, "old address", sent);
 	expect(await brain("recall", { query: content })).toContain("· open ·");
+	const original = "messenger:telegram:message:telegram:42:42:701";
+	const execution = await runInDurableObject(await main(), (_agent, { storage }) => {
+		expect(storage.sql.exec("SELECT status, tools FROM runs WHERE id = ?", original).one()).toEqual(
+			{
+				status: "completed",
+				tools: '{"memory_admin":1}',
+			},
+		);
+		return storage.sql.exec<{ execution: string }>("SELECT execution FROM approvals").one()
+			.execution;
+	});
 
 	await abortAllDurableObjects();
 	model.answer = "It is gone";
@@ -78,6 +89,21 @@ it("runs an action once after the owner's press, also after a restart", async ()
 	await scheduler.wait(500);
 	expect((await brain("test_requests", {})).match(/"forget"/gu)).toHaveLength(1);
 	expect(sent.filter((body) => body.includes("It is gone"))).toHaveLength(1);
+	await runInDurableObject(await main(), (_agent, { storage }) => {
+		const rows = storage.sql
+			.exec(
+				"SELECT id, status, tools FROM runs WHERE id IN (?, ?)",
+				original,
+				`decision-continue:${execution}`,
+			)
+			.toArray();
+		expect(rows).toEqual(
+			expect.arrayContaining([
+				{ id: original, status: "completed", tools: '{"memory_admin":1}' },
+				{ id: `decision-continue:${execution}`, status: "completed", tools: '{"set_context":1}' },
+			]),
+		);
+	});
 });
 
 it("runs nothing after a rejection, a stranger's press or an unknown button", async () => {

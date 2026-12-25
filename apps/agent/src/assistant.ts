@@ -655,6 +655,12 @@ export class Assistant extends Chat implements Hub {
 		this.runs.countTool(run, name);
 	}
 
+	async finishClearedRun(run: string) {
+		if (this.runs.get(run)?.ended === null) {
+			this.runs.finish(run, "aborted");
+		}
+	}
+
 	private checkMcpReportTool(conversation: string, run: string, call: McpCall) {
 		const scope = this.reportToolScope(conversation, run);
 		if (!allowsReportTool(scope, "mcp_ask") || !allowsReportTool(scope, mcpReportToolName(call))) {
