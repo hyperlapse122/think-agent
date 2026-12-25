@@ -1,6 +1,6 @@
-import "../src/index.ts";
+import worker from "../src/index.ts";
 import { getAgentByName } from "agents";
-import { runInDurableObject } from "cloudflare:test";
+import { createExecutionContext, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import {
@@ -345,15 +345,39 @@ it("keeps the browser away from private addresses", async () => {
 	expect(model.prompts[1]).toContain("That URL can't be fetched here");
 });
 
-it("acknowledges strangers and group chats without answering", async () => {
-	const sent = fakeTelegram();
-
-	expect((await deliver(update(20, "hi", 7))).status).toBe(200);
-	expect((await deliver(update(21, "hi", 42, "group"))).status).toBe(200);
-	await scheduler.wait(1500);
-
-	expect(model.prompts).toHaveLength(0);
-	expect(sent).toHaveLength(0);
+it("acknowledges denied messages and button presses without dispatching to the Assistant", async () => {
+	const ctx = createExecutionContext();
+	const accessExports = vi.fn(() => {
+		throw new Error("Denied update attempted Assistant dispatch");
+	});
+	Object.defineProperty(ctx, "exports", { get: accessExports });
+	const privateMessage = update(20, "/help").message;
+	const cases = [
+		{ message: { ...privateMessage, from: { id: 7 } }, ownerId: "42" },
+		{ message: { ...privateMessage, from: undefined }, ownerId: "42" },
+		{ message: { ...privateMessage, chat: { id: -1, type: "group" } }, ownerId: "42" },
+		{ message: privateMessage, ownerId: "" },
+	];
+	for (const { message, ownerId } of cases) {
+		const updates = [
+			{ message },
+			{ callback_query: { id: "deny", data: "menu:help", from: message.from, message } },
+		];
+		for (const update of updates) {
+			const request = new Request<unknown, IncomingRequestCfProperties>(
+				"https://agent.test/messengers/telegram/webhook",
+				{
+					method: "POST",
+					headers: { "x-telegram-bot-api-secret-token": "test-secret" },
+					body: JSON.stringify({ ...update, provider: "telegram", owner: "42" }),
+				},
+			);
+			const response = await worker.fetch(request, { ...env, TELEGRAM_OWNER_ID: ownerId }, ctx);
+			expect(response.status).toBe(200);
+			expect(await response.text()).toBe("");
+		}
+	}
+	expect(accessExports).not.toHaveBeenCalled();
 });
 
 it("rejects a request that poses as Telegram", async () => {
