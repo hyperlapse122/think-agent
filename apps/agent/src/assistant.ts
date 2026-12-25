@@ -70,6 +70,15 @@ import {
 } from "./learn.ts";
 import { Menus } from "./menus.ts";
 import { OwnerSearch } from "./owner-search.ts";
+import {
+	GOAL_COMMAND,
+	GOAL_HELP,
+	GOAL_MAX_AGE_MS,
+	GOAL_PRIVATE,
+	GOAL_STALE,
+	goalScope,
+	OwnerGoals,
+} from "./owner-goals.ts";
 import { migrate } from "./migrate.ts";
 import { OAuthError } from "@modelcontextprotocol/client";
 import { MCP_CALLBACK_PATH, McpOAuthProvider, refreshKey } from "./mcp-oauth.ts";
@@ -341,6 +350,9 @@ export class Assistant extends Chat implements Hub {
 		},
 		reschedule: () => this.internal_reconcileScheduledTasks(),
 	});
+	private readonly ownerGoals = new OwnerGoals(this.ctx.storage, (text) =>
+		containsOwnerCredential(text, this.env),
+	);
 	private readonly conversations = new Conversations(this.ctx.storage.sql, {
 		open: (name) => this.open(name),
 		unfinished: (name) =>
@@ -354,10 +366,10 @@ export class Assistant extends Chat implements Hub {
 		},
 		reset: (name, clear) => {
 			this.cancelLearningFrom(name);
-			return this.mcpApprovals.reset(name, clear);
+			return this.resetConversation(name, clear);
 		},
 		erase: (name) =>
-			this.mcpApprovals.reset(name, async () => {
+			this.resetConversation(name, async () => {
 				this.skillReview.cancel(name);
 				await this.delegations.drop(name);
 				await this.dynamicAgents.delete(Conversation, name);
@@ -686,7 +698,15 @@ export class Assistant extends Chat implements Hub {
 	override async clearMessages() {
 		this.cancelLearningFrom(MAIN);
 		this.skillReview.cancel(MAIN);
-		await this.mcpApprovals.reset(MAIN, () => super.clearMessages());
+		await this.resetConversation(MAIN, () => super.clearMessages());
+	}
+
+	private resetConversation(name: string, clear: () => Promise<void>) {
+		const epoch = this.approvals.mcpEpoch(name);
+		if (epoch !== undefined) {
+			this.ownerGoals.ledger.removeConversation(goalScope(name, epoch));
+		}
+		return this.mcpApprovals.reset(name, clear);
 	}
 
 	async openBrowser(conversation: string, request: BrowserRequest, run = "") {
@@ -735,11 +755,13 @@ export class Assistant extends Chat implements Hub {
 			this.delegations,
 			this.monitors,
 			this.conversations,
+			this.ownerGoals.ledger,
 			this.menus,
 			this.signIns,
 		]) {
 			part.setUp();
 		}
+		this.ownerGoals.ledger.recoverInterrupted();
 		await super.onStart();
 		await this.recurring.cleanSchedules(this.reminderScheduler).catch(() => {
 			console.error("Reminder schedule cleanup failed");
@@ -796,12 +818,44 @@ export class Assistant extends Chat implements Hub {
 		displayName: (name) => (containsOwnerCredential(name, this.env) ? CREDENTIAL_BLOCKED : name),
 	});
 
-	async ownerInput(text: string | undefined, origin: string, message: string, direct = true) {
+	async ownerInput(
+		text: string | undefined,
+		origin: string,
+		message: string,
+		direct = true,
+		telegram?: { updateId?: number; sentAt?: number },
+	) {
 		const [, chatId, sequence] = /^(-?\d+):(\d+)$/u.exec(message) ?? [];
 		const messageId = Number(sequence);
 		const { kv } = this.ctx.storage;
 		const last = kv.get<number>(LAST_OWNER_MESSAGE) ?? 0;
 		const validId = Number.isSafeInteger(messageId) && messageId > 0;
+		const now = Date.now();
+		const freshUpdate =
+			chatId === this.env.TELEGRAM_OWNER_ID && validId
+				? this.ownerGoals.observe(telegram?.updateId, now)
+				: false;
+		if (text && GOAL_COMMAND.test(text)) {
+			if (!direct || !validId || !chatId || chatId !== this.env.TELEGRAM_OWNER_ID) {
+				return GOAL_PRIVATE;
+			}
+			const sentAt = (telegram?.sentAt ?? 0) * 1000;
+			if (
+				!freshUpdate ||
+				messageId <= last ||
+				!Number.isSafeInteger(sentAt) ||
+				sentAt < now - GOAL_MAX_AGE_MS ||
+				sentAt > now + 60_000
+			) {
+				return GOAL_STALE;
+			}
+			kv.put(LAST_OWNER_MESSAGE, messageId);
+			const conversation = this.conversations.active();
+			const epoch = this.approvals.mcpEpoch(conversation);
+			return epoch === undefined
+				? "This conversation is being reset. Send /goal when it finishes."
+				: this.ownerGoals.command(text, goalScope(conversation, epoch), messageId);
+		}
 		if (text && /^\/reminders\s+run(?:\s|$)/u.test(text)) {
 			if (!direct || !validId || chatId !== this.env.TELEGRAM_OWNER_ID) {
 				return "Type /reminders run ID in your private chat.";
@@ -907,7 +961,8 @@ export class Assistant extends Chat implements Hub {
 			typeof outcome === "object" ? "pending" : outcome,
 		);
 	}
-	async menuPress(data: string, origin: string) {
+	async menuPress(data: string, origin: string, updateId?: number) {
+		this.ownerGoals.observe(updateId);
 		return this.menus.press(data, origin);
 	}
 
@@ -959,6 +1014,8 @@ export class Assistant extends Chat implements Hub {
 	async ownerCommand(text: string, origin: string, message?: string): Promise<Reply> {
 		const [name, action, id, position, extra] = text.trim().split(/\s+/u);
 		switch (name) {
+			case "/goal":
+				return GOAL_HELP;
 			case "/help":
 				return [
 					...commands.map(({ command, description }) => `/${command}: ${description}`),
@@ -1228,7 +1285,9 @@ export class Assistant extends Chat implements Hub {
 	/** Handles a press on a button that this agent sent. */
 	async ownerPress(
 		data: string,
+		updateId?: number,
 	): Promise<string | { text: string; buttons: []; keepMessage: true }> {
+		this.ownerGoals.observe(updateId);
 		const [action, id] = data.split(":");
 		if (id && action === "reset") {
 			return this.conversations.confirmReset(id);

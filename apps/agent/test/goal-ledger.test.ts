@@ -109,7 +109,7 @@ it("leaves interrupted claims charged across a restart and cannot revive a cance
 	});
 	await abortAllDurableObjects();
 	await inLedger("restart", (ledger) => {
-		expect(ledger.recoverInterrupted()).toBe(2);
+		// Assistant startup has already closed the interrupted claims.
 		expect(ledger.recoverInterrupted()).toBe(0);
 		expect(ledger.get(lastRun)).toMatchObject({ reason: "run_limit", tokens: 60 });
 		expect(ledger.claim(lastRun, "retry", 1)).toBe("terminal");
