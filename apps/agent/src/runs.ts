@@ -260,11 +260,12 @@ export class Runs {
 		);
 	}
 
+	/** Settles a run once, including when reset races with a response hook. */
 	finish(id: string, status: RunStatus, stop?: string) {
 		this.holds.delete(id);
 		this.sql.exec(
 			`UPDATE runs SET status = CASE status WHEN 'budget' THEN status ELSE ? END,
-			stop = COALESCE(stop, ?), ended = ? WHERE id = ?`,
+			stop = COALESCE(stop, ?), ended = ? WHERE id = ? AND ended IS NULL`,
 			status,
 			stop?.slice(0, ERROR_CHARS).toWellFormed() ?? null,
 			Date.now(),

@@ -265,6 +265,25 @@ it("shares one budget between parallel runs, and prices known models", async () 
 	);
 });
 
+it("preserves an aborted run when a late response reports completion", async () => {
+	await runInDurableObject(
+		exports.CheckpointSmoke.getByName("late-run-response"),
+		(_, { storage }) => {
+			const open = () => new Runs(storage, { run: 1000, day: 1000 }, {}, "UTC");
+			const runs = open();
+			runs.setUp();
+			runs.start("client:cleared", "chat");
+			runs.finish("client:cleared", "aborted");
+			const aborted = runs.get("client:cleared");
+			expect(aborted).toMatchObject({ status: "aborted", ended: expect.any(Number) });
+
+			const reopened = open();
+			reopened.finish("client:cleared", "completed");
+			expect(reopened.get("client:cleared")).toEqual(aborted);
+		},
+	);
+});
+
 it("doesn't count the bytes of an attachment as text", () => {
 	const prompt = [{ role: "user", content: [{ type: "file", data: "A".repeat(4_000_000) }] }];
 	expect(estimateTokens(prompt, 100)).toBeLessThan(4000);

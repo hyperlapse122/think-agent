@@ -1,23 +1,81 @@
+import type { TurnContext } from "@cloudflare/think";
 import { Agent } from "agents";
-import { Sessions } from "agents/sessions";
+import type { LanguageModel } from "ai";
 import { Approvals } from "./approvals.ts";
+import { Chat } from "./chat.ts";
 import { Conversations } from "./conversations.ts";
 import { containsCredential, CREDENTIAL_BLOCKED } from "./credential-filter.ts";
+import { waitFor } from "./delegated-edit-smoke.ts";
 import { OwnerSearch } from "./owner-search.ts";
-import { TaskList } from "./task-list.ts";
+import { Runs } from "./runs.ts";
+import type { RunStatus } from "./runs.ts";
+import type { TaskList } from "./task-list.ts";
 import type { Reply } from "./telegram.ts";
-import { Transcript } from "./transcript.ts";
 import { clearWebPolicyFixture, exerciseWebPolicy } from "./web-policy-smoke.ts";
 
 const NAMES = ["smoke-alpha", "smoke-beta"] as const;
-const CLEANUP_DELAY_MS = 60_000;
+const CLEANUP_DELAY_SECONDS = 60;
 const OWNER_RUN = "client:conversation-smoke";
 const BACKGROUND_RUN = "event:conversation-smoke";
+const ACTIVE_RUN = "client:reset-active";
+const OTHER_RUN = "client:reset-other";
+const COMPLETED_RUN = "client:reset-completed";
+const TURN_TIMEOUT_MS = 5000;
 const EMPTY_TASKS = "No task list. Ask me to keep a checklist for your work.";
 const SEARCH_QUERY = "배포";
 const SEARCH_UNAVAILABLE = "This result is no longer available. Send /search again.";
 type Message = { id: string; role: "user" | "assistant"; text: string };
 type TaskListInput = Parameters<ReturnType<TaskList["tool"]>["execute"]>[0];
+type LocalModel = Extract<LanguageModel, { specificationVersion: "v4" }>;
+type ModelChunk =
+	Awaited<ReturnType<LocalModel["doStream"]>>["stream"] extends ReadableStream<infer Chunk>
+		? Chunk
+		: never;
+
+function resetModel(hold?: (signal: AbortSignal) => void): LocalModel {
+	return {
+		specificationVersion: "v4",
+		provider: "local",
+		modelId: "conversation-reset-smoke",
+		supportedUrls: {},
+		doGenerate: unsupported,
+		async doStream({ abortSignal }) {
+			return {
+				stream: new ReadableStream<ModelChunk>({
+					start(controller) {
+						controller.enqueue({ type: "stream-start", warnings: [] });
+						if (hold) {
+							if (!abortSignal) {
+								throw new Error("Missing reset smoke abort signal");
+							}
+							hold(abortSignal);
+							// Release the scheduler if an interrupted probe never reaches reset.
+							const stop = AbortSignal.any([abortSignal, AbortSignal.timeout(10_000)]);
+							if (stop.aborted) {
+								controller.error(stop.reason);
+							} else {
+								stop.addEventListener("abort", () => controller.error(stop.reason), { once: true });
+							}
+							return;
+						}
+						controller.enqueue({ type: "text-start", id: "local" });
+						controller.enqueue({ type: "text-delta", id: "local", delta: "Synthetic reply" });
+						controller.enqueue({ type: "text-end", id: "local" });
+						controller.enqueue({
+							type: "finish",
+							finishReason: { unified: "stop", raw: undefined },
+							usage: {
+								inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+								outputTokens: { total: 1, text: 1, reasoning: 0 },
+							},
+						});
+						controller.close();
+					},
+				}),
+			};
+		},
+	};
+}
 
 function searchHits(reply: Reply) {
 	if (typeof reply === "string" || !reply.transcript) {
@@ -45,10 +103,8 @@ function searchCommand(hit: string | undefined, name: string, text: string) {
 	}
 }
 
-export class ConversationSmokeFacet extends Agent<Env> {
-	private readonly sessions = new Sessions();
-	private readonly transcript = new Transcript(this.ctx.storage.sql);
-	private readonly taskList = new TaskList(this.ctx.storage.kv);
+export class ConversationSmokeFacet extends Chat {
+	private held?: { run: string; signal: AbortSignal };
 	private readonly approvals = new Approvals(
 		this.ctx.storage,
 		"",
@@ -57,13 +113,72 @@ export class ConversationSmokeFacet extends Agent<Env> {
 		unsupported,
 	);
 
-	constructor(ctx: DurableObjectState, env: Env) {
-		super(ctx, env);
-		this.lifecycle.use(this.sessions);
+	constructor(ctx: DurableObjectState) {
+		// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Keep all live bindings out of the fixture.
+		super(ctx, Object.freeze({}) as Env);
+	}
+
+	get conversation() {
+		return this.name;
+	}
+
+	protected hub(): never {
+		return unsupported();
+	}
+
+	protected block() {
+		return "";
+	}
+
+	protected override async askAgain() {}
+
+	override configureContext() {
+		return [];
+	}
+
+	override getTools() {
+		return {};
+	}
+
+	override getActions() {
+		return {};
+	}
+
+	override getModel() {
+		return resetModel();
+	}
+
+	override async beforeTurn({ requestId }: TurnContext) {
+		if (!requestId) {
+			return unsupported();
+		}
+		await (await this.parentAgent(ConversationSmoke)).startResetRun(requestId);
+		const hold = (signal: AbortSignal) => {
+			this.held = { run: requestId, signal };
+		};
+		return { model: resetModel(requestId === COMPLETED_RUN ? undefined : hold), maxSteps: 1 };
+	}
+
+	override async onChatResponse({ requestId, status }: Parameters<Chat["onChatResponse"]>[0]) {
+		await (await this.parentAgent(ConversationSmoke)).finishResetRun(requestId, status);
+	}
+
+	protected override async finishClearedRun(run: string) {
+		await (await this.parentAgent(ConversationSmoke)).finishResetRun(run, "aborted");
+	}
+
+	async resetSnapshot() {
+		return {
+			active: this.currentRun(),
+			held: this.held?.run,
+			aborted: this.held?.signal.aborted,
+			pending: (await this.harness.session().pending()).length,
+			history: (await this.session.getHistory()).length,
+		};
 	}
 
 	async append({ id, role, text }: Message) {
-		const { inserted } = await this.sessions.session().appendMessage({
+		const { inserted } = await this.session.appendMessage({
 			id,
 			role,
 			parts: [{ type: "text", text }],
@@ -81,26 +196,13 @@ export class ConversationSmokeFacet extends Agent<Env> {
 		throw new Error("Unexpected task list tool result");
 	}
 
-	taskProgress() {
-		return this.taskList.progress();
-	}
-
-	async clearMessages() {
-		await this.sessions.session().clearMessages();
-		this.taskList.clear();
-	}
-
 	findOwnerMessages(query: string) {
-		return this.transcript.ownerSearch(
-			this.sessions.session().sessionId,
-			query,
-			containsCredential,
-		);
+		return this.transcript.ownerSearch(this.session.sessionId, query, containsCredential);
 	}
 
 	readOwnerMessages(id: string, seq: number, at: number, page: number) {
 		return this.transcript.ownerWindow(
-			this.sessions.session().sessionId,
+			this.session.sessionId,
 			id,
 			seq,
 			at,
@@ -110,7 +212,7 @@ export class ConversationSmokeFacet extends Agent<Env> {
 	}
 
 	async matches(expected: ReadonlyArray<Message>, absent: ReadonlyArray<Message>) {
-		const history = await this.sessions.session().getHistory();
+		const history = await this.session.getHistory();
 		return (
 			history.length === expected.length &&
 			expected.every(({ id, role, text }, index) => {
@@ -143,6 +245,7 @@ export class ConversationSmoke extends Agent<Env> {
 	}
 
 	private pending: Promise<unknown> = Promise.resolve();
+	private readonly runs = this.openResetLedger();
 	private readonly approvals = new Approvals(
 		this.ctx.storage,
 		"",
@@ -192,20 +295,35 @@ export class ConversationSmoke extends Agent<Env> {
 		return this.dynamicAgents.get(ConversationSmokeFacet, name);
 	}
 
+	private openResetLedger() {
+		return new Runs(this.ctx.storage, { run: 1000, day: 1000 }, {}, "UTC");
+	}
+
+	startResetRun(run: string) {
+		this.runs.start(run, "chat");
+	}
+
+	finishResetRun(run: string, status: RunStatus) {
+		this.runs.finish(run, status);
+	}
+
 	async run(release: string): Promise<boolean> {
 		if (!release || release !== this.env.RELEASE_SHA) {
 			return false;
 		}
 		return this.serialize(async () => {
-			await this.ctx.storage.setAlarm(Date.now() + CLEANUP_DELAY_MS);
+			const cleanup = await this.schedule(CLEANUP_DELAY_SECONDS, "clearInterruptedFixture", null);
 			try {
 				await this.clearFixture();
 				this.conversations.setUp();
 				this.approvals.setUp();
-				return await this.exercise();
+				this.runs.setUp();
+				return (await this.exercise()) && (await this.exerciseActiveReset());
+			} catch {
+				return false;
 			} finally {
 				await this.clearFixture();
-				await this.ctx.storage.deleteAlarm();
+				await this.cancelSchedule(cleanup.id);
 			}
 		});
 	}
@@ -216,7 +334,7 @@ export class ConversationSmoke extends Agent<Env> {
 		}
 		return this.serialize(async () => {
 			const { storage } = this.ctx;
-			await storage.setAlarm(Date.now() + CLEANUP_DELAY_MS);
+			const cleanup = await this.schedule(CLEANUP_DELAY_SECONDS, "clearInterruptedFixture", null);
 			try {
 				clearWebPolicyFixture(storage);
 				return await exerciseWebPolicy(storage);
@@ -224,12 +342,12 @@ export class ConversationSmoke extends Agent<Env> {
 				return false;
 			} finally {
 				clearWebPolicyFixture(storage);
-				await storage.deleteAlarm();
+				await this.cancelSchedule(cleanup.id);
 			}
 		});
 	}
 
-	override async alarm() {
+	async clearInterruptedFixture() {
 		await this.serialize(() => this.clearFixture());
 	}
 
@@ -259,7 +377,80 @@ export class ConversationSmoke extends Agent<Env> {
 			DROP TABLE IF EXISTS conversation_resets;
 			DROP TABLE IF EXISTS approvals;
 			DROP TABLE IF EXISTS mcp_approval_grants;
+			DROP TABLE IF EXISTS run_model_usage;
+			DROP TABLE IF EXISTS report_run_budgets;
+			DROP TABLE IF EXISTS runs;
 		`);
+	}
+
+	private async exerciseActiveReset() {
+		const [alpha, beta] = NAMES;
+		const target = await this.openFacet(alpha);
+		const other = await this.openFacet(beta);
+		const deadline = Date.now() + TURN_TIMEOUT_MS;
+		await target.startTurn(COMPLETED_RUN, "Complete a synthetic turn.");
+		const completed = await waitFor(
+			async () => this.runs.get(COMPLETED_RUN),
+			(row) => row?.status === "completed" && row.ended !== null,
+			deadline,
+		);
+		this.startResetRun(OTHER_RUN);
+		const unrelated = this.runs.get(OTHER_RUN);
+		const otherBefore = await other.resetSnapshot();
+		await target.startTurn(ACTIVE_RUN, "Hold this synthetic turn until reset.");
+		await waitFor(
+			() => target.resetSnapshot(),
+			({ active, held, aborted }) =>
+				active === ACTIVE_RUN && held === ACTIVE_RUN && aborted === false,
+			deadline,
+		);
+		const running = this.runs.get(ACTIVE_RUN);
+		if (running?.status !== "running" || running.ended !== null) {
+			return false;
+		}
+		const selection = this.conversations.selection();
+		const before = Date.now();
+		if (
+			selection.name !== beta ||
+			(await this.conversations.ownerCommand(`/reset ${alpha} confirm`)) !==
+				`${alpha} is empty now.` ||
+			!this.matchesSelection(selection)
+		) {
+			return false;
+		}
+		const aborted = this.runs.get(ACTIVE_RUN);
+		if (aborted?.status !== "aborted" || aborted.ended === null || aborted.ended < before) {
+			return false;
+		}
+		if (!(await target.resetSnapshot()).aborted) {
+			return false;
+		}
+
+		await this.ctx.storage.sync();
+		this.dynamicAgents.abort(ConversationSmokeFacet, alpha);
+		await this.conversations.ownerCommand(`/resume ${alpha}`);
+		const reopened = await (await this.facet(alpha)).resetSnapshot();
+		const sibling = await other.resetSnapshot();
+		const ledger = this.openResetLedger();
+		// Think drops the response hook during reset. Replay a completion at the ledger boundary.
+		ledger.finish(ACTIVE_RUN, "completed");
+		const settled = ledger.get(ACTIVE_RUN);
+		const prior = ledger.get(COMPLETED_RUN);
+		const untouched = ledger.get(OTHER_RUN);
+		return (
+			reopened.held === undefined &&
+			reopened.active === "" &&
+			reopened.pending === 0 &&
+			reopened.history === 0 &&
+			sibling.history === otherBefore.history &&
+			settled?.status === "aborted" &&
+			settled.ended === aborted.ended &&
+			prior?.status === "completed" &&
+			prior.ended === completed?.ended &&
+			untouched?.status === "running" &&
+			untouched.started === unrelated?.started &&
+			untouched.ended === null
+		);
 	}
 
 	private async facet(name: (typeof NAMES)[number], message?: string) {

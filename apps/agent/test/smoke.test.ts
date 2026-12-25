@@ -2008,7 +2008,9 @@ async function expectConversationFixtureClean() {
 		expect(
 			storage.sql
 				.exec(`SELECT name FROM sqlite_master
-				WHERE name LIKE 'conversation%' OR name IN ('approvals', 'mcp_approval_grants')`)
+				WHERE name LIKE 'conversation%' OR name IN (
+					'approvals', 'mcp_approval_grants', 'runs', 'run_model_usage', 'report_run_budgets'
+				)`)
 				.toArray(),
 		).toEqual([]);
 		expect(Array.from(storage.kv.list({ prefix: "owner-transcript-search:" }))).toEqual([]);
@@ -2021,8 +2023,10 @@ it("rejects unauthorized and stale requests and clears an interrupted conversati
 	const fixture = await conversationFixture();
 	const marker = { id: "interrupted", role: "user", text: "Interrupted synthetic turn" } as const;
 	await runInDurableObject(fixture, async ({ dynamicAgents }, { storage }) => {
-		await storage.setAlarm(Date.now() + 60_000);
 		storage.sql.exec("CREATE TABLE conversation_routes (message TEXT)");
+		const runs = new Runs(storage, { run: 1000, day: 1000 }, {}, "UTC");
+		runs.setUp();
+		runs.start("client:interrupted", "chat");
 		storage.kv.put("owner-transcript-search:conversation-smoke", { messageId: 100 });
 		storage.kv.put("mcp:epoch:smoke-alpha", "interrupted");
 		const child = await dynamicAgents.get(ConversationSmokeFacet, "smoke-alpha");
@@ -2036,12 +2040,13 @@ it("rejects unauthorized and stale requests and clears an interrupted conversati
 	expect(denied.map(({ status }) => status)).toEqual([401, 401, 412]);
 	expect(await Promise.all(denied.map((response) => response.text()))).toEqual(["", "", ""]);
 	expect(await fixture.run("stale")).toBe(false);
-	await runInDurableObject(fixture, async ({ dynamicAgents }) => {
+	await runInDurableObject(fixture, async (instance) => {
+		const { dynamicAgents } = instance;
 		const child = await dynamicAgents.get(ConversationSmokeFacet, "smoke-alpha");
 		expect(await child.matches([marker], [])).toBe(true);
+		await instance.schedule(0, "clearInterruptedFixture", null);
 	});
-	expect(await runDurableObjectAlarm(fixture)).toBe(true);
-	await expectConversationFixtureClean();
+	await vi.waitFor(expectConversationFixtureClean);
 	expect((await conversationSmoke()).status).toBe(200);
 	await expectConversationFixtureClean();
 });
@@ -2230,6 +2235,28 @@ it.each([
 	}
 	await expectConversationFailure();
 });
+
+it.each(["missing settlement", "unrelated settlement", "late completion overwrite"] as const)(
+	"fails closed, cleans the active reset fixture, and reruns after %s",
+	async (fault) => {
+		const finish = Runs.prototype.finish;
+		vi.spyOn(Runs.prototype, "finish").mockImplementation(function (this: Runs, id, status, stop) {
+			if (id === "client:reset-active") {
+				if (status === "aborted" && fault === "missing settlement") {
+					return;
+				}
+				if (status === "aborted" && fault === "unrelated settlement") {
+					finish.call(this, "client:reset-other", status);
+				}
+				if (status === "completed" && fault === "late completion overwrite") {
+					this.start(id, "chat");
+				}
+			}
+			finish.call(this, id, status, stop);
+		});
+		await expectConversationFailure();
+	},
+);
 
 function approvalFixture() {
 	return getAgentByName(exports.ApprovalSmoke, "approval-smoke");
