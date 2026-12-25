@@ -543,6 +543,25 @@ directly and substitutes local callbacks for the scheduler and Telegram. This
 verifies deployed execution and delivery logic. Real scheduler timing, provider
 billing, and Telegram receipt require separate evidence.
 
+### Provider and delivery safety smoke
+
+Deploy uses a dedicated `ConversationSmoke` instance to exercise the shipped
+owner admission and delivery queue with synthetic identities and local callbacks.
+It rejects the same sender on another provider and in a group, and accepts the
+direct Telegram owner. A recipient change blocks dispatch, preview, and manual
+resend. Restoring the original recipient restores the preview and allows exactly
+one send. The fixture migrates unbound pending and sending rows and verifies
+that they remain hidden and cannot be resent. Each run removes the queue and
+its destination key. A cleanup alarm handles interrupted runs.
+
+To rerun the probe, use the authenticated checkpoint command with
+`Accept: application/vnd.think-agent.delivery-safety-smoke+json` and the
+deployed release in `If-Match`. Deploy requires HTTP 200 and the exact response
+`{"release":"<release-sha>","checks":{"delivery-safety":"ok"}}`. HTTP 503 reports
+`delivery-safety: "failed"`. The Deploy summary records only the release and verdict.
+This probe uses no real owner state or credentials. Telegram webhook delivery,
+provider availability, and receipt require separate evidence.
+
 ### Releases
 
 Before publishing, the live tool-choice check runs two page lookups and two controls with Claude Sonnet 5.6. Each lookup gets two model calls and each control gets one. The check counts the full prompt before each call and rejects estimates over 11,600 input tokens. It caps each response at 512 tokens and permits only five-minute cache writes.

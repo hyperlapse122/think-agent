@@ -1,5 +1,6 @@
 import { getAgentByName } from "agents";
 import { CLIENT_PATH, clientSocket } from "./client.ts";
+import { DELIVERY_SAFETY_SMOKE } from "./delivery-safety-smoke.ts";
 import { EVENT_PATH, eventWebhook } from "./events.ts";
 import { FALLBACK_CANARY_PATH, fallbackCanaryCheck } from "./fallback-canary.ts";
 import { MCP_GRANT_SMOKE } from "./mcp-grant-smoke.ts";
@@ -55,10 +56,12 @@ export default {
 			const transcript = () => ctx.exports.TranscriptSmoke.getByName("transcript-smoke");
 			const approvalName = "approval-smoke";
 			const conversationName = "conversations-smoke";
+			const deliverySafety = () => ctx.exports.ConversationSmoke.getByName(DELIVERY_SAFETY_SMOKE);
 			return smokeCheck(request, env, {
 				releases: () =>
 					Promise.all([
 						events().smokeRelease(),
+						deliverySafety().smokeRelease(),
 						models().smokeRelease(),
 						checkpoints().smokeRelease(),
 						skills().smokeRelease(),
@@ -67,6 +70,7 @@ export default {
 						ctx.exports.ApprovalSmoke.getByName(MCP_GRANT_SMOKE).smokeRelease(),
 						ctx.exports.ConversationSmoke.getByName(conversationName).smokeRelease(),
 					]),
+				"delivery-safety": (release) => deliverySafety().runDeliverySafety(release),
 				models: (release) => models().run(release),
 				events: (release) => events().run(release, true),
 				approvals: async (release) =>
