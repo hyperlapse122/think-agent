@@ -20,13 +20,15 @@ export type RunOrigin =
 	| "delegate"
 	| "approval"
 	| "skill review"
+	| "goal"
 	| "other";
 export type RunStatus = "running" | "completed" | "error" | "aborted" | "budget";
 export type AuxiliaryPurpose =
 	| "compaction"
 	| "capability check"
 	| "skill learning"
-	| "skill review";
+	| "skill review"
+	| "goal";
 
 export interface ModelUsage {
 	model: string;
@@ -85,7 +87,7 @@ export function estimateTokens(prompt: unknown, maxOutputTokens = 0) {
 
 export function meterCalls(meter: Meter, purpose?: AuxiliaryPurpose): CallMeter {
 	const estimate = ({ prompt, maxOutputTokens }: Parameters<CallMeter["admit"]>[0]) =>
-		purpose === "skill review"
+		purpose === "skill review" || purpose === "goal"
 			? new TextEncoder().encode(JSON.stringify(prompt)).byteLength + 512 + (maxOutputTokens ?? 0)
 			: estimateTokens(prompt, maxOutputTokens);
 	return {

@@ -34,7 +34,7 @@
 	{ "command": "tasks", "description": "Show progress on the open conversation's task list" },
 	{
 		"command": "goal",
-		"description": "Create, list, inspect, or cancel goals in the open conversation"
+		"description": "Create, start, inspect, or cancel goals in the open conversation"
 	},
 	{ "command": "context", "description": "Show context usage for the open conversation" },
 	{ "command": "compact", "description": "Summarize older messages in the open conversation" },

@@ -1,5 +1,7 @@
 import { GoalLedger } from "./goal-ledger.ts";
-import type { Goal } from "./goal-ledger.ts";
+import type { Goal, GoalScope } from "./goal-ledger.ts";
+
+import type { GoalWake } from "./goal-runs.ts";
 
 const MAX_GOALS = 20;
 const MAX_TEXT = 500;
@@ -19,28 +21,35 @@ export const GOAL_HELP = [
 	"/goal create RUNS TOKENS | OBJECTIVE | COMPLETION CRITERIA",
 	"/goal list",
 	"/goal status ID",
+	"/goal start ID",
 	"/goal cancel ID",
 	BUDGET_HELP,
 	TEXT_HELP,
-	"New goals stay pending until goal execution is available.",
+	"New goals stay pending until you confirm a start.",
 ].join("\n");
 
 const STOP_LABELS = {
 	criteria_met: "Completed",
 	cancelled: "Cancelled",
 	failed: "Stopped · Run failed",
+	interrupted: "Stopped · Run interrupted",
+	deployment_limit: "Stopped · Deployment token cap reached",
 	run_limit: "Stopped · Run cap reached",
 	token_limit: "Stopped · Token cap reached",
 } satisfies Record<NonNullable<Goal["reason"]>, string>;
 
-function status(goal: Goal) {
+export function goalStatus(goal: Goal, started = false) {
 	if (goal.reason) {
 		return STOP_LABELS[goal.reason];
 	}
 	if (goal.activeOccurrence) {
 		return "Running";
 	}
-	return goal.runs ? "Open · Between runs" : "Pending · Execution has not started";
+	return goal.runs
+		? "Open · Between runs"
+		: started
+			? "Queued"
+			: "Pending · Execution has not started";
 }
 
 function cap(text: string | undefined, max: number) {
@@ -67,6 +76,12 @@ export class OwnerGoals {
 	constructor(
 		private storage: DurableObjectStorage,
 		private containsCredential: (text: string) => boolean,
+		private runs?: {
+			started: (scope: GoalScope) => boolean;
+			start: (goal: GoalWake) => Promise<string>;
+			cancel: (scope: GoalScope) => Promise<void>;
+			retire: (conversation: string) => void;
+		},
 	) {
 		this.ledger = new GoalLedger(storage);
 	}
@@ -102,7 +117,7 @@ export class OwnerGoals {
 			sentAt?: number;
 			now: number;
 		},
-		scope: () => string | undefined,
+		scope: () => Omit<GoalWake, "id"> | undefined,
 	) {
 		const validId = Number.isSafeInteger(messageId) && messageId > 0;
 		const freshUpdate = owner && validId && this.observe(updateId, now);
@@ -124,16 +139,22 @@ export class OwnerGoals {
 		const conversation = scope();
 		return conversation === undefined
 			? "This conversation is being reset. Send /goal when it finishes."
-			: this.command(text, conversation, messageId);
+			: this.command(text, conversation.name, conversation.epoch, messageId);
 	}
 
 	retire(conversation: string, epoch: string | undefined) {
 		if (epoch !== undefined) {
-			this.ledger.removeConversation(goalScope(conversation, epoch));
+			const scope = goalScope(conversation, epoch);
+			if (this.runs) {
+				this.runs.retire(scope);
+			} else {
+				this.ledger.removeConversation(scope);
+			}
 		}
 	}
 
-	command(text: string, conversation: string, messageId: number) {
+	private async command(text: string, name: string, epoch: string, messageId: number) {
+		const conversation = goalScope(name, epoch);
 		const args = text.replace(GOAL_COMMAND, "").trim();
 		const [action] = args.split(/\s+/u, 1);
 		if (action === "create") {
@@ -147,12 +168,12 @@ export class OwnerGoals {
 							const objective = goal.objective ?? goal.criteria;
 							const preview =
 								objective.length > 65 ? objective.slice(0, 65).toWellFormed() + "…" : objective;
-							return `${id} · ${status(goal)}\n${preview}`;
+							return `${id} · ${goalStatus(goal, this.runs?.started({ conversation, id }))}\n${preview}`;
 						})
 						.join("\n\n")
 				: "No goals in this conversation. Send /goal to see how to create one.";
 		}
-		const request = /^(status|cancel)\s+(g-[1-9]\d{0,15})(?:\s+(confirm))?$/u.exec(args);
+		const request = /^(status|start|cancel)\s+(g-[1-9]\d{0,15})(?:\s+(confirm))?$/u.exec(args);
 		if (!request || (request[1] === "status" && request[3])) {
 			return GOAL_HELP;
 		}
@@ -164,7 +185,7 @@ export class OwnerGoals {
 		}
 		if (verb === "status") {
 			return [
-				`${id} · ${status(goal)}`,
+				`${id} · ${goalStatus(goal, this.runs?.started({ conversation, id }))}`,
 				...(goal.objective ? [`Objective\n${goal.objective}`] : []),
 				`Completion criteria\n${goal.criteria}`,
 				`Runs ${goal.runs} / ${goal.runLimit}`,
@@ -173,12 +194,30 @@ export class OwnerGoals {
 			].join("\n");
 		}
 		if (goal.reason) {
-			return `${id} · ${status(goal)}`;
+			return `${id} · ${goalStatus(goal, this.runs?.started({ conversation, id }))}`;
+		}
+		if (verb === "start") {
+			if (!goal.objective) {
+				return `${id} needs an objective. Send /goal to create a new goal.`;
+			}
+			if (this.runs?.started(scope)) {
+				return `${id} is already queued or running. See /goal status ${id}.`;
+			}
+			if (!confirm) {
+				return `Start ${id} with up to ${goal.runLimit} runs and ${goal.tokenLimit} tokens? Goal runs can only produce text. Send /goal start ${id} confirm to start.`;
+			}
+			return this.runs
+				? this.runs.start({ name, epoch, id })
+				: "Goal execution is unavailable here.";
 		}
 		if (!confirm) {
 			return `Cancel ${id}? The goal will stay in /goal list as cancelled. Send /goal cancel ${id} confirm to cancel it.`;
 		}
-		this.ledger.cancel(scope);
+		if (this.runs) {
+			await this.runs.cancel(scope);
+		} else {
+			this.ledger.cancel(scope);
+		}
 		return `Cancelled ${id}.`;
 	}
 
@@ -207,6 +246,6 @@ export class OwnerGoals {
 		}
 		const id = `g-${messageId}`;
 		this.ledger.create({ conversation, id }, { objective, criteria, runLimit, tokenLimit });
-		return `Saved ${id}. Pending until goal execution is available.\nSee /goal status ${id}.`;
+		return `Saved ${id}. Send /goal start ${id} to review and start it.`;
 	}
 }

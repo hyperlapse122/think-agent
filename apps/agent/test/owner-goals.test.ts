@@ -1,7 +1,8 @@
 import "../src/index.ts";
 import { getAgentByName } from "agents";
-import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
-import { exports } from "cloudflare:workers";
+import { z } from "zod";
+import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import { GoalLedger } from "../src/goal-ledger.ts";
 import { goalScope } from "../src/owner-goals.ts";
@@ -158,4 +159,284 @@ it("blocks unauthorized, forwarded, stale and invalid commands without model cal
 	);
 	expect(await goal(606, "/goal list")).toContain("No goals");
 	expect(model.prompts).toEqual([]);
+});
+
+it("starts only after owner confirmation and carries progress into a second durable wake", async () => {
+	const sent = fakeTelegram();
+	vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+	const start = Date.now();
+	try {
+		await goal(700, "/goal create 3 12000 | Draft an inventory checklist | Include a recount step");
+		expect(await goal(701, "/goal start g-700")).toContain("/goal start g-700 confirm");
+		expect(model.background).toEqual([]);
+		expect(await goal(702, "/goal start g-700 confirm")).toContain("Started g-700");
+		model.backgroundAnswer = '{"status":"continue","progress":"Drafted an item list."}';
+		vi.setSystemTime(start + 10_000);
+		expect(await runDurableObjectAlarm(await main())).toBe(true);
+		expect(await goal(703, "/goal status g-700")).toContain("Drafted an item list.");
+		await abortAllDurableObjects();
+		model.backgroundAnswer =
+			'{"status":"complete","progress":"Recount mismatches.","evidence":"The checklist includes a recount step."}';
+		vi.setSystemTime(start + 20_000);
+		expect(await runDurableObjectAlarm(await main())).toBe(true);
+		expect(await goal(704, "/goal status g-700")).toContain("Completed");
+		expect(model.background.map(({ tools }) => tools)).toEqual([0, 0]);
+		expect(model.background[1].prompt).toContain("Drafted an item list.");
+		await vi.waitFor(() =>
+			expect(sent.filter((body) => body.includes("Goal g-700 in"))).toHaveLength(1),
+		);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+const continuing = '{"status":"continue","progress":"Drafted a step."}';
+
+async function startGoal(id: number, runs: number, tokens: number) {
+	await goal(id, `/goal create ${runs} ${tokens} | Draft a checklist | Include review`);
+	expect(await goal(id + 1, `/goal start g-${id} confirm`)).toContain(`Started g-${id}`);
+	const agent = await main();
+	const schedule = await runInDurableObject(agent, async (instance) => {
+		const rows = await instance.listSchedules();
+		return rows.find(
+			({ callback, payload }) =>
+				callback === "runGoal" &&
+				payload &&
+				typeof payload === "object" &&
+				"id" in payload &&
+				payload.id === `g-${id}`,
+		);
+	});
+	if (!schedule) {
+		throw new Error("Expected a durable goal schedule");
+	}
+	const payload = z
+		.object({ name: z.string(), epoch: z.string(), id: z.string() })
+		.parse(schedule.payload);
+	return { agent, schedule: { ...schedule, payload }, payload };
+}
+
+it("refuses a request that does not fit and never bills a replayed or exhausted wake", async () => {
+	const sent = fakeTelegram();
+	const tooSmall = await startGoal(800, 4, 100);
+	await tooSmall.agent.runGoal(tooSmall.payload, tooSmall.schedule);
+	expect(await goal(802, "/goal status g-800")).toContain("Token cap reached");
+	expect(await goal(803, "/goal status g-800")).toContain("Runs 0 / 4");
+	expect(model.background).toEqual([]);
+
+	const limited = await startGoal(810, 1, 12_000);
+	model.backgroundAnswer = continuing;
+	await limited.agent.runGoal(limited.payload, limited.schedule);
+	await limited.agent.runGoal(limited.payload, limited.schedule);
+	expect(await goal(812, "/goal status g-810")).toContain("Run cap reached");
+	expect(model.background).toHaveLength(1);
+	await vi.waitFor(() => {
+		expect(sent.filter((body) => body.includes("Goal g-800 in"))).toHaveLength(1);
+		expect(sent.filter((body) => body.includes("Goal g-810 in"))).toHaveLength(1);
+	});
+});
+
+it("keeps the reservation when usage is unknown and rejects completion without evidence", async () => {
+	fakeTelegram();
+	const unknown = await startGoal(820, 3, 1800);
+	model.backgroundInput = undefined;
+	model.backgroundOutput = undefined;
+	model.backgroundAnswer = continuing;
+	await unknown.agent.runGoal(unknown.payload, unknown.schedule);
+	const status = await goal(822, "/goal status g-820");
+	expect(status).toMatch(/Tokens 1\d{3} \/ 1800/u);
+	await unknown.agent.runGoal(unknown.payload, {
+		...unknown.schedule,
+		time: unknown.schedule.time + 5,
+	});
+	expect(await goal(823, "/goal status g-820")).toContain("Token cap reached");
+	expect(model.background).toHaveLength(1);
+
+	const malformed = await startGoal(830, 3, 12_000);
+	model.backgroundInput = 200;
+	model.backgroundOutput = 13;
+	model.backgroundAnswer = '{"status":"complete","progress":"Done."}';
+	await malformed.agent.runGoal(malformed.payload, malformed.schedule);
+	const failed = await goal(832, "/goal status g-830");
+	expect(failed).toContain("Run failed");
+	expect(failed).toContain("Tokens 213 / 12000");
+	expect(failed).toContain("No progress yet.");
+});
+
+it("fences duplicate wakes and late results after cancellation", async () => {
+	const sent = fakeTelegram();
+	const running = await startGoal(840, 3, 12_000);
+	const pause = Promise.withResolvers<void>();
+	model.backgroundHold = pause.promise;
+	model.backgroundAnswer = continuing;
+
+	const pending = running.agent.runGoal(running.payload, running.schedule);
+	try {
+		await vi.waitFor(() => expect(model.background).toHaveLength(1));
+		await running.agent.runGoal(running.payload, running.schedule);
+		expect(await goal(842, "/goal cancel g-840 confirm")).toContain("Cancelled g-840");
+	} finally {
+		pause.resolve();
+		await pending;
+	}
+	await running.agent.runGoal(running.payload, {
+		...running.schedule,
+		time: running.schedule.time + 5,
+	});
+	expect(await goal(843, "/goal status g-840")).toContain("No progress yet");
+	expect(model.background).toHaveLength(1);
+	await vi.waitFor(() =>
+		expect(sent.filter((body) => body.includes("Goal g-840 in"))).toHaveLength(1),
+	);
+});
+
+it("stops an interrupted durable claim on restart and delivers the reason once", async () => {
+	const sent = fakeTelegram();
+	const { agent, schedule, payload } = await startGoal(850, 3, 12_000);
+	await runInDurableObject(agent, (_, { storage }) => {
+		const ledger = new GoalLedger(storage);
+		expect(
+			ledger.claim(
+				{ conversation: goalScope(payload.name, payload.epoch), id: payload.id },
+				String(schedule.time),
+				2200,
+			),
+		).toBe("claimed");
+	});
+	await abortAllDurableObjects();
+	const status = await goal(852, "/goal status g-850");
+	expect(status).toContain("Run interrupted");
+	expect(status).toContain("Runs 1 / 3");
+	expect(status).toContain("Tokens 2200 / 12000");
+	const restarted = await main();
+	await restarted.runGoal(payload, schedule);
+	await restarted.runGoal(payload, schedule);
+	expect(model.background).toEqual([]);
+	await vi.waitFor(() =>
+		expect(sent.filter((body) => body.includes("Goal g-850 in"))).toHaveLength(1),
+	);
+});
+
+it("pins terminal delivery to the original conversation and suppresses stale work after reset", async () => {
+	const sent = fakeTelegram();
+	await goal(860, "/new original");
+	const original = await startGoal(861, 1, 12_000);
+	await goal(863, "/new goal-delivery-sibling");
+	expect(await goal(864, "/goal start g-861 confirm")).toContain("No goal");
+	model.backgroundAnswer = continuing;
+	await original.agent.runGoal(original.payload, original.schedule);
+	await vi.waitFor(() =>
+		expect(sent.filter((body) => body.includes("Goal g-861 in original"))).toHaveLength(1),
+	);
+
+	await goal(865, "/resume original");
+	const resetting = await startGoal(866, 3, 12_000);
+	const pause = Promise.withResolvers<void>();
+	model.backgroundHold = pause.promise;
+	const pending = resetting.agent.runGoal(resetting.payload, resetting.schedule);
+	try {
+		await vi.waitFor(() => expect(model.background).toHaveLength(2));
+		await goal(868, "/reset original confirm");
+	} finally {
+		pause.resolve();
+		await pending;
+	}
+	await resetting.agent.runGoal(resetting.payload, resetting.schedule);
+	expect(await goal(869, "/goal list")).toContain("No goals");
+	expect(model.background).toHaveLength(2);
+	expect(sent.filter((body) => body.includes("Goal g-866 in"))).toEqual([]);
+});
+
+it("stops an observed token overrun and honors the deployment guard before dispatch", async () => {
+	fakeTelegram();
+	const over = await startGoal(880, 4, 1800);
+	model.backgroundAnswer = continuing;
+	model.backgroundInput = 1900;
+	await over.agent.runGoal(over.payload, over.schedule);
+	const status = await goal(882, "/goal status g-880");
+	expect(status).toContain("Token cap reached");
+	expect(status).toContain("Tokens 1901 / 1800");
+
+	const blocked = await startGoal(883, 4, 12_000);
+	await runInDurableObject(blocked.agent, (_, { storage }) => {
+		storage.sql.exec(
+			"UPDATE runs SET input = ? WHERE id LIKE ?",
+			Number(env.DAILY_TOKEN_BUDGET),
+			"%:g-880:%",
+		);
+	});
+	try {
+		await blocked.agent.runGoal(blocked.payload, blocked.schedule);
+		const denied = await goal(885, "/goal status g-883");
+		expect(denied).toContain("Deployment token cap reached");
+		expect(denied).toContain("Runs 0 / 4");
+		expect(model.background).toHaveLength(1);
+	} finally {
+		await runInDurableObject(blocked.agent, (_, { storage }) => {
+			storage.sql.exec("UPDATE runs SET input = 1900 WHERE id LIKE ?", "%:g-880:%");
+		});
+	}
+});
+
+it("retires a committed but unsent notification when the conversation is deleted", async () => {
+	const sent = fakeTelegram();
+	await goal(890, "/new goal-retention");
+	const terminal = await startGoal(891, 1, 12_000);
+	model.backgroundAnswer = continuing;
+	await runInDurableObject(terminal.agent, async (instance) => {
+		const launch = vi
+			.spyOn(instance.tasks, "run")
+			.mockRejectedValueOnce(new Error("launch interrupted"));
+		try {
+			await expect(instance.runGoal(terminal.payload, terminal.schedule)).rejects.toThrow(
+				"launch interrupted",
+			);
+		} finally {
+			launch.mockRestore();
+		}
+	});
+
+	await goal(893, "/new goal-retention-sibling");
+	await runInDurableObject(terminal.agent, async (instance, { storage }) => {
+		storage.sql.exec("UPDATE conversations SET used = 0 WHERE name = 'goal-retention'");
+		await instance.expireConversations(1);
+		expect(
+			storage.sql.exec("SELECT state, parts FROM deliveries WHERE key LIKE '%:g-891'").one(),
+		).toEqual({
+			state: "cancelled",
+			parts: "[]",
+		});
+	});
+	await abortAllDurableObjects();
+	await goal(894, "/new goal-retention");
+	await (await main()).runGoal(terminal.payload, terminal.schedule);
+	expect(await goal(895, "/goal list")).toContain("No goals");
+	expect(model.background).toHaveLength(1);
+	expect(sent.filter((body) => body.includes("Goal g-891 in"))).toEqual([]);
+});
+
+it("keeps a cancelled durable reservation from reaching the model provider", async () => {
+	fakeTelegram();
+	const queued = await startGoal(900, 3, 12_000);
+	await runInDurableObject(queued.agent, async (instance, { storage }) => {
+		const admitted = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const sync = vi.spyOn(storage, "sync").mockImplementationOnce(async () => {
+			admitted.resolve();
+			await release.promise;
+		});
+		const pending = instance.runGoal(queued.payload, queued.schedule);
+		try {
+			await admitted.promise;
+			expect(await goal(902, "/goal cancel g-900 confirm")).toContain("Cancelled g-900");
+		} finally {
+			release.resolve();
+			await pending;
+			sync.mockRestore();
+		}
+	});
+	const status = await goal(903, "/goal status g-900");
+	expect(status).toContain("Runs 1 / 3");
+	expect(status).toContain("Cancelled");
+	expect(model.background).toEqual([]);
 });

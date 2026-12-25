@@ -279,16 +279,21 @@ Type these commands in the private owner chat. They use the currently open conve
 | Command | Result |
 | --- | --- |
 | `/goal` | Shows command syntax |
-| `/goal create 3 12000 \| Check inventory \| Verify every row against the count sheet` | Saves a goal with a cap of 3 runs and 12,000 tokens, and returns its ID |
+| `/goal create 3 12000 \| Draft an inventory checklist \| Include a recount step` | Saves a goal with a cap of 3 runs and 12,000 tokens, and returns its ID |
+| `/goal start ID` | Shows the limits before starting. Send `/goal start ID confirm` to start |
 | `/goal list` | Lists saved goals, newest first |
 | `/goal status ID` | Shows the objective, completion criteria, status, budget usage, and latest progress |
 | `/goal cancel ID` | Shows the confirmation command. Send `/goal cancel ID confirm` to cancel |
 
 Use whole numbers from 1 to 20 for the run cap and 1 to 1,000,000 for the token cap. Write the objective and completion criteria on one line each with 1 to 500 characters per field. Use `|` only to separate the fields. Each conversation can hold 20 goals, including cancelled goals.
 
-Saved goals stay **Pending** until execution is available. Goal commands make no model calls. The bot rejects forwarded, replayed, out-of-order, and over-ten-minute-old goal commands. If a reply goes missing, check `/goal list` or `/goal status ID` in that conversation. Goal replies are omitted from `/deliveries`.
+A saved goal stays pending until you confirm the start. Goal runs can draft and reason from the objective, completion criteria, and latest progress. They have no tools or access to the conversation transcript, files, memory, or the web. Write criteria the model can check against its own text. For example, `/goal create 3 12000 | Draft an inventory checklist | Include a recount step`.
 
-Reset and conversation retention deletion remove that conversation's saved goals. Reusing its name starts a new goal list.
+The agent uses the deployment primary model, with at most one request per run and up to 384 output tokens per request. Before calling, it reserves the estimated input and maximum output from the remaining goal budget. The deployment's run and daily limits apply too. The safest way to allow several runs is to leave room for the next reservation. Cached input counts in full. Missing usage keeps the reservation, and reported usage above the remaining budget stops the goal. Providers can report more input tokens than the preflight estimate.
+
+The bot posts the stop reason in the private owner chat with the originating conversation name. Use `/goal status ID` there to read the latest work and completion evidence. Possible reasons include completion, run or token cap, deployment cap, cancellation, failure, and interruption. A restart between runs keeps the progress. A restart during a claimed run keeps its charge and stops the goal. Telegram sends with an unknown result appear in `/deliveries` for manual handling.
+
+The bot rejects forwarded, replayed, out-of-order, and over-ten-minute-old goal commands. If a command reply goes missing, check `/goal list` or `/goal status ID` in that conversation. Reset or retention deletion removes its goals and retires unsent notifications. A request already sent to a provider or Telegram cannot be recalled.
 
 Each conversation has one list, with up to 12 items of 160 characters each. Finished items stay visible until you ask the agent to replace or clear the list. The list survives restarts and conversation summaries. A reset or retention deletion clears it.
 

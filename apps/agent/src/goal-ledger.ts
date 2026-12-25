@@ -13,7 +13,8 @@ export type GoalSpec = {
 	tokenLimit: number;
 };
 
-type StopReason = "criteria_met" | "run_limit" | "token_limit" | "cancelled" | "failed";
+type ExternalStop = "token_limit" | "cancelled" | "interrupted" | "deployment_limit" | "failed";
+type StopReason = "criteria_met" | "run_limit" | ExternalStop;
 
 export type Goal = Omit<GoalSpec, "objective"> & {
 	objective: string | null;
@@ -31,7 +32,7 @@ type Settlement = {
 	tokens?: number;
 	incomplete?: boolean;
 } & (
-	| { outcome: "continue" | "failed"; progress?: string }
+	| { outcome: "continue" | "failed" | "interrupted"; progress?: string }
 	| { outcome: "complete"; progress: string }
 );
 
@@ -240,6 +241,10 @@ export class GoalLedger {
 	}
 
 	cancel(scope: GoalScope) {
+		return this.stop(scope, "cancelled");
+	}
+
+	stop(scope: GoalScope, reason: ExternalStop) {
 		return this.storage.transactionSync(() => {
 			const { conversation, id } = scope;
 			const goal = this.get(scope);
@@ -247,12 +252,14 @@ export class GoalLedger {
 				return false;
 			}
 			this.sql.exec(
-				"UPDATE goal_occurrences SET status = 'cancelled' WHERE conversation = ? AND goal = ? AND status = 'active'",
+				"UPDATE goal_occurrences SET status = ? WHERE conversation = ? AND goal = ? AND status = 'active'",
+				reason,
 				conversation,
 				id,
 			);
 			this.sql.exec(
-				"UPDATE goals SET reason = 'cancelled' WHERE conversation = ? AND id = ?",
+				"UPDATE goals SET reason = ? WHERE conversation = ? AND id = ?",
+				reason,
 				conversation,
 				id,
 			);
@@ -299,8 +306,8 @@ export class GoalLedger {
 			reason = "token_limit";
 		} else if (result.outcome === "complete") {
 			reason = "criteria_met";
-		} else if (result.outcome === "failed") {
-			reason = "failed";
+		} else if (result.outcome === "failed" || result.outcome === "interrupted") {
+			reason = result.outcome;
 		} else if (charge === goal.tokenLimit - previous) {
 			reason = "token_limit";
 		} else if (goal.runs === goal.runLimit) {
