@@ -120,6 +120,12 @@ it("pins manual and scheduled routing and recovers an unavailable override throu
 		runInDurableObject(await main(), (_agent, { storage }) =>
 			new Runs(storage, { run: 1, day: 1 }, {}, "UTC").backgroundModel(run, "schedule"),
 		);
+	const expectCompleted = async (run: string) => {
+		const submission = await runInDurableObject(await main(), (agent) =>
+			agent.waitForSubmission(run, { timeoutMs: 1000 }),
+		);
+		expect(submission?.status).toBe("completed");
+	};
 	const manual = `schedule:${job.id}:manual:800002`;
 	vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 120_000 });
 	try {
@@ -131,28 +137,41 @@ it("pins manual and scheduled routing and recovers an unavailable override throu
 		vi.useRealTimers();
 	}
 	await abortAllDurableObjects();
-	await runInDurableObject(await main(), (agent) => agent.deliverManualReminder(800_002));
-	await vi.waitFor(
-		async () =>
-			expect(await snapshot(manual)).toMatchObject({
-				primary: specific,
-				provider: "workers-ai",
-				fallback: { id: fallback, tools: true },
-			}),
-		{ timeout: 5000 },
-	);
-	await vi.waitFor(() => expect(model.tools[0]).toEqual([]));
-
-	expect(await send(800_004, `${setting} set ${specific}`)).toContain(specific);
+	// Keep the manual turn active so the scheduled turn must wait in the queue.
+	const hold = Promise.withResolvers<void>();
+	model.hold = hold.promise;
 	const now = scheduledSecond;
-	await runInDurableObject(await main(), (agent) =>
-		agent.deliverReminder(report, { ...job, time: now }),
-	);
 	const automatic = `schedule:${job.id}:${now}`;
-	await vi.waitFor(async () =>
-		expect(await snapshot(automatic)).toMatchObject({ primary: specific }),
-	);
+	try {
+		await runInDurableObject(await main(), (agent) => agent.deliverManualReminder(800_002));
+		await vi.waitFor(
+			async () =>
+				expect(await snapshot(manual)).toMatchObject({
+					primary: specific,
+					provider: "workers-ai",
+					fallback: { id: fallback, tools: true },
+				}),
+			{ timeout: 5000 },
+		);
+		await vi.waitFor(() => expect(model.tools[0]).toEqual([]));
+
+		expect(await send(800_004, `${setting} set ${specific}`)).toContain(specific);
+		await runInDurableObject(await main(), (agent) =>
+			agent.deliverReminder(report, { ...job, time: now }),
+		);
+		await runInDurableObject(await main(), (_agent, { storage }) => {
+			const runs = new Runs(storage, { run: 1, day: 1 }, {}, "UTC");
+			expect(runs.queuedReportModel(automatic)).toMatchObject({ primary: specific });
+			expect(runs.backgroundModel(automatic, "schedule")).toBeUndefined();
+		});
+	} finally {
+		hold.resolve();
+	}
+	// Think runs these turns serially. Check settlement in submission order.
+	await expectCompleted(manual);
+	await expectCompleted(automatic);
 	await vi.waitFor(() => expect(sent.filter((body) => body.includes("pong"))).toHaveLength(2));
+	expect(await snapshot(automatic)).toMatchObject({ primary: specific });
 
 	removeSpecific();
 	expect(await send(800_005, `${setting} set ${specific}`)).toContain(
@@ -165,12 +184,12 @@ it("pins manual and scheduled routing and recovers an unavailable override throu
 		await agent.deliverReminder(report, { ...job, time: now - 5 });
 		await agent.deliverReminder(sibling.payload, { ...sibling, time: now });
 	});
-	await vi.waitFor(async () => {
-		expect(await snapshot(`schedule:${job.id}:${now - 5}`)).toMatchObject({ primary: fallback });
-		expect(await snapshot(`schedule:${sibling.id}:${now}`)).toMatchObject({ primary: fallback });
-	});
-	expect(await snapshot(automatic)).toMatchObject({ primary: specific });
+	await expectCompleted(`schedule:${job.id}:${now - 5}`);
+	await expectCompleted(`schedule:${sibling.id}:${now}`);
 	await vi.waitFor(() => expect(sent.filter((body) => body.includes("pong"))).toHaveLength(4));
+	expect(await snapshot(`schedule:${job.id}:${now - 5}`)).toMatchObject({ primary: fallback });
+	expect(await snapshot(`schedule:${sibling.id}:${now}`)).toMatchObject({ primary: fallback });
+	expect(await snapshot(automatic)).toMatchObject({ primary: specific });
 });
 
 it("preserves legacy report budget rows when adding queued routes", async () => {
