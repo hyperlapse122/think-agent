@@ -1,5 +1,6 @@
 import { getAgentByName } from "agents";
 import { CLIENT_PATH, clientSocket } from "./client.ts";
+import { COMMAND_ROUTING_SMOKE } from "./command-routing-smoke.ts";
 import { DELIVERY_SAFETY_SMOKE } from "./delivery-safety-smoke.ts";
 import { EVENT_PATH, eventWebhook } from "./events.ts";
 import { FALLBACK_CANARY_PATH, fallbackCanaryCheck } from "./fallback-canary.ts";
@@ -55,12 +56,14 @@ export default {
 			const transcript = () => ctx.exports.TranscriptSmoke.getByName("transcript-smoke");
 			const approvalName = "approval-smoke";
 			const conversationName = "conversations-smoke";
+			const commandRouting = () => ctx.exports.ConversationSmoke.getByName(COMMAND_ROUTING_SMOKE);
 			const deliverySafety = () => ctx.exports.ConversationSmoke.getByName(DELIVERY_SAFETY_SMOKE);
 			return smokeCheck(request, env, {
 				releases: () =>
 					Promise.all([
 						events().smokeRelease(),
 						deliverySafety().smokeRelease(),
+						commandRouting().smokeRelease(),
 						models().smokeRelease(),
 						checkpoints().smokeRelease(),
 						skills().smokeRelease(),
@@ -69,6 +72,7 @@ export default {
 						ctx.exports.ApprovalSmoke.getByName(MCP_GRANT_SMOKE).smokeRelease(),
 						ctx.exports.ConversationSmoke.getByName(conversationName).smokeRelease(),
 					]),
+				"command-routing": (release) => commandRouting().runCommandRouting(release),
 				"delivery-safety": (release) => deliverySafety().runDeliverySafety(release),
 				models: (release) => models().run(release),
 				events: (release) => events().run(release, true),

@@ -146,6 +146,12 @@ case "$*" in
 			[[ $* == *'-X POST'* ]]
 			[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == 'Monitor history smoke: '* ]]
 			;;
+		*'Accept: application/vnd.think-agent.command-routing-smoke+json'*)
+			fixture=command-routing
+			verdict=${COMMAND_ROUTING_PROBE:-ok}
+			[[ $* == *'-X POST'* ]]
+			[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == 'Delivery safety smoke: '* ]]
+			;;
 		*'Accept: application/vnd.think-agent.transcript-smoke+json'*)
 			fixture=transcript
 			verdict=${TRANSCRIPT_PROBE:-ok}
@@ -267,6 +273,7 @@ run_smoke() {
 	: >"$MOCK_DIR/goals-attempts"
 	: >"$MOCK_DIR/monitor-history-attempts"
 	: >"$MOCK_DIR/delivery-safety-attempts"
+	: >"$MOCK_DIR/command-routing-attempts"
 	: >"$GITHUB_STEP_SUMMARY"
 	BASH_ENV="$mock_dir/clock" WEBHOOK_INFO=$1 bash "$smoke" "$origin" test-sha
 }
@@ -367,7 +374,13 @@ expect_success() {
 		exit 1
 	fi
 	[[ $(wc -l <"$MOCK_DIR/delivery-safety-attempts") == "${EXPECTED_DELIVERY_SAFETY_ATTEMPTS:-1}" ]]
-	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`"$'\n'"Approval smoke: \`$approvals\`"$'\n'"MCP grant smoke: \`$grants\`"$'\n'"Event smoke: \`$events\`"$'\n'"Skills smoke: \`$skills\`"$'\n'"Model settings smoke: \`$models\`"$'\n'"Office document smoke: \`$documents\`"$'\n'"Text attachment smoke: \`$text_attachments\`"$'\n'"Web policy smoke: \`$web_policy\`"$'\n'"Goal controls smoke: \`$goals\`"$'\n'"Monitor history smoke: \`$monitor_history\`"$'\n'"Delivery safety smoke: \`$delivery_safety\`" ]]
+	local command_routing='{"release":"test-sha","checks":{"command-routing":"ok"}}'
+	if [[ $output != *"Command routing smoke: $command_routing"* ]]; then
+		echo "$label should record a release-matched command routing pass" >&2
+		exit 1
+	fi
+	[[ $(wc -l <"$MOCK_DIR/command-routing-attempts") == "${EXPECTED_COMMAND_ROUTING_ATTEMPTS:-1}" ]]
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`"$'\n'"Approval smoke: \`$approvals\`"$'\n'"MCP grant smoke: \`$grants\`"$'\n'"Event smoke: \`$events\`"$'\n'"Skills smoke: \`$skills\`"$'\n'"Model settings smoke: \`$models\`"$'\n'"Office document smoke: \`$documents\`"$'\n'"Text attachment smoke: \`$text_attachments\`"$'\n'"Web policy smoke: \`$web_policy\`"$'\n'"Goal controls smoke: \`$goals\`"$'\n'"Monitor history smoke: \`$monitor_history\`"$'\n'"Delivery safety smoke: \`$delivery_safety\`"$'\n'"Command routing smoke: \`$command_routing\`" ]]
 	[[ $(wc -l <"$mcp_grant_attempts") == 1 ]]
 	[[ $(wc -l <"$checkpoint_attempts") == 1 && $(wc -l <"$transcript_attempts") == "$expected_transcripts" ]]
 	[[ $(wc -l <"$conversation_attempts") == 1 && $(wc -l <"$approval_attempts") == 1 ]]
@@ -601,7 +614,8 @@ for probe in wrong-release false-pass unexpected-status extra-fields extra-docum
 done
 WEB_POLICY_PROBE=transient EXPECTED_WEB_POLICY_ATTEMPTS=2 expect_success 'Web policy release propagation' "$healthy"
 summary=$(cat "$GITHUB_STEP_SUMMARY")
-monitor_summary=${summary%$'\n'*}
+delivery_summary=${summary%$'\n'*}
+monitor_summary=${delivery_summary%$'\n'*}
 goal_summary=${monitor_summary%$'\n'*}
 web_policy_summary=${goal_summary%$'\n'*}
 prior_summaries=${web_policy_summary%$'\n'*}
@@ -650,5 +664,15 @@ for probe in wrong-release missing-verdict false-pass unexpected-status extra-fi
 	DELIVERY_SAFETY_PROBE=$probe expect_failure "Delivery safety $probe" "$healthy" 'Delivery safety smoke'
 	[[ $(cat "$GITHUB_STEP_SUMMARY") == "$monitor_summary" ]]
 	expect_fixture_attempts "$probe" "$MOCK_DIR/delivery-safety-attempts"
+done
+COMMAND_ROUTING_PROBE=transient EXPECTED_COMMAND_ROUTING_ATTEMPTS=2 expect_success 'Command routing release propagation' "$healthy"
+routing_failure='{"release":"test-sha","checks":{"command-routing":"failed"}}'
+COMMAND_ROUTING_PROBE=failed expect_failure 'Command routing check failed' "$healthy" "Command routing smoke: $routing_failure"
+[[ $(cat "$GITHUB_STEP_SUMMARY") == "$delivery_summary"$'\n'"Command routing smoke: \`$routing_failure\`" ]]
+expect_fixture_attempts failed "$MOCK_DIR/command-routing-attempts"
+for probe in wrong-release missing-verdict false-pass unexpected-status extra-fields extra-document invalid stale auth nonempty timeout; do
+	COMMAND_ROUTING_PROBE=$probe expect_failure "Command routing $probe" "$healthy" 'Command routing smoke'
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "$delivery_summary" ]]
+	expect_fixture_attempts "$probe" "$MOCK_DIR/command-routing-attempts"
 done
 echo 'Deploy smoke checks passed.'

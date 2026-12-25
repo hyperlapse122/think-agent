@@ -1,6 +1,7 @@
 import { createAI } from "agents/models/ai-sdk";
 import { generateText } from "ai";
 import { approvalStages } from "./approval-smoke.ts";
+import { COMMAND_ROUTING_SMOKE } from "./command-routing-smoke.ts";
 import { checkpointStages } from "./checkpoint-smoke.ts";
 import { DELIVERY_SAFETY_SMOKE } from "./delivery-safety-smoke.ts";
 import { inspectDoctor } from "./doctor.ts";
@@ -28,8 +29,10 @@ type Fixture =
 	| "skills"
 	| "events"
 	| "models"
-	| "delivery-safety";
+	| "delivery-safety"
+	| "command-routing";
 const fixtureMediaTypes = new Map<string, Fixture>([
+	[`application/vnd.think-agent.${COMMAND_ROUTING_SMOKE}+json`, "command-routing"],
 	[`application/vnd.think-agent.${DELIVERY_SAFETY_SMOKE}+json`, "delivery-safety"],
 	["application/vnd.think-agent.models-smoke+json", "models"],
 	["application/vnd.think-agent.skills-smoke+json", "skills"],
@@ -220,7 +223,7 @@ export async function smokeCheck(
 		);
 	}
 	if (fixture) {
-		const verdict = await probe(() => runFixture[fixture](release));
+		const verdict = await probe(async () => (await runFixture[fixture](release)) === true);
 		return Response.json(
 			{ release, checks: { [fixture]: verdict } },
 			{ status: verdict === "ok" ? 200 : 503, headers },

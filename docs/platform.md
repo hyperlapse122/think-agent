@@ -562,6 +562,24 @@ deployed release in `If-Match`. Deploy requires HTTP 200 and the exact response
 This probe uses no real owner state or credentials. Telegram webhook delivery,
 provider availability, and receipt require separate evidence.
 
+### Direct command routing smoke
+
+Deploy passes synthetic owner input through the shared command reply dispatcher
+in a dedicated `ConversationSmoke` instance. Its text-only adapter records
+ordered, bounded plain replies to a local DM and discards buttons. A typed
+approval leaves a synthetic request pending. An injected failure on the second
+part ends the send without replaying it or entering Telegram delivery recovery.
+The fixture uses isolated approval tables and local callbacks. It drops the
+tables after each run, with a cleanup alarm for interrupted runs.
+
+To rerun the probe, use the authenticated checkpoint command with
+`Accept: application/vnd.think-agent.command-routing-smoke+json` and the deployed
+release in `If-Match`. Deploy requires HTTP 200 and the exact response
+`{"release":"<release-sha>","checks":{"command-routing":"ok"}}`. HTTP 503 reports
+`command-routing: "failed"`. The summary records only the release and verdict.
+This probe uses no real owner data, model calls, or provider requests. Real
+Telegram webhook delivery, formatting, and receipt require separate evidence.
+
 ### Releases
 
 Before publishing, the live tool-choice check runs two page lookups and two controls with Claude Sonnet 5.6. Each lookup gets two model calls and each control gets one. The check counts the full prompt before each call and rejects estimates over 11,600 input tokens. It caps each response at 512 tokens and permits only five-minute cache writes.

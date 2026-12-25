@@ -1,7 +1,76 @@
 import type { MessengerDefinition } from "@cloudflare/think/messengers";
-import type { Buttons } from "./telegram.ts";
+import { approvalChoice } from "./approvals.ts";
+import { GOAL_COMMAND } from "./owner-goals.ts";
+import { TELEGRAM_PROVIDER, telegramCommandPost } from "./telegram.ts";
+import type { Buttons, Reply, TelegramCommandAdapter } from "./telegram.ts";
 
-type Adapter = MessengerDefinition["adapter"];
+type Adapter = Pick<TelegramCommandAdapter, "openDM" | "postMessage" | typeof telegramCommandPost>;
+type Messenger = Pick<MessengerDefinition, "provider" | "capabilities"> & { adapter: Adapter };
+type FailedSend = Exclude<
+	Awaited<ReturnType<NonNullable<Adapter[typeof telegramCommandPost]>>>,
+	"sent"
+>;
+
+export async function routeCommandReply(
+	messenger: Messenger,
+	owner: string,
+	{
+		input,
+		direct,
+		ownerInput,
+		failedReply,
+	}: {
+		input: string | undefined;
+		direct: boolean;
+		ownerInput: (direct: boolean) => Promise<Reply | undefined>;
+		failedReply: (reply: Reply, outcome: FailedSend) => Promise<void>;
+	},
+) {
+	if (messenger.provider !== TELEGRAM_PROVIDER) {
+		throw new Error("The owner webhook requires the Telegram messenger");
+	}
+	const { capabilities } = messenger;
+	const { adapter } = messenger;
+	const postTelegram = adapter[telegramCommandPost];
+	const [command, action] = input?.trim().split(/\s+/u) ?? [];
+	const decision =
+		(command === "/approvals" && approvalChoice(action)) ||
+		(command === "/skills" && action === "approve") ||
+		(command === "/mcp" && (action === "allow" || action === "trust"));
+	const reply =
+		decision && (!postTelegram || capabilities?.supportsActions !== true)
+			? "This channel does not accept approval decisions in text."
+			: await ownerInput(direct && !!postTelegram);
+	if (reply === undefined) {
+		return;
+	}
+	const text = typeof reply === "string" ? reply : reply.text;
+	const transcript = typeof reply === "object" && reply.transcript === true;
+	const buttons =
+		capabilities?.supportsActions === true && typeof reply === "object" ? reply.buttons : undefined;
+	const parts = commandParts(text, capabilities?.maxMessageLength);
+	if (postTelegram) {
+		for (const [index, part] of parts.entries()) {
+			const outcome = await postTelegram(
+				part,
+				index === parts.length - 1 ? buttons : undefined,
+				transcript,
+			);
+			if (outcome === "sent") {
+				continue;
+			}
+			// Goal details and transcripts can become stale or private before a retry.
+			if (!transcript && !GOAL_COMMAND.test(input ?? "")) {
+				const remaining = parts.slice(index).join("");
+				await failedReply(buttons ? { text: remaining, buttons } : remaining, outcome);
+			}
+			break;
+		}
+	} else {
+		await postCommandParts(adapter, owner, parts, buttons);
+	}
+	return { text, buttons };
+}
 
 export function commandParts(text: string, limit?: number) {
 	text = text.toWellFormed();
