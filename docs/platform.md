@@ -482,6 +482,25 @@ The offline Worker test substitutes responses at the two AI binding calls. It ex
 
 Live acceptance remains pending under [#197](https://github.com/hyperlapse122/think-agent/issues/197). The owner authorized one Workers AI invocation with synthetic input and zero retries, outside recurring Deploy checks and the release evaluation ledger. The live operation must persist the claim before calling the provider, reject concurrent claims and replays across releases, and fail closed if the outcome is ambiguous.
 
+### Page monitor history smoke
+
+Deploy runs the shipped monitor schedule handler and history reader in a
+dedicated `ConversationSmoke` Durable Object using synthetic observations and
+local callbacks. It checks baseline, unchanged, failed, unconfirmed and
+confirmed history entries. It reopens the monitor component against saved
+state to retry an uncertain submission, checks replay and per-monitor
+isolation, and verifies deletion. History must contain only the monitor ID,
+UTC timestamps and expected outcomes. The fixture drops its tables after each
+probe, with a cleanup alarm for interruptions.
+
+To rerun the probe, use the authenticated checkpoint command with
+`Accept: application/vnd.think-agent.monitor-history-smoke+json` and the
+deployed release in `If-Match`. Deploy requires an exact release-matched
+response, with HTTP 200 for `{"release":"<release-sha>","checks":{"monitor-history":"ok"}}`
+and HTTP 503 for a failed verdict. The Deploy summary records only the
+release and verdict. Live Telegram delivery, scheduler timing and external
+page fetching require separate evidence.
+
 ### Conversation goal controls smoke
 
 Deploy runs the goal probe in the existing isolated `ConversationSmoke` Durable

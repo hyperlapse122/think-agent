@@ -7,6 +7,7 @@ import { documentSmoke } from "./document-smoke.ts";
 import type { EventStage } from "./event-smoke.ts";
 import { GOALS_MEDIA } from "./goal-smoke.ts";
 import { modelStages } from "./model-smoke.ts";
+import { MONITOR_HISTORY_MEDIA } from "./monitor-history-smoke.ts";
 import { primaryModel } from "./model.ts";
 import { deploymentDiagnosticFallbacks } from "./fallback-routes.ts";
 import { statusRelease } from "./release.ts";
@@ -76,6 +77,7 @@ export async function smokeCheck(
 	> & {
 		releases: () => Promise<Array<string>>;
 		goals: (release: string) => Promise<boolean>;
+		"monitor-history": (release: string) => Promise<boolean>;
 		webPolicy: (release: string) => Promise<boolean>;
 		textAttachments: (release: string) => Promise<boolean>;
 		checkpoints: (release: string) => Promise<boolean | string>;
@@ -167,7 +169,12 @@ export async function smokeCheck(
 			{ status: verdict === "ok" ? 200 : 503, headers },
 		);
 	}
-	const fixture = accept === GOALS_MEDIA ? "goals" : fixtureMediaTypes.get(accept);
+	const fixture =
+		accept === MONITOR_HISTORY_MEDIA
+			? "monitor-history"
+			: accept === GOALS_MEDIA
+				? "goals"
+				: fixtureMediaTypes.get(accept);
 	if (fixture === "events") {
 		let result: boolean | EventStage | "rpc";
 		try {

@@ -140,6 +140,7 @@ export default defineConfig({
 						"test/text-attachment-smoke.test.ts",
 						"test/web-policy-smoke.test.ts",
 						"test/goal-smoke.test.ts",
+						"test/monitor-history-smoke.test.ts",
 						"test/plugin-manifest.test.ts",
 						"test/skill-review-smoke.test.ts",
 						"test/job-smoke.test.ts",
