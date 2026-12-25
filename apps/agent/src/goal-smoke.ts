@@ -22,10 +22,12 @@ export function clearGoalFixture(storage: DurableObjectStorage) {
 	storage.sql.exec("DROP TABLE IF EXISTS goal_occurrences; DROP TABLE IF EXISTS goals;");
 }
 
-export async function exerciseGoals(storage: DurableObjectStorage, approvals: Approvals) {
-	const goals = new OwnerGoals(storage, containsCredential);
-	const { ledger } = goals;
-	const conversations = new Conversations(storage.sql, {
+export function goalConversations(
+	storage: DurableObjectStorage,
+	approvals: Approvals,
+	goals: OwnerGoals,
+) {
+	return new Conversations(storage.sql, {
 		open: async () => ({
 			size: unsupported,
 			exportText: unsupported,
@@ -45,6 +47,12 @@ export async function exerciseGoals(storage: DurableObjectStorage, approvals: Ap
 		erase: unsupported,
 		sendFile: unsupported,
 	});
+}
+
+export async function exerciseGoals(storage: DurableObjectStorage, approvals: Approvals) {
+	const goals = new OwnerGoals(storage, containsCredential);
+	const { ledger } = goals;
+	const conversations = goalConversations(storage, approvals, goals);
 	conversations.setUp();
 	approvals.setUp();
 	ledger.setUp();

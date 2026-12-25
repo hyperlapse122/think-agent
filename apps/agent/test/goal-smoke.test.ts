@@ -1,6 +1,8 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
+import { GoalRuns } from "../src/goal-runs.ts";
+import { Deliveries } from "../src/deliveries.ts";
 import { GoalLedger } from "../src/goal-ledger.ts";
 import { goalScope, OwnerGoals } from "../src/owner-goals.ts";
 import { spyOnGateway } from "./harness.ts";
@@ -44,7 +46,9 @@ async function expectClean() {
 	await runInDurableObject(fixture(), async (_, { storage }) => {
 		expect(
 			storage.sql
-				.exec("SELECT name FROM sqlite_master WHERE name LIKE 'goal%' OR name LIKE 'conversation%'")
+				.exec(`SELECT name FROM sqlite_master
+				 WHERE name LIKE 'goal%' OR name LIKE 'conversation%'
+					OR name IN ('deliveries', 'runs', 'run_model_usage', 'report_run_budgets')`)
 				.toArray(),
 		).toEqual([]);
 		expect(storage.kv.get("owner-goal:update-cursor")).toBeUndefined();
@@ -53,6 +57,26 @@ async function expectClean() {
 		expect(await storage.getAlarm()).toBeNull();
 	});
 }
+
+it.each(["wake", "recovery", "delivery"])(
+	"fails closed and cleans up after a %s fault",
+	async (fault) => {
+		const injected =
+			fault === "wake"
+				? vi.spyOn(GoalRuns.prototype, "wake").mockResolvedValue(undefined)
+				: fault === "recovery"
+					? vi.spyOn(GoalRuns.prototype, "recoverInterrupted").mockImplementation(() => {})
+					: vi.spyOn(Deliveries.prototype, "deliver").mockResolvedValue(undefined);
+		const response = await smoke();
+		expect(await response.json()).toEqual({ release, checks: { goals: "failed" } });
+		expect(response.status).toBe(503);
+		expect(injected).toHaveBeenCalled();
+		await expectClean();
+		injected.mockRestore();
+		expect((await smoke()).status).toBe(200);
+		await expectClean();
+	},
+);
 
 it("reports the release and goal verdict for concurrent probes without changing owner state", async () => {
 	const owner = exports.Assistant.getByName("main");
@@ -85,6 +109,12 @@ it("rejects unauthorized and stale requests and clears interrupted goal state on
 		goals.ledger.claim(scope, "interrupted", 5);
 		goals.observe(100);
 		storage.kv.put("last-owner-message", 100);
+		storage.sql.exec(
+			"CREATE TABLE goal_executions (id TEXT); INSERT INTO goal_executions VALUES ('g-100')",
+		);
+		storage.sql.exec(
+			"CREATE TABLE deliveries (id TEXT); INSERT INTO deliveries VALUES ('lost-notice')",
+		);
 	});
 	expect((await smoke("wrong")).status).toBe(401);
 	expect((await smoke(authorization, "stale")).status).toBe(412);

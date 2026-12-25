@@ -501,9 +501,18 @@ in `If-Match`. Deploy accepts HTTP 200 with
 `goals: "failed"`. Deploy validates the release and exact response shape. The
 `Goal controls smoke` entry contains only the release and verdict.
 
-The probe uses local command inputs and synthetic ledger charges. Its effects
-are confined to the smoke object's storage. Telegram delivery, conversation
-message history, and goal execution require separate verification.
+The same verdict also requires the shipped `GoalRuns` and `Deliveries` code
+to pass with deterministic model responses and local delivery callbacks. The
+fixture verifies confirmed start, progress carried across two wakes, duplicate
+suppression, criteria completion, budget refusal before dispatch, cancellation
+and reset during execution, and recovery of an interrupted reservation. It
+checks that each terminal goal sends exactly one local notice with the expected
+reason and counts, and that retired work sends none.
+
+The fixture uses only the smoke object's storage. It supplies wake occurrences
+directly and substitutes local callbacks for the scheduler and Telegram. This
+verifies deployed execution and delivery logic. Real scheduler timing, provider
+billing, and Telegram receipt require separate evidence.
 
 ### Releases
 

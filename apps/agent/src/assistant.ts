@@ -84,7 +84,7 @@ import { mcpReportToolName, McpServers, signInMessage } from "./mcp.ts";
 import type { McpApprovalBinding, McpCall } from "./mcp.ts";
 import { createModel } from "./model.ts";
 import { allowsReportTool, parseReportTools, REPORT_TOOL_DENIED } from "./report-tools.ts";
-import { eligibleModels, ModelSettings } from "./model-settings.ts";
+import { deploymentModels, eligibleModels, ModelSettings } from "./model-settings.ts";
 import type { BackgroundModelRun, ModelPick } from "./model-settings.ts";
 import { MONITOR_COMMAND, Monitors, quietUntil } from "./monitors.ts";
 import { MEDIA_DAILY_LIMIT, mediaNotice, prepareMedia } from "./owner-media.ts";
@@ -349,11 +349,18 @@ export class Assistant extends Chat implements Hub {
 	);
 	private readonly goalRuns = new GoalRuns(
 		this.ctx.storage,
-		this.env,
 		this.ownerGoals.ledger,
 		this.runs,
 		this.deliveries,
 		{
+			model: (meter) =>
+				createModel(
+					this.env,
+					meter,
+					{ ...deploymentModels(this.env), fallback: undefined, fallbacks: [] },
+					"goal",
+					true,
+				),
 			current: (name, epoch) =>
 				this.conversations.has(name) && this.approvals.mcpEpoch(name) === epoch,
 			schedule: (payload) =>

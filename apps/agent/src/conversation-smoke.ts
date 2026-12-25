@@ -8,6 +8,7 @@ import { Conversations } from "./conversations.ts";
 import { containsCredential, CREDENTIAL_BLOCKED } from "./credential-filter.ts";
 import { waitFor } from "./delegated-edit-smoke.ts";
 import type { Outgoing } from "./deliveries.ts";
+import { exerciseGoalRuns } from "./goal-run-smoke.ts";
 import { clearGoalFixture, exerciseGoals } from "./goal-smoke.ts";
 import { OwnerSearch } from "./owner-search.ts";
 import { Runs } from "./runs.ts";
@@ -341,7 +342,12 @@ export class ConversationSmoke extends Agent<Env> {
 			const cleanup = await this.schedule(CLEANUP_DELAY_SECONDS, "clearInterruptedFixture", null);
 			try {
 				await this.clearFixture();
-				return await exerciseGoals(this.ctx.storage, this.approvals);
+				return (
+					(await exerciseGoals(this.ctx.storage, this.approvals)) &&
+					(await exerciseGoalRuns(this.ctx.storage, this.env, this.approvals))
+				);
+			} catch {
+				return false;
 			} finally {
 				await this.clearFixture();
 				await this.cancelSchedule(cleanup.id);
@@ -399,6 +405,8 @@ export class ConversationSmoke extends Agent<Env> {
 			DROP TABLE IF EXISTS conversation_resets;
 			DROP TABLE IF EXISTS approvals;
 			DROP TABLE IF EXISTS mcp_approval_grants;
+			DROP TABLE IF EXISTS goal_executions;
+			DROP TABLE IF EXISTS deliveries;
 			DROP TABLE IF EXISTS run_model_usage;
 			DROP TABLE IF EXISTS report_run_budgets;
 			DROP TABLE IF EXISTS runs;
