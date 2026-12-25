@@ -98,6 +98,19 @@ History shows when a baseline was saved, when content was unchanged or changed, 
 
 In `/model`, select **Choose scheduled report model** to pick a model with tool calling for reports in any conversation. By default, reports use the conversation model and its effort. Select **Follow the conversation model** to clear the override. Literal reminders send the saved text without calling a model.
 
+### Review a recurring report suggestion
+
+During a direct owner conversation, the assistant can suggest a daily, weekday, or weekly text report. The approval notice shows the exact request, the schedule in the configured owner time zone, the source conversation, the private Telegram destination, and the run limits.
+
+Open the source conversation and choose **Approve once** or **Reject** in private Telegram. You can also send `/approvals approve ID` or `/approvals reject ID`. A proposal expires in 24 hours. Pending proposals create no job and start no report. You can also ask directly in your own words, such as “Schedule a report every weekday at 09:00.” Review the exact timing and request before confirming. If you provide the exact terms as JSON after a line containing `Schedule:`, those matching terms can be scheduled directly.
+
+```text
+Schedule:
+{"mode":"report","when":"every weekday at 09:00","text":"Summarize the rail notes"}
+```
+
+Each approved job starts with tools disabled, no attached skill, and a cap of 32,000 tokens per run or the deployment's lower run cap. The existing report model, daily budget, quiet hours, and delivery controls apply. Find the job in `/reminders` to pause, edit, cancel, or run it. Resetting or deleting its source conversation closes pending proposals and removes jobs created from them.
+
 ### Choose a model for one report
 
 Find the report ID in `/reminders` and use these commands in your private Telegram chat.

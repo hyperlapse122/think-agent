@@ -10,7 +10,7 @@ import type { DelegateInput } from "./delegate.ts";
 import type { TurnAccess } from "./dispatch-policy.ts";
 import { exerciseSavedReport } from "./job-smoke.ts";
 import type { ModelSelection } from "./model-settings.ts";
-import { dispatchReminder, ReminderState, reminderTools } from "./reminders.ts";
+import { dispatchReminder, ReminderState, reminderTools, scheduleReminder } from "./reminders.ts";
 import type { ScheduledReport } from "./reminders.ts";
 import { ReportSkill } from "./report-skill.ts";
 import {
@@ -411,24 +411,25 @@ function scheduledBinding(storage: DurableObjectStorage, skills: Skills, approva
 	const recurring = new ReminderState(storage, "UTC");
 	recurring.setUp();
 	let caller: TurnAccess = approvals.turnAccess(CONVERSATION, OWNER);
-	const tools = reminderTools(
-		{
-			add: unsupported,
-			list: unsupported,
-			get: unsupported,
-			cancel: unsupported,
-			reschedule: async () => {},
-		},
-		recurring,
-		"UTC",
-		CONVERSATION,
-		() => caller,
-		skills,
-	);
+	const scheduler = {
+		add: unsupported,
+		list: unsupported,
+		get: unsupported,
+		cancel: unsupported,
+		reschedule: async () => {},
+	};
+	const tools = reminderTools(scheduler, recurring, () => caller);
 	const input = { when: "every day at 08:00", text: "Check parcels", mode: "report" as const };
 	return {
 		async schedule(skill: SkillRevision) {
-			const scheduled = await tools.schedule_reminder.execute({ ...input, skill }, toolsContext);
+			const scheduled = await scheduleReminder(
+				scheduler,
+				recurring,
+				CONVERSATION,
+				skills,
+				{ ...input, skill },
+				() => {},
+			);
 			requireCheck("id" in scheduled && scheduled.id && "skill" in scheduled);
 			requireCheck(
 				scheduled.skill?.name === skill.name && scheduled.skill.revision === skill.revision,

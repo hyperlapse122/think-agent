@@ -32,7 +32,26 @@ import type { BackgroundModelRun, TurnModels } from "./model-settings.ts";
 import type { Meter, ModelUsage } from "./runs.ts";
 import { completedSkillReviewReply } from "./skill-review.ts";
 import { Memory } from "./second-brain.ts";
-import type { ScheduledReport } from "./reminders.ts";
+import {
+	REPORT_PROPOSAL,
+	REPORT_PROPOSAL_REFUSED,
+	reportProposalInput,
+	reportProposalKey,
+	reportProposalPreview,
+	reportProposalTerms,
+} from "./report-proposal.ts";
+import type { ReportProposalInput, ReportProposalTerms } from "./report-proposal.ts";
+import { reminderInput } from "./reminders.ts";
+import type { ReminderInput, ScheduledReport, ScheduleResult } from "./reminders.ts";
+import {
+	SCHEDULE_REMINDER,
+	exactScheduleRequest,
+	scheduleAction,
+	scheduleApprovalKey,
+	scheduleApprovalPreview,
+	scheduleTerms,
+} from "./schedule-action.ts";
+import type { ScheduleTerms } from "./schedule-action.ts";
 import { allowsReportTool, REPORT_TOOL_DENIED, usesReportTools } from "./report-tools.ts";
 import type { ReportToolScope } from "./report-tools.ts";
 import { ReportSkill } from "./report-skill.ts";
@@ -81,6 +100,8 @@ const INSTRUCTION_TOOLS = new Set([
 	"set_context",
 	"memory_admin",
 	"task_list",
+	REPORT_PROPOSAL,
+	SCHEDULE_REMINDER,
 ]);
 
 function scansTool(name: string) {
@@ -102,7 +123,11 @@ function scanSkillSection(text: string) {
 
 function toolInputHasCredential(name: string, input: unknown) {
 	return (
-		(name === "task_list" || name === "skills" || (name === "mcp" && isSkillRead(input))) &&
+		(name === REPORT_PROPOSAL ||
+			name === SCHEDULE_REMINDER ||
+			name === "task_list" ||
+			name === "skills" ||
+			(name === "mcp" && isSkillRead(input))) &&
 		containsCredentialFields(input)
 	);
 }
@@ -234,6 +259,29 @@ export interface Hub {
 		toolCallId: string,
 	): Promise<string>;
 	tell(message: Outgoing): Promise<boolean>;
+	prepareSchedule(
+		conversation: string,
+		run: string,
+		input: ReminderInput,
+		direct: boolean,
+	): Promise<ScheduleTerms>;
+	dispatchSchedule(
+		conversation: string,
+		run: string,
+		terms: ScheduleTerms,
+		signal: AbortSignal,
+	): Promise<ScheduleResult>;
+	prepareReportProposal(
+		conversation: string,
+		run: string,
+		input: ReportProposalInput,
+	): Promise<ReportProposalTerms>;
+	dispatchReportProposal(
+		conversation: string,
+		run: string,
+		terms: ReportProposalTerms,
+		signal: AbortSignal,
+	): Promise<string>;
 	prepareMcpApproval(
 		conversation: string,
 		run: string,
@@ -324,6 +372,7 @@ export abstract class Chat extends Think<Env> {
 	protected readonly taskList = new TaskList(this.ctx.storage.kv);
 	private contextEpoch = 0;
 	private compactionInProgress = false;
+	private schedulingSource?: { run: string; text: string };
 
 	/** Charges each model call to the turn it runs for. */
 	private meter(run?: string, recordContext = false): Meter {
@@ -547,6 +596,22 @@ export abstract class Chat extends Think<Env> {
 				actionRefusal: async (run, name) =>
 					(await this.reportSkillRefusal(run)) ?? (await this.reportToolRefusal(run, name)),
 			}),
+			[SCHEDULE_REMINDER]: scheduleAction(
+				async (input, run) => {
+					const source = this.schedulingSource;
+					if (!source || source.run !== run) {
+						throw new Error("Only a turn started by the owner can change reminders.");
+					}
+					return (await this.hub()).prepareSchedule(
+						this.conversation,
+						run,
+						input,
+						exactScheduleRequest(source.text, input),
+					);
+				},
+				async (terms, run, signal) =>
+					(await this.hub()).dispatchSchedule(this.conversation, run, terms, signal),
+			),
 			[FILE_EDIT_ACTION]: delegatedEditAction(async (run, requestId, toolCallId) =>
 				(await this.hub()).applyDelegatedEdit(this.conversation, run, requestId, toolCallId),
 			),
@@ -577,6 +642,26 @@ export abstract class Chat extends Think<Env> {
 		trigger,
 	}: TurnContext): Promise<TurnConfig> {
 		this.toolVisibility = undefined;
+		const latestInput = messages.at(-1);
+		this.schedulingSource =
+			requestId &&
+			!continuation &&
+			/^(?:messenger:telegram:|client:)/u.test(requestId) &&
+			latestInput?.role === "user"
+				? {
+						run: requestId,
+						text:
+							typeof latestInput.content === "string"
+								? latestInput.content
+								: latestInput.content
+										.flatMap((part) =>
+											part.type === "text" && !part.text.startsWith(CONTEXT_REMINDER)
+												? [part.text]
+												: [],
+										)
+										.join("\n"),
+					}
+				: undefined;
 		this.capabilitySource = continuation || trigger === "ws-chat" ? undefined : requestId;
 		const hub = await this.hub();
 		const editRun =
@@ -659,7 +744,10 @@ export abstract class Chat extends Think<Env> {
 		const activeTools = deliveryOnly
 			? []
 			: [...new Set([...Object.keys(tools), ...Object.keys(turnTools)])].filter(
-					(name) => name !== FILE_EDIT_ACTION && webToolVisible(name, webAllowed),
+					(name) =>
+						name !== FILE_EDIT_ACTION &&
+						(name !== REPORT_PROPOSAL || this.schedulingSource !== undefined) &&
+						webToolVisible(name, webAllowed),
 				);
 		const scope = usesReportTools(requestId)
 			? await hub.reportToolScope(this.conversation, requestId)
@@ -804,6 +892,38 @@ export abstract class Chat extends Think<Env> {
 		requestId,
 		abortSignal,
 	}: Parameters<Think<Env>["beforeToolCall"]>[0]) {
+		if (toolName === REPORT_PROPOSAL) {
+			const credential = toolInputHasCredential(toolName, input);
+			if (credential || blockedInstructionFields(input)) {
+				return {
+					action: "substitute" as const,
+					input: {},
+					output: {
+						error: credential ? CREDENTIAL_BLOCKED : INSTRUCTION_BLOCKED,
+					},
+				};
+			}
+			if (!this.schedulingSource || this.schedulingSource.run !== requestId) {
+				return { action: "block" as const, reason: REPORT_PROPOSAL_REFUSED };
+			}
+			// Think stores the model's original input separately from the approval descriptor.
+			return {
+				action: "allow" as const,
+				input: reportProposalInput.parse(input),
+			};
+		}
+		if (toolName === SCHEDULE_REMINDER) {
+			if (!this.schedulingSource || this.schedulingSource.run !== requestId) {
+				return {
+					action: "block" as const,
+					reason: "Only a turn started by the owner can change reminders.",
+				};
+			}
+			const parsed = reminderInput.safeParse(input);
+			if (parsed.success) {
+				return { action: "allow" as const, input: parsed.data };
+			}
+		}
 		if (toolName === FILE_EDIT_ACTION) {
 			const parsed = fileEditActionInput.safeParse(input);
 			if (
@@ -1009,12 +1129,30 @@ export abstract class Chat extends Think<Env> {
 			const call =
 				descriptor.action === "mcp_ask" ? mcpCallSchema.parse(descriptor.input) : undefined;
 			const binding = call ? mcpApprovalBinding.safeParse(descriptor.input).data : undefined;
+			const terms =
+				descriptor.action === REPORT_PROPOSAL
+					? reportProposalTerms.safeParse(descriptor.input).data
+					: undefined;
+			const schedule =
+				descriptor.action === SCHEDULE_REMINDER
+					? scheduleTerms.safeParse(descriptor.input).data
+					: undefined;
 			return {
 				executionId,
 				run: descriptor.requestId,
 				action: descriptor.action,
 				summary: descriptor.summary,
-				input: JSON.stringify(call ?? descriptor.input, null, 2),
+				input: terms
+					? reportProposalPreview(terms)
+					: schedule
+						? scheduleApprovalPreview(schedule)
+						: JSON.stringify(call ?? descriptor.input, null, 2),
+				scheduleApproval: terms
+					? { epoch: terms.epoch, key: reportProposalKey(terms, descriptor.requestId) }
+					: schedule && {
+							epoch: schedule.epoch,
+							key: scheduleApprovalKey(schedule, descriptor.requestId),
+						},
 				toolCallId: descriptor.toolCallId,
 				mcp: call &&
 					binding?.reuse && {

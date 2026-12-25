@@ -31,6 +31,7 @@ it("answers without memory tools or instructions when memory is off", async () =
 		"mcp",
 		"mcp_ask",
 		"monitor",
+		"propose_report",
 		"read",
 		"schedule_reminder",
 		"search_conversation",

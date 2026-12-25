@@ -4,7 +4,7 @@ import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { env, exports, RpcTarget } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import { Conversation } from "../src/conversation.ts";
-import { deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
+import { deliver, exactSchedule, fakeTelegram, model, resetFakes, update } from "./harness.ts";
 
 vi.mock("../src/model.ts", async () => ({
 	createModel: (await import("./harness.ts")).createModel,
@@ -124,6 +124,11 @@ it("shares files, tools, memory and the budget, and refuses bad tool input", asy
 	model.toolCalls.push({ toolName: "schedule_reminder", input: { when: 5 } });
 	await talk("Remind me", sent);
 	expect(model.prompts.at(-1)).toContain("Invalid input");
+
+	const invalidTiming = { when: "bad timing", text: "Check the rails", mode: "message" };
+	model.toolCalls.push({ toolName: "schedule_reminder", input: invalidTiming });
+	await talk(exactSchedule(invalidTiming), sent);
+	expect(model.prompts.at(-1)).toContain("Provide one of the forms");
 
 	expect(await command("/status")).toContain("Conversation: work");
 	expect(await command("/status")).toContain("schedule_reminder×1");

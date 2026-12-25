@@ -98,9 +98,25 @@ import {
 	ReminderState,
 	REMINDER_ID,
 	reminderTools,
+	scheduleReminder,
+	parseLocalSchedule,
 } from "./reminders.ts";
+import {
+	REPORT_APPROVAL_STALE,
+	REPORT_PROPOSAL_REFUSED,
+	reportProposalKey,
+} from "./report-proposal.ts";
+import type { ReportProposalInput, ReportProposalTerms } from "./report-proposal.ts";
+import { SCHEDULE_REMINDER, exactScheduleRequest, scheduleApprovalKey } from "./schedule-action.ts";
+import type { ScheduleTerms } from "./schedule-action.ts";
 import { statusRelease } from "./release.ts";
-import type { Reminder, ReminderSchedule, ReminderScheduler } from "./reminders.ts";
+import type {
+	Reminder,
+	ReminderInput,
+	ReminderSchedule,
+	ReminderScheduler,
+	ScheduledReport,
+} from "./reminders.ts";
 import { BudgetError, Runs } from "./runs.ts";
 import type { ModelUsage } from "./runs.ts";
 import { readSecondBrain, secondBrainNamespace } from "./second-brain.ts";
@@ -167,6 +183,8 @@ export class Assistant extends Chat implements Hub {
 		return true;
 	}
 
+	private readonly exactScheduleMessages = new Map<string, string>();
+
 	private capabilityQueue = Promise.resolve();
 	private readonly capabilityMessages = new Map<
 		string,
@@ -180,8 +198,8 @@ export class Assistant extends Chat implements Hub {
 	private readonly reminderScheduler: ReminderScheduler = {
 		add: (when, reminder) =>
 			this.schedule(when, "deliverReminder", reminder, {
-				// ReminderState deduplicates creation by public ID and effective text.
-				idempotent: false,
+				// Replay of the same creation uses the same tagged payload.
+				idempotent: reminder.creationKey !== undefined && reminder.replacementFor === undefined,
 				retry: REMINDER_RETRY,
 			}),
 		list: () => this.listSchedules(),
@@ -707,6 +725,154 @@ export class Assistant extends Chat implements Hub {
 		}
 	}
 
+	async prepareSchedule(conversation: string, run: string, input: ReminderInput, direct: boolean) {
+		const epoch = this.approvals.mcpEpoch(conversation);
+		if (
+			!this.conversations.has(conversation) ||
+			epoch === undefined ||
+			!/^(?:messenger:telegram:|client:)/u.test(run)
+		) {
+			throw new Error("Only a turn started by the owner can change reminders.");
+		}
+		const checked = editReminderText(input.text);
+		if (
+			/[\p{Cf}\p{Cc}]/u.test(input.when) ||
+			/[\p{Cf}\p{Cc}]/u.test(input.text.replaceAll(/[\t\r\n]/gu, ""))
+		) {
+			throw new Error("Use visible text for the reminder or report request.");
+		}
+		if ("error" in checked) {
+			throw new Error(checked.error);
+		}
+		if (containsOwnerCredential(JSON.stringify(input), this.env)) {
+			throw new Error(CREDENTIAL_BLOCKED);
+		}
+		const message = capabilityMessageId(run);
+		const authoredText = message && this.exactScheduleMessages.get(message);
+		return {
+			...input,
+			conversation,
+			epoch,
+			timeZone: this.recurring.timeZone,
+			direct: run.startsWith("client:")
+				? direct
+				: Boolean(authoredText && exactScheduleRequest(authoredText, input)),
+		};
+	}
+
+	async dispatchSchedule(
+		conversation: string,
+		run: string,
+		terms: ScheduleTerms,
+		signal: AbortSignal,
+	) {
+		const key = scheduleApprovalKey(terms, run);
+		const authorize = () => {
+			signal.throwIfAborted();
+			if (
+				terms.conversation !== conversation ||
+				terms.epoch !== this.approvals.mcpEpoch(conversation) ||
+				!this.conversations.has(conversation) ||
+				terms.timeZone !== this.recurring.timeZone ||
+				(!terms.direct &&
+					!this.approvals.reportProposalDecision(conversation, key, SCHEDULE_REMINDER))
+			) {
+				throw new Error(REPORT_APPROVAL_STALE);
+			}
+		};
+		authorize();
+		return scheduleReminder(
+			this.reminderScheduler,
+			this.recurring,
+			conversation,
+			this.skills,
+			terms,
+			authorize,
+			key,
+		);
+	}
+
+	async prepareReportProposal(conversation: string, run: string, input: ReportProposalInput) {
+		const epoch = this.approvals.mcpEpoch(conversation);
+		if (
+			!this.conversations.has(conversation) ||
+			epoch === undefined ||
+			!/^(?:messenger:telegram:|client:)/u.test(run) ||
+			this.approvals.turnAccess(conversation, run) !== "owner"
+		) {
+			throw new Error(REPORT_PROPOSAL_REFUSED);
+		}
+		const checked = editReminderText(input.text);
+		if (containsOwnerCredential(input.text, this.env)) {
+			throw new Error(CREDENTIAL_BLOCKED);
+		}
+		if ("error" in checked) {
+			throw new Error(checked.error);
+		}
+		if (/[\p{Cf}\p{Cc}]/u.test(checked.text)) {
+			throw new Error("Use a single line of visible text for the report request.");
+		}
+		const when = parseLocalSchedule(input.when);
+		if (!when) {
+			throw new Error("Choose a local recurring schedule such as every weekday at 09:00.");
+		}
+		return {
+			when,
+			text: checked.text,
+			conversation,
+			epoch,
+			timeZone: this.recurring.timeZone,
+			tokenCap: Math.min(32_000, Number(this.env.RUN_TOKEN_BUDGET)),
+		};
+	}
+
+	dispatchReportProposal(
+		conversation: string,
+		run: string,
+		terms: ReportProposalTerms,
+		signal: AbortSignal,
+	) {
+		return this.recurring.mutate(async () => {
+			signal.throwIfAborted();
+			const current = await this.prepareReportProposal(conversation, run, terms);
+			signal.throwIfAborted();
+			const key = reportProposalKey(terms, run);
+			const decision = this.approvals.reportProposalDecision(conversation, key);
+			if (
+				!decision ||
+				reportProposalKey(current, run) !== key ||
+				this.approvals.mcpEpoch(conversation) !== terms.epoch
+			) {
+				throw new Error(REPORT_APPROVAL_STALE);
+			}
+			const id = this.ctx.storage.transactionSync(() => {
+				if (decision.report_job) {
+					return this.recurring.get(decision.report_job) ? decision.report_job : undefined;
+				}
+				const created = this.recurring.add({
+					schedule: current.when,
+					mode: "report",
+					text: current.text,
+					conversation,
+					proposalEpoch: current.epoch,
+				});
+				if (created) {
+					this.recurring.setTokenCap(created, current.tokenCap);
+					this.recurring.reportTools.set(created, []);
+					this.approvals.recordReportJob(key, created);
+				}
+				return created;
+			});
+			if (!id) {
+				return decision.report_job
+					? "This approval was already used. The report has been removed."
+					: "The recurring reminder limit was reached. Remove a job and request a new proposal.";
+			}
+			await this.reminderScheduler.reschedule();
+			return `Scheduled report ${id} for ${current.when} · ${current.timeZone}. Manage it with /reminders.`;
+		});
+	}
+
 	prepareMcpApproval(conversation: string, run: string, call: McpCall) {
 		this.checkMcpReportTool(conversation, run, call);
 		return this.mcpApprovals.prepare(conversation, run, call);
@@ -732,7 +898,20 @@ export class Assistant extends Chat implements Hub {
 
 	private resetConversation(name: string, clear: () => Promise<void>) {
 		this.ownerGoals.retire(name, this.approvals.mcpEpoch(name));
-		return this.mcpApprovals.reset(name, clear);
+		return this.mcpApprovals.reset(name, async () => {
+			let removed = false;
+			for (const [id, reminder] of Object.entries(this.recurring.entries())) {
+				if (reminder.conversation === name && reminder.proposalEpoch !== undefined) {
+					removed = this.recurring.remove(id) || removed;
+				}
+			}
+			await clear();
+			if (removed) {
+				await this.reminderScheduler
+					.reschedule()
+					.catch(() => console.error("Report schedule cleanup failed"));
+			}
+		});
 	}
 
 	async openBrowser(conversation: string, request: BrowserRequest, run = "") {
@@ -815,6 +994,9 @@ export class Assistant extends Chat implements Hub {
 		);
 		this.ctx.waitUntil(
 			this.resumeFileEdits().catch(() => console.error("File edit recovery failed")),
+		);
+		this.ctx.waitUntil(
+			this.resumeReportProposals().catch(() => console.error("Report proposal recovery failed")),
 		);
 	}
 
@@ -1376,6 +1558,14 @@ export class Assistant extends Chat implements Hub {
 		}
 	}
 
+	private async resumeReportProposals() {
+		for (const decision of this.approvals.reportProposalDecisions()) {
+			if (this.conversations.has(decision.conversation)) {
+				await this.schedule(1, "applyDecision", decision, { idempotent: true });
+			}
+		}
+	}
+
 	async askForApprovals(conversation: string, waiting: EndedTurn["waiting"]) {
 		const offers: EndedTurn["waiting"] = [];
 		for (const entry of waiting) {
@@ -1620,6 +1810,15 @@ export class Assistant extends Chat implements Hub {
 		// Think picks the conversation later, when the owner may have opened another one.
 		this.conversations.route(message);
 		this.grants.allow(urls);
+		if (capabilityInput?.startsWith("Schedule:\n") && !this.exactScheduleMessages.has(message)) {
+			if (this.exactScheduleMessages.size >= MAX_CAPABILITY_MESSAGES) {
+				const oldest = this.exactScheduleMessages.keys().next().value;
+				if (oldest !== undefined) {
+					this.exactScheduleMessages.delete(oldest);
+				}
+			}
+			this.exactScheduleMessages.set(message, capabilityInput);
+		}
 		if (
 			this.servers.capabilityServer() &&
 			capabilityInput &&
@@ -1693,15 +1892,8 @@ export class Assistant extends Chat implements Hub {
 		return super.beforeTurn(context);
 	}
 
-	private getReminderTools(conversation: string, access: () => TurnAccess) {
-		return reminderTools(
-			this.reminderScheduler,
-			this.recurring,
-			this.env.OWNER_TIME_ZONE,
-			conversation,
-			access,
-			this.skills,
-		);
+	private getReminderTools(access: () => TurnAccess) {
+		return reminderTools(this.reminderScheduler, this.recurring, access);
 	}
 
 	private reportBudgetCommand(text: string, messageId: number) {
@@ -2055,7 +2247,7 @@ export class Assistant extends Chat implements Hub {
 			webAllowed,
 			access: () => this.approvals.turnAccess(caller.conversation, caller.run()),
 			browsers: this.browsers,
-			reminders: (conversation, access) => this.getReminderTools(conversation, access),
+			reminders: (access) => this.getReminderTools(access),
 			workspace: this.workspace,
 			delegations: this.delegations,
 			servers: this.servers,
@@ -2148,6 +2340,7 @@ export class Assistant extends Chat implements Hub {
 
 	async deliverReminder(reminder: ReminderSchedule["payload"], schedule: ReminderSchedule) {
 		await this.recurring.mutate(async () => {
+			this.recurring.recordEnqueued(schedule);
 			const id = reminder.replacementFor ?? schedule.id;
 			const at = schedule.time * 1000;
 			if (
@@ -2179,8 +2372,14 @@ export class Assistant extends Chat implements Hub {
 			if (!saved) {
 				return "No reminder or scheduled report matches that ID. Check /reminders.";
 			}
-			const { mode, text, conversation, skill } = saved;
-			const reminder = { mode, text: this.recurring.text(id, text), conversation, skill };
+			const { mode, text, conversation, skill, proposalEpoch } = saved;
+			const reminder = {
+				mode,
+				text: this.recurring.text(id, text),
+				conversation,
+				skill,
+				proposalEpoch,
+			};
 			const route =
 				mode === "report"
 					? (await this.models.resolveReport(this.recurring.reportModel(id))).selection
@@ -2214,7 +2413,11 @@ export class Assistant extends Chat implements Hub {
 					if (!this.conversations.has(conversation)) {
 						throw new Error("The scheduled report's conversation was removed.");
 					}
-					await (await this.open(conversation)).startTurn(run, text, metadata);
+					if (metadata.proposalEpoch !== undefined) {
+						await this.startProposedReport(conversation, run, text, metadata);
+					} else {
+						await (await this.open(conversation)).startTurn(run, text, metadata);
+					}
 				},
 				message: (message) => this.tell(message),
 			}),
@@ -2228,10 +2431,37 @@ export class Assistant extends Chat implements Hub {
 					const { selection } = await this.models.resolveReport(this.recurring.reportModel(id));
 					this.runs.snapshotReportModel(run, selection);
 				}
-				await this.startTurnIn(conversation ?? MAIN, run, text, metadata);
+				if (metadata.proposalEpoch !== undefined) {
+					await this.startProposedReport(conversation ?? MAIN, run, text, metadata);
+				} else {
+					await this.startTurnIn(conversation ?? MAIN, run, text, metadata);
+				}
 			},
 			message: (message) => this.tell(message),
 		});
+	}
+
+	private async startProposedReport(
+		conversation: string,
+		run: string,
+		text: string,
+		metadata: ScheduledReport,
+	) {
+		if (
+			!this.conversations.has(conversation) ||
+			this.approvals.mcpEpoch(conversation) !== metadata.proposalEpoch
+		) {
+			throw new Error("The approved report's conversation changed.");
+		}
+		const chat = await this.open(conversation);
+		if (
+			this.conversations.has(conversation) &&
+			this.approvals.mcpEpoch(conversation) === metadata.proposalEpoch
+		) {
+			await chat.startTurn(run, text, metadata);
+			return;
+		}
+		throw new Error("The approved report's conversation changed.");
 	}
 
 	override getMessengers() {

@@ -7,6 +7,7 @@ import {
 	ask,
 	command,
 	deliver,
+	exactSchedule,
 	fakeTelegram,
 	model,
 	resetFakes,
@@ -139,6 +140,7 @@ it("searches the web with the owner's Exa key and answers from the results", asy
 		"mcp_ask",
 		"memory_admin",
 		"monitor",
+		"propose_report",
 		"read",
 		"schedule_reminder",
 		"search_context",
@@ -460,15 +462,13 @@ it("delivers a reminder from a real alarm, retrying a Telegram rejection", async
 		}
 		return telegram(request);
 	});
-	model.toolCalls.push({
-		toolName: "schedule_reminder",
-		input: {
-			when: new Date(Date.now() + 4000).toISOString(),
-			text: "Take a break",
-			mode: "message",
-		},
-	});
-	await ask(401, "Remind me to take a break", sent);
+	const reminder = {
+		when: new Date(Date.now() + 4000).toISOString(),
+		text: "Take a break",
+		mode: "message",
+	};
+	model.toolCalls.push({ toolName: "schedule_reminder", input: reminder });
+	await ask(401, exactSchedule(reminder), sent);
 	const id = /"id":"([^"]+)"/u.exec(model.prompts.at(-1) ?? "")?.[1];
 	expect(id).toBeTruthy();
 	await vi.waitFor(() => expect(attempts).toHaveLength(1), { timeout: 7000 });
@@ -490,14 +490,12 @@ it("delivers a reminder from a real alarm, retrying a Telegram rejection", async
 
 it("lists a recurring reminder and cancels only that reminder", async () => {
 	const sent = fakeTelegram();
+	const reminder = { when: "0 0 * * *", text: "Daily check", mode: "message" };
 	model.toolCalls.push(
-		{
-			toolName: "schedule_reminder",
-			input: { when: "0 0 * * *", text: "Daily check", mode: "message" },
-		},
+		{ toolName: "schedule_reminder", input: reminder },
 		{ toolName: "list_reminders", input: {} },
 	);
-	await ask(402, "Schedule a daily check and list reminders", sent);
+	await ask(402, exactSchedule(reminder), sent);
 	expect(model.prompts[2]).toContain("Daily check");
 	const id = model.prompts[2]?.match(/"id":"([^"]+)","nextRun":"[^"]+","cron":"0 0 \* \* \*"/)?.[1];
 	expect(id).toBeTruthy();
@@ -518,13 +516,15 @@ it("keeps identical reminders on different dates and deduplicates the same insta
 	const dates = [1, 2].map((day) => new Date(now + day * 86_400_000).toISOString());
 	const assistant = await getAgentByName(exports.Assistant, "main");
 	const sent = fakeTelegram();
-	for (const when of [...dates, dates[0]]) {
-		model.toolCalls.push({
-			toolName: "schedule_reminder",
-			input: { when, text: "Same text", mode: "message" },
-		});
+	const reminders = [...dates, dates[0]].map((when) => ({
+		when,
+		text: "Same text",
+		mode: "message",
+	}));
+	for (const input of reminders) {
+		model.toolCalls.push({ toolName: "schedule_reminder", input });
 	}
-	await ask(4040, "Schedule these reminders", sent);
+	await ask(4040, exactSchedule(reminders), sent);
 	await runInDurableObject(assistant, async (instance) => {
 		const jobs = (await instance.listSchedules()).filter(
 			(job) => job.callback === "deliverReminder",
@@ -589,7 +589,7 @@ it("allows an event to list an owner's recurring report but not cancel or add jo
 	const sent = fakeTelegram();
 	const report = { when: "every day at 12:45", text: "Daily summary", mode: "report" };
 	model.toolCalls.push({ toolName: "schedule_reminder", input: report });
-	await ask(9910, "Schedule my daily summary", sent);
+	await ask(9910, exactSchedule(report), sent);
 	const id = /"id":"([^"]+)","schedule":"every day at 12:45"/u.exec(
 		model.prompts.at(-1) ?? "",
 	)?.[1];
