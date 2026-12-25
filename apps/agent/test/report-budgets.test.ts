@@ -107,34 +107,49 @@ it("charges the original occurrence when an approval continues after a cap chang
 });
 
 it("keeps unknown usage across a restart and still applies deployment limits independently", async () => {
-	await runInDurableObject(await main(), (_agent, { storage }) => {
-		const limits = { run: 100, day: 125 };
-		const runs = new Runs(storage, limits, {}, "UTC");
-		const id = "schedule:budget-accounting:1";
-		runs.snapshotReportBudget(id, 90);
-		runs.start(id, "schedule");
-		const meter = runs.meter(id);
-		void meter.admit(40);
-		void meter.settle(40, { model: "mock", input: 30, cached: 20, output: 8 });
-		void meter.admit(50);
+	const agent = await getAgentByName(exports.Assistant, "report-budget-accounting");
+	await runInDurableObject(agent, (_agent, { storage }) => {
+		vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-25T09:59:59Z") });
+		try {
+			const limits = { run: 100, day: 125 };
+			const runs = new Runs(storage, limits, {}, env.OWNER_TIME_ZONE);
+			const id = "schedule:budget-accounting:1";
+			runs.snapshotReportBudget(id, 90);
+			runs.start(id, "schedule");
+			const meter = runs.meter(id);
+			void meter.admit(40);
+			void meter.settle(40, { model: "mock", input: 30, cached: 20, output: 8 });
+			void meter.admit(50);
 
-		const reopened = new Runs(storage, limits, {}, "UTC");
-		reopened.snapshotReportBudget(id);
-		reopened.start(id, "schedule");
-		const resumed = reopened.meter(id);
-		expect(() => resumed.admit(21)).toThrow("report token cap of 90");
-		void resumed.admit(20);
-		expect(() => resumed.settle(20, { model: "mock", input: 45, cached: 0, output: 1 })).toThrow(
-			"model exceeded this run's report token cap of 90",
-		);
-		expect(reopened.get(id)?.status).toBe("budget");
+			const reopened = new Runs(storage, limits, {}, env.OWNER_TIME_ZONE);
+			reopened.snapshotReportBudget(id);
+			reopened.start(id, "schedule");
+			const resumed = reopened.meter(id);
+			expect(() => resumed.admit(21)).toThrow("report token cap of 90");
+			void resumed.admit(20);
+			expect(() => resumed.settle(20, { model: "mock", input: 45, cached: 0, output: 1 })).toThrow(
+				"model exceeded this run's report token cap of 90",
+			);
+			expect(reopened.get(id)?.status).toBe("budget");
 
-		const fresh = "schedule:budget-accounting:manual:2";
-		reopened.snapshotReportBudget(fresh, 120);
-		reopened.start(fresh, "schedule");
-		expect(() => reopened.meter(fresh).admit(101)).toThrow("limit of 100 tokens");
-		expect(() => reopened.meter(fresh).admit(60)).toThrow("Today's limit of 125 tokens");
-		void reopened.meter(fresh).admit(59);
+			const fresh = "schedule:budget-accounting:manual:2";
+			reopened.snapshotReportBudget(fresh, 120);
+			reopened.start(fresh, "schedule");
+			expect(() => reopened.meter(fresh).admit(101)).toThrow("limit of 100 tokens");
+			expect(() => reopened.meter(fresh).admit(60)).toThrow("Today's limit of 125 tokens");
+			void reopened.meter(fresh).admit(59);
+
+			vi.setSystemTime(new Date("2026-12-25T10:00:00Z"));
+			const tomorrow = new Runs(storage, limits, {}, env.OWNER_TIME_ZONE);
+			expect(tomorrow.report()[0]).toContain("Today: 0 of 125 budget tokens");
+			expect(() => tomorrow.meter(id).admit(1)).toThrow("report token cap of 90");
+			expect(() => tomorrow.meter(fresh).admit(62)).toThrow("report token cap of 120");
+			const next = "schedule:budget-accounting:3";
+			tomorrow.start(next, "schedule");
+			void tomorrow.meter(next).admit(100);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 
