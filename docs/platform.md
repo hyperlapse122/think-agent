@@ -74,7 +74,7 @@ Remove this hunk from `patches/agents@0.37.1.patch` once the upstream sink prese
 
 ## Packages
 
-`packages/channels` checks a direct owner message and collects its links. `packages/models` wraps an AI SDK model with fallback and metering. The app imports both by name.
+`packages/channels` checks the provider and sender of private owner messages and button presses and collects links from authorized messages. `packages/models` wraps an AI SDK model with fallback and metering. The app imports both by name.
 
 Run everything that CI runs from the repository root:
 

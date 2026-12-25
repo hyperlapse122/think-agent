@@ -1,9 +1,10 @@
 import type { MessengerDefinition } from "@cloudflare/think/messengers";
-import { routeOwnerMessage } from "@h82/channels";
+import { isDirectOwner, routeOwnerMessage } from "@h82/channels";
 import { z } from "zod";
 import { GOAL_COMMAND } from "./owner-goals.ts";
 
 export const TELEGRAM_WEBHOOK_PATH = "/messengers/telegram/webhook";
+const TELEGRAM_PROVIDER = "telegram";
 
 const updateSchema = z.looseObject({
 	update_id: z.number().optional(),
@@ -50,13 +51,23 @@ const callbackSchema = z.looseObject({
 /** The owner's press on a button in the private chat. */
 export function ownerPress(update: unknown, ownerId: string) {
 	const press = callbackSchema.safeParse(update);
-	if (!press.success || !ownerId) {
+	if (!press.success) {
 		return;
 	}
 	const { id, data, from, message } = press.data.callback_query;
-	return from.id.toString() === ownerId && message.chat.type === "private"
-		? { id, data, messageId: message.message_id, updateId: press.data.update_id }
-		: undefined;
+	if (
+		!isDirectOwner(
+			{
+				provider: TELEGRAM_PROVIDER,
+				sender: from.id.toString(),
+				direct: message.chat.type === "private",
+			},
+			{ provider: TELEGRAM_PROVIDER, sender: ownerId },
+		)
+	) {
+		return;
+	}
+	return { id, data, messageId: message.message_id, updateId: press.data.update_id };
 }
 
 export function ownerMessage(update: unknown, ownerId: string) {
@@ -66,12 +77,13 @@ export function ownerMessage(update: unknown, ownerId: string) {
 	}
 	const route = routeOwnerMessage(
 		{
+			provider: TELEGRAM_PROVIDER,
 			sender: message.from?.id.toString(),
 			direct: message.chat.type === "private",
 			text: message.text,
 			caption: message.caption,
 		},
-		ownerId,
+		{ provider: TELEGRAM_PROVIDER, sender: ownerId },
 	);
 	if (!route) {
 		return;
