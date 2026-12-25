@@ -8,7 +8,7 @@ import type { Schedule } from "agents";
 import type { TaskStep } from "agents/tasks";
 import { asSchema } from "ai";
 import type { ToolSet } from "ai";
-import { approvalChoice, Approvals } from "./approvals.ts";
+import { Approvals } from "./approvals.ts";
 import type { ApprovalDecision } from "./approvals.ts";
 import { BrowserSessions } from "./browser.ts";
 import type { BrowserRequest } from "./browser.ts";
@@ -30,7 +30,7 @@ import type { ChatWebContext } from "./web-tool-policy.ts";
 import { namespaceSection } from "./codemode.ts";
 import type { Namespace } from "./codemode.ts";
 import commands from "./commands.json";
-import { commandParts, postCommandParts } from "./command-replies.ts";
+import { routeCommandReply } from "./command-replies.ts";
 import { Conversation } from "./conversation.ts";
 import { Conversations } from "./conversations.ts";
 import {
@@ -112,12 +112,10 @@ import {
 	messageParts,
 	sendDocument,
 	TELEGRAM_MESSAGE_LIMIT,
-	TELEGRAM_PROVIDER,
-	telegramCommandPost,
 	withSafeMarkdown,
 	withTelegramCommandPost,
 } from "./telegram.ts";
-import type { Reply, TelegramCommandAdapter } from "./telegram.ts";
+import type { Reply } from "./telegram.ts";
 import { originOf, settleTurnResponse } from "./turn-response.ts";
 import { linksIn, readPage, UrlGrants } from "./web.ts";
 
@@ -855,57 +853,14 @@ export class Assistant extends Chat implements Hub {
 		direct: boolean,
 		telegram: { updateId?: number; sentAt?: number },
 	) {
-		const messenger = this.getMessengers().telegram;
-		if (messenger.provider !== TELEGRAM_PROVIDER) {
-			throw new Error("The owner webhook requires the Telegram messenger");
-		}
-		const { capabilities } = messenger;
-		const adapter: TelegramCommandAdapter = messenger.adapter;
-		const postTelegram = adapter[telegramCommandPost];
-		const [command, action] = input?.trim().split(/\s+/u) ?? [];
-		const decision =
-			(command === "/approvals" && approvalChoice(action)) ||
-			(command === "/skills" && action === "approve") ||
-			(command === "/mcp" && (action === "allow" || action === "trust"));
-		const reply =
-			decision && (!postTelegram || capabilities?.supportsActions !== true)
-				? "This channel does not accept approval decisions in text."
-				: await this.ownerInput(input, origin, message, direct && !!postTelegram, telegram);
-		if (reply === undefined) {
-			return;
-		}
-		const text = typeof reply === "string" ? reply : reply.text;
-		const transcript = typeof reply === "object" && reply.transcript === true;
-		const buttons =
-			capabilities?.supportsActions === true && typeof reply === "object"
-				? reply.buttons
-				: undefined;
-		const parts = commandParts(text, capabilities?.maxMessageLength);
-		if (postTelegram) {
-			for (const [index, part] of parts.entries()) {
-				const outcome = await postTelegram(
-					part,
-					index === parts.length - 1 ? buttons : undefined,
-					transcript,
-				);
-				if (outcome === "sent") {
-					continue;
-				}
-				// Goal details and transcripts can become stale or private before a retry.
-				if (!transcript && !GOAL_COMMAND.test(input ?? "")) {
-					const remaining = parts.slice(index).join("");
-					await this.failedReply(
-						message,
-						buttons ? { text: remaining, buttons } : remaining,
-						outcome,
-					);
-				}
-				break;
-			}
-		} else {
-			await postCommandParts(adapter, this.env.TELEGRAM_OWNER_ID, parts, buttons);
-		}
-		return { text, buttons };
+		return routeCommandReply(this.getMessengers().telegram, this.env.TELEGRAM_OWNER_ID, {
+			input,
+			direct,
+			ownerInput: (direct) => this.ownerInput(input, origin, message, direct, telegram),
+			failedReply: async (reply, outcome) => {
+				await this.failedReply(message, reply, outcome);
+			},
+		});
 	}
 
 	async ownerInput(

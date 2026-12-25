@@ -6,6 +6,11 @@ import { Chat } from "./chat.ts";
 import type { EndedTurn } from "./chat.ts";
 import { Conversations } from "./conversations.ts";
 import { containsCredential, CREDENTIAL_BLOCKED } from "./credential-filter.ts";
+import {
+	clearCommandRoutingFixture,
+	COMMAND_ROUTING_SMOKE,
+	exerciseCommandRouting,
+} from "./command-routing-smoke.ts";
 import { clearDeliverySafetyFixture, exerciseDeliverySafety } from "./delivery-safety-smoke.ts";
 import { waitFor } from "./delegated-edit-smoke.ts";
 import type { Outgoing } from "./deliveries.ts";
@@ -397,6 +402,38 @@ export class ConversationSmoke extends Agent<Env> {
 				await this.cancelSchedule(cleanup.id);
 			}
 		});
+	}
+
+	async runCommandRouting(release: string) {
+		if (!release || release !== this.env.RELEASE_SHA || this.name !== COMMAND_ROUTING_SMOKE) {
+			return false;
+		}
+		return this.serialize(async () => {
+			const { storage } = this.ctx;
+			const cleanup = await this.schedule(
+				CLEANUP_DELAY_SECONDS,
+				"clearInterruptedCommandRouting",
+				null,
+			);
+			let passed: boolean;
+			let cancelled: boolean;
+			try {
+				clearCommandRoutingFixture(storage);
+				passed = await exerciseCommandRouting(storage);
+			} catch {
+				passed = false;
+			} finally {
+				clearCommandRoutingFixture(storage);
+				cancelled = await this.cancelSchedule(cleanup.id);
+			}
+			return passed && cancelled;
+		});
+	}
+
+	async clearInterruptedCommandRouting() {
+		if (this.name === COMMAND_ROUTING_SMOKE) {
+			await this.serialize(async () => clearCommandRoutingFixture(this.ctx.storage));
+		}
 	}
 
 	async runDeliverySafety(release: string) {

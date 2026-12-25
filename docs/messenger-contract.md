@@ -61,7 +61,7 @@ Export uses Telegram's `sendDocument`. Delegation has a separate selection bound
 
 ## Proposed checks for an offline test channel
 
-These checks describe remaining gaps for [#95](https://github.com/hyperlapse122/think-agent/issues/95). The text-only command fixture uses the existing authorized webhook and an in-process fake adapter.
+These checks describe remaining gaps for [#95](https://github.com/hyperlapse122/think-agent/issues/95). Offline tests use the existing authorized webhook and an in-process fake adapter. The [deployed command routing smoke](platform.md#direct-command-routing-smoke) verifies shared reply routing through a local text-only adapter with synthetic owner input and no provider requests.
 
 1. Use a fake adapter with a distinct secret. Reject invalid signatures, group messages, missing senders and a foreign sender whose ID matches the Telegram owner. Assert zero turns and sends.
 2. Replay duplicate updates and identical message IDs from different providers. Switch conversations before recovery. Verify one turn per event and a reply to the original target. Exercise nonnumeric IDs and stop a queued turn.
