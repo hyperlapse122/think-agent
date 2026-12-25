@@ -1,6 +1,7 @@
 import type { TaskStep } from "agents/tasks";
+import { createHmac } from "node:crypto";
 import { z } from "zod";
-import { messageParts, sendMessage } from "./telegram.ts";
+import { messageParts, sendMessage, TELEGRAM_PROVIDER } from "./telegram.ts";
 import type { Buttons } from "./telegram.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -10,12 +11,15 @@ export const KEEP_UNRESOLVED_MS = 30 * DAY_MS;
 const MAX_REJECTIONS = 5;
 const MAX_WAIT_S = 60 * 60;
 const PART_CHARS = 4000;
+const DESTINATION_KEY = "delivery:destination-key";
 const buttonsSchema = z.array(z.array(z.object({ text: z.string(), callback_data: z.string() })));
 
 export type DeliveryState = "pending" | "sending" | "sent" | "uncertain" | "failed" | "cancelled";
 type Row = {
 	id: number;
 	kind: string;
+	provider: string | null;
+	destination_binding: string | null;
 	parts: string;
 	buttons: string | null;
 	next: number;
@@ -71,7 +75,8 @@ export class Deliveries {
 	) {}
 
 	setUp() {
-		this.storage.sql.exec(`CREATE TABLE IF NOT EXISTS deliveries (
+		const { sql } = this.storage;
+		sql.exec(`CREATE TABLE IF NOT EXISTS deliveries (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			key TEXT NOT NULL UNIQUE,
 			kind TEXT NOT NULL,
@@ -83,8 +88,24 @@ export class Deliveries {
 			state TEXT NOT NULL DEFAULT 'pending',
 			not_before INTEGER,
 			created INTEGER NOT NULL,
-			updated INTEGER NOT NULL
+			updated INTEGER NOT NULL,
+			provider TEXT,
+			destination_binding TEXT
 		)`);
+		const columns = sql.exec<{ name: string }>("PRAGMA table_info(deliveries)").toArray();
+		if (!columns.some(({ name }) => name === "provider")) {
+			sql.exec("ALTER TABLE deliveries ADD COLUMN provider TEXT");
+		}
+		if (!columns.some(({ name }) => name === "destination_binding")) {
+			sql.exec("ALTER TABLE deliveries ADD COLUMN destination_binding TEXT");
+		}
+		// Older rows cannot establish where they were meant to go. Preserve any possibly sent part.
+		sql.exec(
+			`UPDATE deliveries
+			SET state = CASE state WHEN 'sending' THEN 'uncertain' ELSE 'failed' END, updated = ?
+			WHERE state IN ('pending', 'sending') AND (provider IS NULL OR destination_binding IS NULL)`,
+			Date.now(),
+		);
 	}
 
 	/** Restarts the work of rows that a reset left behind. Starting a live one again joins it. */
@@ -118,6 +139,7 @@ export class Deliveries {
 		initial: "pending" | "failed" | "uncertain" = "pending",
 	) {
 		const now = Date.now();
+		const binding = this.destinationBinding(this.env.TELEGRAM_OWNER_ID, true);
 		this.storage.sql.exec(
 			`DELETE FROM deliveries
 			WHERE (state IN ('sent', 'cancelled') AND updated < ?)
@@ -127,8 +149,9 @@ export class Deliveries {
 		);
 		const [inserted] = this.storage.sql
 			.exec<{ id: number }>(
-				`INSERT INTO deliveries (key, kind, parts, buttons, not_before, created, updated, state)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO NOTHING RETURNING id`,
+				`INSERT INTO deliveries
+					(key, kind, parts, buttons, not_before, created, updated, state, provider, destination_binding)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO NOTHING RETURNING id`,
 				key,
 				kind,
 				JSON.stringify(
@@ -140,7 +163,9 @@ export class Deliveries {
 				notBefore ?? null,
 				now,
 				now,
-				initial,
+				binding === null && initial === "pending" ? "failed" : initial,
+				TELEGRAM_PROVIDER,
+				binding,
 			)
 			.toArray();
 		return inserted !== undefined;
@@ -173,7 +198,7 @@ export class Deliveries {
 	/** The body of the delivery task. */
 	async deliver({ id }: { id: number }, step: DeliveryStep) {
 		const row = this.row(id);
-		if (!row) {
+		if (row?.state !== "pending" && row?.state !== "sending") {
 			return;
 		}
 		if (row.not_before !== null) {
@@ -201,6 +226,11 @@ export class Deliveries {
 		if (row?.state !== "pending") {
 			return null;
 		}
+		const { TELEGRAM_OWNER_ID, TELEGRAM_BOT_TOKEN } = this.env;
+		if (!this.matchesDestination(row, TELEGRAM_OWNER_ID)) {
+			this.set(id, "failed");
+			return null;
+		}
 		const parts = readParts(row);
 		const text = parts[row.next];
 		if (text === undefined) {
@@ -213,7 +243,7 @@ export class Deliveries {
 		if (this.row(id)?.state !== "sending") {
 			return null;
 		}
-		const outcome = await this.send(this.env, text, {
+		const outcome = await this.send({ TELEGRAM_OWNER_ID, TELEGRAM_BOT_TOKEN }, text, {
 			kind: row.kind,
 			disablePreview:
 				row.kind === "command" ||
@@ -259,10 +289,12 @@ export class Deliveries {
 			return rows.length === 0
 				? "No failed or uncertain deliveries."
 				: [
-						...rows.map(
-							(row) =>
-								`${row.id} ${row.state} ${row.kind}: ${(readParts(row)[row.next] ?? "").slice(0, 80).toWellFormed()}`,
-						),
+						...rows.map((row) => {
+							const preview = this.matchesDestination(row, this.env.TELEGRAM_OWNER_ID)
+								? (readParts(row)[row.next] ?? "").slice(0, 80).toWellFormed()
+								: "Original destination could not be verified.";
+							return `${row.id} ${row.state} ${row.kind}: ${preview}`;
+						}),
 						"",
 						"An uncertain message may have arrived.",
 						"/deliveries resend ID or /deliveries dismiss ID",
@@ -279,6 +311,9 @@ export class Deliveries {
 		if (action === "dismiss") {
 			this.set(id, "cancelled");
 			return `Dismissed delivery ${id}.`;
+		}
+		if (!this.matchesDestination(row, this.env.TELEGRAM_OWNER_ID)) {
+			return "Cannot resend this delivery because its original destination could not be verified.";
 		}
 		this.storage.sql.exec(
 			"UPDATE deliveries SET run = run + 1, rejections = 0, not_before = NULL WHERE id = ?",
@@ -317,6 +352,31 @@ export class Deliveries {
 
 	private row(id: number): Row | undefined {
 		return this.storage.sql.exec<Row>("SELECT * FROM deliveries WHERE id = ?", id).toArray()[0];
+	}
+
+	private matchesDestination(row: Row, ownerId: string) {
+		return (
+			row.provider === TELEGRAM_PROVIDER &&
+			row.destination_binding !== null &&
+			row.destination_binding === this.destinationBinding(ownerId)
+		);
+	}
+
+	private destinationBinding(ownerId: string, createKey = false): string | null {
+		if (!ownerId?.trim()) {
+			return null;
+		}
+		const { kv } = this.storage;
+		let key = kv.get<string>(DESTINATION_KEY);
+		if (!key && createKey) {
+			key = crypto.randomUUID();
+			kv.put(DESTINATION_KEY, key);
+		}
+		return key
+			? createHmac("sha256", key)
+					.update(JSON.stringify([TELEGRAM_PROVIDER, ownerId]))
+					.digest("hex")
+			: null;
 	}
 
 	private set(id: number, state: DeliveryState) {

@@ -38,7 +38,7 @@ export async function exerciseGoalRuns(
 	const sentCount = () => notifications.length;
 	const deliveries = new Deliveries(
 		storage,
-		env,
+		{ ...env, TELEGRAM_OWNER_ID: "61001", TELEGRAM_BOT_TOKEN: "goal-smoke" },
 		async (id): Promise<object> => {
 			await deliveries.deliver(
 				{ id },
