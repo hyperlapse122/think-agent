@@ -1,7 +1,9 @@
 # ADR 5. Check one workspace file without a model
 
-Status: proposed, 2026-12-25. [Issue #392](https://github.com/hyperlapse122/think-agent/issues/392)
-covers design only. No job, permission, policy change or deployment resource ships here.
+Status: owner scope approved on 2026-12-25. [Issue #392](https://github.com/hyperlapse122/think-agent/issues/392)
+covers the original design. [Issue #446](https://github.com/hyperlapse122/think-agent/issues/446)
+covers the host grant and file checks. Activation requires the separate Think
+approval, scheduling and Telegram delivery integration.
 
 ## Current boundary
 
@@ -46,10 +48,30 @@ can collapse several edits into one alert.
    Revalidate the exact selection and expiry in execute. Atomically consume
    the proposal and install its baseline once. Replay returns the receipt.
    Denial, stale callbacks and expired proposals grant nothing.
-3. Approval would authorize repeated checks and fixed alerts until expiry.
-   This standing permission requires a future policy decision. Existing
-   delegation or URL grants never imply consent. Require fresh approval for
-   changes or reactivation. Until authorized, keep the job unavailable.
+3. The owner authorized the exact scope on 2026-12-25. Each Think approval
+   covers one canonical workspace file, checked hourly for up to seven days,
+   with a fixed, content-free notice to the owner's private Telegram chat.
+   Replacement, revocation and expiry end that grant. Require fresh approval
+   to start again. Existing delegation and URL grants cannot authorize it.
+
+## Host grant and file checks
+
+The [host store](../../apps/agent/src/watchdog.ts) is scoped to the owner's
+Workspace SQLite database. Selection captures the canonical path, parent
+and file inodes, and the file's VFS revision without reading content.
+The future Think adapter must bind that selection and the expiry to a single
+approval and consume it atomically with baseline installation. A persisted
+epoch invalidates earlier selections when a grant is installed or removed.
+
+Baseline and sample reads validate the path and identity before reading,
+inside the same synchronous VFS transaction. Computer bypasses the path
+cache in that transaction. Samples reuse the delegated check rules for
+file type, link count, size, UTF-8 and secret checks. The store retains the
+SHA-256 revision and returns fixed outcomes. The first sample is due one
+hour after installation. A delayed check skips earlier slots, and a check
+at expiry performs no read. An invalid path, replacement or unsafe content
+ends the grant immediately. Three consecutive byte-read errors also end it.
+The store drops the path and revision when it removes the grant.
 
 ## Proposed scheduling and delivery
 
