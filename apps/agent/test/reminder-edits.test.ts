@@ -335,6 +335,7 @@ it("leaves the original one-shot armed if saving the replacement fails", async (
 	const oldDue = now + 60_000;
 	const newDue = now + 120_000;
 	const payload = { ...original, text: "Water the rollback seedlings" };
+	const deliveries = () => sent.filter((body) => body.includes(payload.text));
 	vi.useFakeTimers({ toFake: ["Date"], now });
 	try {
 		const job = await runInDurableObject(await main(), (agent, { storage }) => {
@@ -355,14 +356,19 @@ it("leaves the original one-shot armed if saving the replacement fails", async (
 		await runInDurableObject(agent, (_, { storage }) =>
 			storage.sql.exec("DROP TRIGGER fail_timing"),
 		);
+		const alarm = () => runInDurableObject(agent, (_, { storage }) => storage.getAlarm());
+		// Messenger recovery can own the shared alarm until it re-arms the reminder.
+		await vi.waitFor(async () => expect(await alarm()).toBe(oldDue), { timeout: 5000 });
+		expect(deliveries()).toHaveLength(0);
 		vi.setSystemTime(oldDue);
 		expect(await runDurableObjectAlarm(agent)).toBe(true);
-		await vi.waitFor(() =>
-			expect(sent.filter((body) => body.includes(payload.text))).toHaveLength(1),
-		);
+		await vi.waitFor(() => expect(deliveries()).toHaveLength(1));
 		vi.setSystemTime(newDue);
 		await runDurableObjectAlarm(agent);
-		expect((await command(`/status jobs ${job.id}`)).match(/^Due /gmu)).toHaveLength(1);
+		const history = await command(`/status jobs ${job.id}`);
+		expect(history).toContain(`Due ${new Date(oldDue).toISOString()}`);
+		expect(history.match(/^Due /gmu)).toHaveLength(1);
+		expect(deliveries()).toHaveLength(1);
 	} finally {
 		vi.useRealTimers();
 	}
