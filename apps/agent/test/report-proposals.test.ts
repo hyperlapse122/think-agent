@@ -3,7 +3,16 @@ import { getAgentByName } from "agents";
 import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
-import { ask, command, exactSchedule, fakeTelegram, model, resetFakes } from "./harness.ts";
+import {
+	ask,
+	command,
+	deliver,
+	exactSchedule,
+	fakeTelegram,
+	model,
+	resetFakes,
+	update,
+} from "./harness.ts";
 
 vi.mock("../src/model.ts", async () => ({
 	createModel: (await import("./harness.ts")).createModel,
@@ -105,6 +114,27 @@ it.each(
 	} finally {
 		model.respond = undefined;
 	}
+});
+
+it("requires approval even when forwarded text supplies exact terms", async () => {
+	const sent = fakeTelegram();
+	const input = { ...proposal, mode: "report" };
+	model.toolCalls.push({ toolName: "schedule_reminder", input });
+	const forwarded = update(220, exactSchedule(input));
+	expect(
+		(
+			await deliver({
+				...forwarded,
+				message: { ...forwarded.message, forward_origin: { type: "hidden_user" } },
+			})
+		).status,
+	).toBe(200);
+	await vi.waitFor(() => expect(sent.join()).toContain("Confirm reminder or report schedule"), {
+		timeout: 8000,
+	});
+	expect(await command("/reminders")).not.toContain(input.text);
+	const approval = /approve:([\da-f]+)/u.exec(sent.join())?.[1];
+	expect(await command(`/approvals reject ${approval}`)).toBe("Rejected.");
 });
 
 it("parks a report with its terms, then approves once across a restart", async () => {

@@ -106,7 +106,7 @@ import {
 	reportProposalKey,
 } from "./report-proposal.ts";
 import type { ReportProposalInput, ReportProposalTerms } from "./report-proposal.ts";
-import { SCHEDULE_REMINDER, scheduleApprovalKey } from "./schedule-action.ts";
+import { SCHEDULE_REMINDER, exactScheduleRequest, scheduleApprovalKey } from "./schedule-action.ts";
 import type { ScheduleTerms } from "./schedule-action.ts";
 import { statusRelease } from "./release.ts";
 import type {
@@ -175,6 +175,8 @@ export class Assistant extends Chat implements Hub {
 	override shouldConnectionBeReadonly() {
 		return true;
 	}
+
+	private readonly exactScheduleMessages = new Map<string, string>();
 
 	private capabilityQueue = Promise.resolve();
 	private readonly capabilityMessages = new Map<
@@ -738,7 +740,17 @@ export class Assistant extends Chat implements Hub {
 		if (containsOwnerCredential(JSON.stringify(input), this.env)) {
 			throw new Error(CREDENTIAL_BLOCKED);
 		}
-		return { ...input, conversation, epoch, timeZone: this.recurring.timeZone, direct };
+		const message = capabilityMessageId(run);
+		const authoredText = message && this.exactScheduleMessages.get(message);
+		return {
+			...input,
+			conversation,
+			epoch,
+			timeZone: this.recurring.timeZone,
+			direct: run.startsWith("client:")
+				? direct
+				: Boolean(authoredText && exactScheduleRequest(authoredText, input)),
+		};
 	}
 
 	async dispatchSchedule(
@@ -1773,6 +1785,15 @@ export class Assistant extends Chat implements Hub {
 		// Think picks the conversation later, when the owner may have opened another one.
 		this.conversations.route(message);
 		this.grants.allow(urls);
+		if (capabilityInput?.startsWith("Schedule:\n") && !this.exactScheduleMessages.has(message)) {
+			if (this.exactScheduleMessages.size >= MAX_CAPABILITY_MESSAGES) {
+				const oldest = this.exactScheduleMessages.keys().next().value;
+				if (oldest !== undefined) {
+					this.exactScheduleMessages.delete(oldest);
+				}
+			}
+			this.exactScheduleMessages.set(message, capabilityInput);
+		}
 		if (
 			this.servers.capabilityServer() &&
 			capabilityInput &&
