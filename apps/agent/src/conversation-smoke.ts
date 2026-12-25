@@ -3,23 +3,27 @@ import { Agent } from "agents";
 import type { LanguageModel } from "ai";
 import { Approvals } from "./approvals.ts";
 import { Chat } from "./chat.ts";
+import type { EndedTurn } from "./chat.ts";
 import { Conversations } from "./conversations.ts";
 import { containsCredential, CREDENTIAL_BLOCKED } from "./credential-filter.ts";
 import { waitFor } from "./delegated-edit-smoke.ts";
+import type { Outgoing } from "./deliveries.ts";
 import { OwnerSearch } from "./owner-search.ts";
 import { Runs } from "./runs.ts";
 import type { RunStatus } from "./runs.ts";
 import type { TaskList } from "./task-list.ts";
 import type { Reply } from "./telegram.ts";
+import { originOf, settleTurnResponse } from "./turn-response.ts";
 import { clearWebPolicyFixture, exerciseWebPolicy } from "./web-policy-smoke.ts";
 
 const NAMES = ["smoke-alpha", "smoke-beta"] as const;
 const CLEANUP_DELAY_SECONDS = 60;
 const OWNER_RUN = "client:conversation-smoke";
 const BACKGROUND_RUN = "event:conversation-smoke";
-const ACTIVE_RUN = "client:reset-active";
-const OTHER_RUN = "client:reset-other";
+const ACTIVE_RUN = "event:reset-active";
+const OTHER_RUN = "event:reset-other";
 const COMPLETED_RUN = "client:reset-completed";
+const RETRY_RUN = "event:reset-retry";
 const TURN_TIMEOUT_MS = 5000;
 const EMPTY_TASKS = "No task list. Ask me to keep a checklist for your work.";
 const SEARCH_QUERY = "배포";
@@ -300,7 +304,7 @@ export class ConversationSmoke extends Agent<Env> {
 	}
 
 	startResetRun(run: string) {
-		this.runs.start(run, "chat");
+		this.runs.start(run, originOf(run));
 	}
 
 	finishResetRun(run: string, status: RunStatus) {
@@ -432,9 +436,6 @@ export class ConversationSmoke extends Agent<Env> {
 		const reopened = await (await this.facet(alpha)).resetSnapshot();
 		const sibling = await other.resetSnapshot();
 		const ledger = this.openResetLedger();
-		// Think drops the response hook during reset. Replay a completion at the ledger boundary.
-		ledger.finish(ACTIVE_RUN, "completed");
-		const settled = ledger.get(ACTIVE_RUN);
 		const prior = ledger.get(COMPLETED_RUN);
 		const untouched = ledger.get(OTHER_RUN);
 		return (
@@ -443,14 +444,134 @@ export class ConversationSmoke extends Agent<Env> {
 			reopened.pending === 0 &&
 			reopened.history === 0 &&
 			sibling.history === otherBefore.history &&
-			settled?.status === "aborted" &&
-			settled.ended === aborted.ended &&
 			prior?.status === "completed" &&
 			prior.ended === completed?.ended &&
 			untouched?.status === "running" &&
 			untouched.started === unrelated?.started &&
-			untouched.ended === null
+			untouched.ended === null &&
+			(await this.exerciseResetResponses(ledger, aborted.ended))
 		);
+	}
+
+	private async exerciseResetResponses(runs: Runs, abortedAt: number) {
+		const [alpha, beta] = NAMES;
+		const late: EndedTurn = {
+			conversation: alpha,
+			requestId: ACTIVE_RUN,
+			status: "completed",
+			text: "Synthetic late reply",
+			reviewReply: "Synthetic late review",
+			waiting: [
+				{
+					run: ACTIVE_RUN,
+					action: "memory_admin",
+					executionId: "smoke-late-approval",
+					summary: "Synthetic late approval",
+					input: "{}",
+				},
+			],
+		};
+		const silent = {
+			runs,
+			review: unsupported,
+			askForApprovals: unsupported,
+			isFileEditContinuation: (conversation: string, run: string) =>
+				this.approvals.isFileEditContinuation(conversation, run),
+			say: unsupported,
+			monitorNotBefore: unsupported,
+		};
+		// Think drops the response hook during reset. Inject its input after reopening the facet.
+		await settleTurnResponse(late, undefined, silent);
+		const noAnswer = { ...late, text: "", waiting: [], reviewReply: undefined };
+		await settleTurnResponse(noAnswer, undefined, silent);
+		await settleTurnResponse({ ...noAnswer, status: "error" }, "Synthetic late error", silent);
+		const aborted = runs.get(ACTIVE_RUN);
+		if (aborted?.status !== "aborted" || aborted.ended !== abortedAt) {
+			return false;
+		}
+
+		const sibling = {
+			...late,
+			conversation: beta,
+			requestId: OTHER_RUN,
+			text: "Synthetic sibling reply",
+			reviewReply: "Synthetic sibling review",
+			waiting: late.waiting.map((entry) => ({ ...entry, run: OTHER_RUN })),
+		};
+		const calls: Array<string> = [];
+		await settleTurnResponse(sibling, undefined, {
+			...silent,
+			review: ({ conversation, requestId, reviewReply }) => {
+				calls.push(`review:${conversation}:${requestId}:${reviewReply}`);
+			},
+			askForApprovals: async (conversation, waiting) => {
+				calls.push(`approvals:${conversation}:${waiting.map(({ run }) => run).join(",")}`);
+			},
+			say: async (conversation, { kind, key, text }) => {
+				calls.push(`delivery:${conversation}:${kind}:${key}:${text}`);
+			},
+		});
+		return (
+			calls.join("\n") ===
+				[
+					`review:${beta}:${OTHER_RUN}:${sibling.reviewReply}`,
+					`approvals:${beta}:${OTHER_RUN}`,
+					`delivery:${beta}:turn:turn:${OTHER_RUN}:${sibling.text}`,
+				].join("\n") &&
+			runs.get(OTHER_RUN)?.status === "completed" &&
+			(await this.exerciseDeliveryRetry(runs))
+		);
+	}
+
+	private async exerciseDeliveryRetry(runs: Runs) {
+		const [conversation] = NAMES;
+		const turn: EndedTurn = {
+			conversation,
+			requestId: RETRY_RUN,
+			status: "completed",
+			text: "Synthetic retried reply",
+			waiting: [],
+		};
+		const interrupted = new Error("Synthetic delivery interrupted");
+		let attempts = 0;
+		const effects = {
+			runs,
+			review: unsupported,
+			askForApprovals: async () => {},
+			isFileEditContinuation: unsupported,
+			monitorNotBefore: unsupported,
+			say: async (target: string, message: Outgoing) => {
+				if (
+					target !== conversation ||
+					message.key !== `turn:${RETRY_RUN}` ||
+					message.kind !== "turn" ||
+					message.text !== turn.text
+				) {
+					return unsupported();
+				}
+				if (++attempts === 1) {
+					throw interrupted;
+				}
+			},
+		};
+		runs.start(RETRY_RUN, "event");
+		try {
+			await settleTurnResponse(turn, undefined, effects);
+			return false;
+		} catch (error) {
+			if (error !== interrupted) {
+				throw error;
+			}
+		}
+		const completed = runs.get(RETRY_RUN);
+		if (completed?.status !== "completed" || completed.ended === null) {
+			return false;
+		}
+		await this.ctx.storage.sync();
+		const reopened = this.openResetLedger();
+		await settleTurnResponse(turn, undefined, { ...effects, runs: reopened });
+		const retried = reopened.get(RETRY_RUN);
+		return attempts === 2 && retried?.status === "completed" && retried.ended === completed.ended;
 	}
 
 	private async facet(name: (typeof NAMES)[number], message?: string) {

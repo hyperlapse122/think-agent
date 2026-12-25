@@ -2241,12 +2241,12 @@ it.each(["missing settlement", "unrelated settlement", "late completion overwrit
 	async (fault) => {
 		const finish = Runs.prototype.finish;
 		vi.spyOn(Runs.prototype, "finish").mockImplementation(function (this: Runs, id, status, stop) {
-			if (id === "client:reset-active") {
+			if (id === "event:reset-active") {
 				if (status === "aborted" && fault === "missing settlement") {
 					return;
 				}
 				if (status === "aborted" && fault === "unrelated settlement") {
-					finish.call(this, "client:reset-other", status);
+					finish.call(this, "event:reset-other", status);
 				}
 				if (status === "completed" && fault === "late completion overwrite") {
 					this.start(id, "chat");
@@ -2255,6 +2255,40 @@ it.each(["missing settlement", "unrelated settlement", "late completion overwrit
 			finish.call(this, id, status, stop);
 		});
 		await expectConversationFailure();
+	},
+);
+
+it.each([
+	["late completed response", "event:reset-active", "completed", 1],
+	["late empty response", "event:reset-active", "completed", 2],
+	["late error response", "event:reset-active", "error", 1],
+	["suppressed sibling response", "event:reset-other", "completed", 1],
+	["suppressed completed retry", "event:reset-retry", "completed", 2],
+] as const)(
+	"fails closed, cleans up, and reruns after a fault on %s",
+	async (_fault, requestId, status, occurrence) => {
+		const finish = Runs.prototype.finish;
+		const get = Runs.prototype.get;
+		let settlements = 0;
+		let injected = false;
+		let nextRead: Runs | undefined;
+		vi.spyOn(Runs.prototype, "finish").mockImplementation(function (this: Runs, id, result, stop) {
+			finish.call(this, id, result, stop);
+			if (id === requestId && result === status && ++settlements === occurrence) {
+				nextRead = this;
+			}
+		});
+		vi.spyOn(Runs.prototype, "get").mockImplementation(function (this: Runs, id) {
+			const row = get.call(this, id);
+			if (id === requestId && nextRead === this && row) {
+				nextRead = undefined;
+				injected = true;
+				return row.status === "aborted" ? undefined : { ...row, status: "aborted" };
+			}
+			return row;
+		});
+		await expectConversationFailure();
+		expect(injected).toBe(true);
 	},
 );
 
