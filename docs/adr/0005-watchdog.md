@@ -2,8 +2,9 @@
 
 Status: owner scope approved on 2026-12-25. [Issue #392](https://github.com/hyperlapse122/think-agent/issues/392)
 covers the original design. [Issue #446](https://github.com/hyperlapse122/think-agent/issues/446)
-covers the host grant and file checks. Activation requires the separate Think
-approval, scheduling and Telegram delivery integration.
+covers the host grant and file checks. [Issue #449](https://github.com/hyperlapse122/think-agent/issues/449)
+covers the atomic delivery path. Activation still requires the Think approval
+adapter and hourly scheduling.
 
 ## Current boundary
 
@@ -73,46 +74,44 @@ at expiry performs no read. An invalid path, replacement or unsafe content
 ends the grant immediately. Three consecutive byte-read errors also end it.
 The store drops the path and revision when it removes the grant.
 
-## Proposed scheduling and delivery
+## Scheduling and delivery
 
-A `Watchdogs` store in Assistant SQLite owns one active row per owner.
-Register `watch-<id>-<generation>` via `schedules()` and reconcile after
-changes and on recovery. The callback carries only identity. Claim each
-hourly slot once with a conditional update before reading. Skip missed slots
-and concurrent duplicates. A crash after claim costs one sample. Retry
-transient read failures next hour and pause after three consecutive failures.
-Keep only the latest slot, failure count, sequence and one 32-byte cursor
-alongside the approved configuration. Never log paths, digests, file text or
-raw errors. Use fixed status codes.
+The host store and [Deliveries](../../apps/agent/src/deliveries.ts) use the same
+Assistant SQLite storage. A selection binds the configured private Telegram
+owner. Approval installation and later checks require that same destination.
+One active grant has one opaque ID, a generation, and an event sequence.
 
-For a change, compare the expected slot, cursor, active generation and expiry
-again in one synchronous storage transaction. Advance the cursor and sequence
-and insert one pending alert keyed by `watch:<id>:<generation>:<sequence>`.
-Roll back both on insertion failure. A sequence distinguishes A→B→A→B and
-survives queue cleanup. An unchanged sample resets failures without delivery.
+A check claims the latest due hourly slot before reading. It skips earlier
+slots and duplicate checks. If the queue already has a pending or sending
+notice for the grant, the check validates the selected file's identity and
+waits without reading bytes. A crash after claim can cost one sample. A
+transient read failure can be retried the next hour. Three consecutive read
+failures end the grant.
 
-[Deliveries.enqueue](../../apps/agent/src/deliveries.ts) currently inserts
-and then awaits launch. Extract its synchronous insert for that transaction,
-then launch after commit. Keep one queue. A pre-commit crash leaves the old
-cursor. After commit, `Deliveries.resume()` can recover a missed launch.
-Block new samples while an alert is pending or sending to bound backlog.
-Preserve the queue's retry limit for explicit rejections (fail on the fifth
-or a wait over one hour). Recovery from `sending` marks the outcome uncertain.
-Never automatically resend an ambiguous post. Failed or uncertain alerts
-remain available for owner review. Cursor advancement means queued, not read.
+For a change, the check verifies the slot, cursor, grant and expiry again
+inside a synchronous storage transaction. It advances the cursor and sequence
+and inserts one pending notice keyed by `watch:<id>:<generation>:<sequence>`.
+The notice is the plain text “Watch <id> changed.” A sequence distinguishes
+A→B→A→B even after queue cleanup. A failed insert rolls back the revision and
+sequence. The queue launches after commit and can recover a missed launch
+through `Deliveries.resume()`. Cursor advancement means queued.
 
-Revoke by invalidating the generation and cancelling pending alerts together
-before reconciling schedules. Apply the same invalidation on expiry or pause.
-Check the grant on manual resend and every send attempt, including after
-`storage.sync()` immediately before Telegram dispatch. Suppress stale work
-even if the schedule survives. An already issued request cannot be recalled.
-Delete the path and cursor on revocation. Never reuse job IDs.
+Revocation, expiry, a replaced or invalid file, destination drift and a pause
+from repeated read errors retire the grant and its unsettled notices together.
+The queue verifies the grant, file identity, destination and delivery run
+before sending, including after `storage.sync()` immediately before Telegram
+dispatch. An already issued request cannot be recalled. Explicit retry
+responses use the shared retry limits. An interrupted or ambiguous send
+requires manual review. An owner resend checks the same grant and scope and
+waits for any other in-flight notice to settle.
 
-One hourly job permits at most 168 scheduled reads per grant plus setup.
-SQLite, wakeups and Telegram retries still cost work. No tick, failure,
-delivery or recovery starts a chat, report, embedding or model fallback.
+The future scheduler should register `watch-<id>-<generation>`, pass only
+identity to the callback, and reconcile after changes and on recovery. One
+hourly job permits at most 168 scheduled reads per grant plus setup.
+SQLite, wakeups and Telegram retries still cost work. The check and delivery
+path uses no model, guest code, or new permission.
 
-## Offline acceptance for a future implementation
+## Offline acceptance
 
 - Drive a fake clock and local approval adapter through denial, expiry,
   replay, restart and grant changes. Fail on any provider call or turn from

@@ -249,7 +249,7 @@ export async function sendMessage(
 		}
 		return "uncertain";
 	};
-	if (kind === "transcript" || kind === "goal") {
+	if (kind === "transcript" || kind === "goal" || kind === "watch") {
 		return send(false);
 	}
 	const outcome = await send(true);

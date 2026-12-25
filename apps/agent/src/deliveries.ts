@@ -17,6 +17,7 @@ const buttonsSchema = z.array(z.array(z.object({ text: z.string(), callback_data
 export type DeliveryState = "pending" | "sending" | "sent" | "uncertain" | "failed" | "cancelled";
 type Row = {
 	id: number;
+	key: string;
 	kind: string;
 	provider: string | null;
 	destination_binding: string | null;
@@ -36,7 +37,7 @@ type DeliveryStep = Pick<TaskStep, "sleep" | "sleepUntil"> & {
 export interface Outgoing {
 	/** Names the occurrence. A second message with the same key is dropped. */
 	key: string;
-	kind: "reminder" | "event" | "turn" | "approval" | "alert" | "command" | "goal";
+	kind: "reminder" | "event" | "turn" | "approval" | "alert" | "command" | "goal" | "watch";
 	text: string;
 	buttons?: Buttons;
 	notBefore?: number;
@@ -72,6 +73,7 @@ export class Deliveries {
 		private env: Pick<Env, "TELEGRAM_OWNER_ID" | "TELEGRAM_BOT_TOKEN">,
 		private start: (id: number, run: number) => Promise<object>,
 		private send: typeof sendMessage = sendMessage,
+		private watchAllowed?: (key: string, binding: string | null, resend: boolean) => boolean,
 	) {}
 
 	setUp() {
@@ -139,7 +141,13 @@ export class Deliveries {
 		initial: "pending" | "failed" | "uncertain" = "pending",
 	) {
 		const now = Date.now();
-		const binding = this.destinationBinding(this.env.TELEGRAM_OWNER_ID, true);
+		const binding =
+			kind === "watch"
+				? this.watchDestination()
+				: this.destinationBinding(this.env.TELEGRAM_OWNER_ID, true);
+		if (kind === "watch" && binding === null) {
+			return false;
+		}
 		this.storage.sql.exec(
 			`DELETE FROM deliveries
 			WHERE (state IN ('sent', 'cancelled') AND updated < ?)
@@ -195,17 +203,33 @@ export class Deliveries {
 		);
 	}
 
+	hasInFlight(prefix: string) {
+		return (
+			this.storage.sql
+				.exec(
+					`SELECT 1 FROM deliveries WHERE substr(key, 1, length(?)) = ?
+			AND state IN ('pending', 'sending') LIMIT 1`,
+					prefix,
+					prefix,
+				)
+				.toArray().length !== 0
+		);
+	}
+
 	/** The body of the delivery task. */
-	async deliver({ id }: { id: number }, step: DeliveryStep) {
+	async deliver({ id, run }: { id: number; run?: number }, step: DeliveryStep) {
 		const row = this.row(id);
 		if (row?.state !== "pending" && row?.state !== "sending") {
+			return;
+		}
+		if (run !== undefined && row.run !== run) {
 			return;
 		}
 		if (row.not_before !== null) {
 			await step.sleepUntil("not-before", new Date(row.not_before));
 		}
 		for (let attempt = 0; ; attempt++) {
-			const wait = await step.do(`send:${attempt}`, () => this.sendNext(id));
+			const wait = await step.do(`send:${attempt}`, () => this.sendNext(id, row.run));
 			if (wait === null) {
 				return;
 			}
@@ -216,18 +240,21 @@ export class Deliveries {
 	}
 
 	/** Sends one part. Resolves with the wait before the next call, or null when nothing is left. */
-	private async sendNext(id: number): Promise<number | null> {
+	private async sendNext(id: number, run: number): Promise<number | null> {
 		const row = this.row(id);
-		if (row?.state === "sending") {
+		if (row?.run !== run || (row.state !== "pending" && row.state !== "sending")) {
+			return null;
+		}
+		if (!this.activeWatch(row)) {
+			this.set(id, "cancelled");
+			return null;
+		}
+		if (row.state === "sending") {
 			// The object stopped between the request and its result.
 			this.set(id, "uncertain");
 			return null;
 		}
-		if (row?.state !== "pending") {
-			return null;
-		}
-		const { TELEGRAM_OWNER_ID, TELEGRAM_BOT_TOKEN } = this.env;
-		if (!this.matchesDestination(row, TELEGRAM_OWNER_ID)) {
+		if (!this.matchesDestination(row, this.env.TELEGRAM_OWNER_ID)) {
 			this.set(id, "failed");
 			return null;
 		}
@@ -240,7 +267,17 @@ export class Deliveries {
 		const last = row.next === parts.length - 1;
 		this.set(id, "sending");
 		await this.storage.sync();
-		if (this.row(id)?.state !== "sending") {
+		const sending = this.row(id);
+		if (sending?.state !== "sending" || sending.run !== run) {
+			return null;
+		}
+		if (!this.activeWatch(sending)) {
+			this.set(id, "cancelled");
+			return null;
+		}
+		const { TELEGRAM_OWNER_ID, TELEGRAM_BOT_TOKEN } = this.env;
+		if (!this.matchesDestination(sending, TELEGRAM_OWNER_ID)) {
+			this.set(id, "failed");
 			return null;
 		}
 		const outcome = await this.send({ TELEGRAM_OWNER_ID, TELEGRAM_BOT_TOKEN }, text, {
@@ -249,10 +286,12 @@ export class Deliveries {
 				row.kind === "command" ||
 				row.kind === "event" ||
 				row.kind === "approval" ||
-				row.kind === "goal",
+				row.kind === "goal" ||
+				row.kind === "watch",
 			buttons: last ? readButtons(row) : undefined,
 		});
-		if (this.row(id)?.state !== "sending") {
+		const completed = this.row(id);
+		if (completed?.state !== "sending" || completed.run !== run) {
 			return null;
 		}
 		if (typeof outcome === "object") {
@@ -312,6 +351,9 @@ export class Deliveries {
 			this.set(id, "cancelled");
 			return `Dismissed delivery ${id}.`;
 		}
+		if (!this.activeWatch(row, true)) {
+			return "This watch delivery cannot be resent.";
+		}
 		if (!this.matchesDestination(row, this.env.TELEGRAM_OWNER_ID)) {
 			return "Cannot resend this delivery because its original destination could not be verified.";
 		}
@@ -359,6 +401,19 @@ export class Deliveries {
 			row.provider === TELEGRAM_PROVIDER &&
 			row.destination_binding !== null &&
 			row.destination_binding === this.destinationBinding(ownerId)
+		);
+	}
+
+	watchDestination(createKey = false) {
+		const ownerId = this.env.TELEGRAM_OWNER_ID;
+		return /^[1-9]\d*$/u.test(ownerId) && Number.isSafeInteger(Number(ownerId))
+			? this.destinationBinding(ownerId, createKey)
+			: null;
+	}
+
+	private activeWatch(row: Row, resend = false) {
+		return (
+			row.kind !== "watch" || this.watchAllowed?.(row.key, row.destination_binding, resend) === true
 		);
 	}
 

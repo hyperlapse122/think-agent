@@ -354,7 +354,7 @@ it("joins the current pending run and leaves other delivery states alone", async
 			]);
 			expect(launch).toHaveBeenCalledWith(
 				"deliver@v1",
-				{ id },
+				{ id, run: 2 },
 				{ idempotencyKey: `delivery:${id}:2`, retain: false },
 			);
 			launch.mockClear();
