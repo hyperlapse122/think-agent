@@ -3,6 +3,7 @@ import { getAgentByName } from "agents";
 import { abortAllDurableObjects, reset, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
+import { Delegate } from "../src/delegate.ts";
 import { Skills } from "../src/skills.ts";
 import {
 	command,
@@ -227,13 +228,54 @@ it("scopes simultaneous plain and structured attachments and opens only requeste
 			has_more: false,
 		}),
 	);
-	expect(await command(`/continue ${plain?.work} 1 ${followUp}`)).toContain("Queued continuation");
-	const assistant = await main();
-	await vi.waitFor(async () => {
-		await runInDurableObject(assistant, (agent) => agent.lifecycle.alarm());
-		expect((await rows(followUp))[0]).toMatchObject({ state: "completed", result: followUpResult });
-	});
-	await expectDelivery(sent, "Parcel follow-up delivered.");
+	// Delay the fast completion signal so the parent must check the child on its scheduled wake.
+	const gate = Promise.withResolvers<void>();
+	const follow = Delegate.prototype.tailAgentToolRun;
+	const tail = vi
+		.spyOn(Delegate.prototype, "tailAgentToolRun")
+		.mockImplementationOnce(async function (this: Delegate, ...args) {
+			await gate.promise;
+			return follow.apply(this, args);
+		});
+	const now = Date.now;
+	const clock = vi.spyOn(Date, "now");
+	try {
+		expect(await command(`/continue ${plain?.work} 1 ${followUp}`)).toContain(
+			"Queued continuation",
+		);
+		const assistant = await main();
+		const [pending] = await rows(followUp);
+		expect(pending).toMatchObject({ state: "running", result: null });
+		const wakeAt = await vi.waitFor(() =>
+			runInDurableObject(assistant, async (agent) => {
+				// The root alarm also drives the Delegate facet's due jobs.
+				await agent.lifecycle.alarm();
+				const child = await agent.dynamicAgents.get(Delegate, pending.run);
+				expect((await child.inspectAgentToolRun(pending.run))?.status).toBe("completed");
+				const parent = await agent.tasks.get(pending.run);
+				if (parent?.status !== "pending" || parent.wakeAt === undefined) {
+					throw new Error("Expected a scheduled detached check");
+				}
+				return parent.wakeAt;
+			}),
+		);
+		expect(tail).toHaveBeenCalledOnce();
+		expect(replies(sent, "Parcel follow-up delivered.")).toHaveLength(0);
+		const offset = Math.max(0, wakeAt - now());
+		clock.mockImplementation(() => now() + offset);
+		await vi.waitFor(async () => {
+			await runInDurableObject(assistant, (agent) => agent.lifecycle.alarm());
+			expect((await rows(followUp))[0]).toMatchObject({
+				state: "completed",
+				result: followUpResult,
+			});
+		});
+		gate.resolve();
+		await expectDelivery(sent, "Parcel follow-up delivered.");
+	} finally {
+		clock.mockRestore();
+		gate.resolve();
+	}
 	const continued = children().find((prompt) => prompt.includes(followUp));
 	expect(continued).toContain(procedure);
 	expect(continued).not.toContain(unseen);
