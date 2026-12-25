@@ -32,6 +32,15 @@ import type { BackgroundModelRun, TurnModels } from "./model-settings.ts";
 import type { Meter, ModelUsage } from "./runs.ts";
 import { completedSkillReviewReply } from "./skill-review.ts";
 import { Memory } from "./second-brain.ts";
+import {
+	REPORT_PROPOSAL,
+	REPORT_PROPOSAL_REFUSED,
+	reportProposalInput,
+	reportProposalKey,
+	reportProposalPreview,
+	reportProposalTerms,
+} from "./report-proposal.ts";
+import type { ReportProposalInput, ReportProposalTerms } from "./report-proposal.ts";
 import type { ScheduledReport } from "./reminders.ts";
 import { allowsReportTool, REPORT_TOOL_DENIED, usesReportTools } from "./report-tools.ts";
 import type { ReportToolScope } from "./report-tools.ts";
@@ -81,7 +90,23 @@ const INSTRUCTION_TOOLS = new Set([
 	"set_context",
 	"memory_admin",
 	"task_list",
+	REPORT_PROPOSAL,
 ]);
+
+function explicitScheduleRequest(text: string, input: unknown) {
+	const request = text.trim();
+	if (blockedInstruction(request) || /[\r\n]/u.test(request)) {
+		return false;
+	}
+	const report =
+		input !== null && typeof input === "object" && "mode" in input && input.mode === "report";
+	if (report && !/\b(?:report|summary|digest|briefing)\b/iu.test(request)) {
+		return false;
+	}
+	return /^(?:please[ ,]+|(?:can|could|would) you )?(?:(?:schedule|remind me|set (?:up|a reminder)|create (?:a reminder|a report))\b|send me\s+(?:a |the )?(?:daily|weekly|weekday)\b)/iu.test(
+		request,
+	);
+}
 
 function scansTool(name: string) {
 	return INSTRUCTION_TOOLS.has(name) || name.startsWith("second_brain__");
@@ -102,7 +127,10 @@ function scanSkillSection(text: string) {
 
 function toolInputHasCredential(name: string, input: unknown) {
 	return (
-		(name === "task_list" || name === "skills" || (name === "mcp" && isSkillRead(input))) &&
+		(name === REPORT_PROPOSAL ||
+			name === "task_list" ||
+			name === "skills" ||
+			(name === "mcp" && isSkillRead(input))) &&
 		containsCredentialFields(input)
 	);
 }
@@ -234,6 +262,17 @@ export interface Hub {
 		toolCallId: string,
 	): Promise<string>;
 	tell(message: Outgoing): Promise<boolean>;
+	prepareReportProposal(
+		conversation: string,
+		run: string,
+		input: ReportProposalInput,
+	): Promise<ReportProposalTerms>;
+	dispatchReportProposal(
+		conversation: string,
+		run: string,
+		terms: ReportProposalTerms,
+		signal: AbortSignal,
+	): Promise<string>;
 	prepareMcpApproval(
 		conversation: string,
 		run: string,
@@ -324,6 +363,7 @@ export abstract class Chat extends Think<Env> {
 	protected readonly taskList = new TaskList(this.ctx.storage.kv);
 	private contextEpoch = 0;
 	private compactionInProgress = false;
+	private schedulingSource?: { run: string; text: string };
 
 	/** Charges each model call to the turn it runs for. */
 	private meter(run?: string, recordContext = false): Meter {
@@ -577,6 +617,26 @@ export abstract class Chat extends Think<Env> {
 		trigger,
 	}: TurnContext): Promise<TurnConfig> {
 		this.toolVisibility = undefined;
+		const latestInput = messages.at(-1);
+		this.schedulingSource =
+			requestId &&
+			!continuation &&
+			/^(?:messenger:telegram:|client:)/u.test(requestId) &&
+			latestInput?.role === "user"
+				? {
+						run: requestId,
+						text:
+							typeof latestInput.content === "string"
+								? latestInput.content
+								: latestInput.content
+										.flatMap((part) =>
+											part.type === "text" && !part.text.startsWith(CONTEXT_REMINDER)
+												? [part.text]
+												: [],
+										)
+										.join("\n"),
+					}
+				: undefined;
 		this.capabilitySource = continuation || trigger === "ws-chat" ? undefined : requestId;
 		const hub = await this.hub();
 		const editRun =
@@ -659,7 +719,10 @@ export abstract class Chat extends Think<Env> {
 		const activeTools = deliveryOnly
 			? []
 			: [...new Set([...Object.keys(tools), ...Object.keys(turnTools)])].filter(
-					(name) => name !== FILE_EDIT_ACTION && webToolVisible(name, webAllowed),
+					(name) =>
+						name !== FILE_EDIT_ACTION &&
+						(name !== REPORT_PROPOSAL || this.schedulingSource !== undefined) &&
+						webToolVisible(name, webAllowed),
 				);
 		const scope = usesReportTools(requestId)
 			? await hub.reportToolScope(this.conversation, requestId)
@@ -804,6 +867,46 @@ export abstract class Chat extends Think<Env> {
 		requestId,
 		abortSignal,
 	}: Parameters<Think<Env>["beforeToolCall"]>[0]) {
+		if (toolName === REPORT_PROPOSAL) {
+			const credential = toolInputHasCredential(toolName, input);
+			if (credential || blockedInstructionFields(input)) {
+				return {
+					action: "substitute" as const,
+					input: {},
+					output: {
+						error: credential ? CREDENTIAL_BLOCKED : INSTRUCTION_BLOCKED,
+					},
+				};
+			}
+			if (!this.schedulingSource || this.schedulingSource.run !== requestId) {
+				return { action: "block" as const, reason: REPORT_PROPOSAL_REFUSED };
+			}
+			// Think stores the model's original input separately from the approval descriptor.
+			return {
+				action: "allow" as const,
+				input: reportProposalInput.parse(input),
+			};
+		}
+		if (toolName === "schedule_reminder" && requestId) {
+			if (
+				/^(?:messenger:|client:)/u.test(requestId) &&
+				(this.schedulingSource?.run !== requestId ||
+					!explicitScheduleRequest(this.schedulingSource.text, input))
+			) {
+				return {
+					action: "block" as const,
+					reason:
+						"Scheduling needs an explicit owner request. Use propose_report to suggest a recurring report.",
+				};
+			}
+			if (requestId.startsWith("decision-continue:")) {
+				return {
+					action: "block" as const,
+					reason:
+						"Only a turn started by the owner can change reminders. Send a direct scheduling request.",
+				};
+			}
+		}
 		if (toolName === FILE_EDIT_ACTION) {
 			const parsed = fileEditActionInput.safeParse(input);
 			if (
@@ -1009,12 +1112,22 @@ export abstract class Chat extends Think<Env> {
 			const call =
 				descriptor.action === "mcp_ask" ? mcpCallSchema.parse(descriptor.input) : undefined;
 			const binding = call ? mcpApprovalBinding.safeParse(descriptor.input).data : undefined;
+			const terms =
+				descriptor.action === REPORT_PROPOSAL
+					? reportProposalTerms.safeParse(descriptor.input).data
+					: undefined;
 			return {
 				executionId,
 				run: descriptor.requestId,
 				action: descriptor.action,
 				summary: descriptor.summary,
-				input: JSON.stringify(call ?? descriptor.input, null, 2),
+				input: terms
+					? reportProposalPreview(terms)
+					: JSON.stringify(call ?? descriptor.input, null, 2),
+				reportProposal: terms && {
+					epoch: terms.epoch,
+					key: reportProposalKey(terms, descriptor.requestId),
+				},
 				toolCallId: descriptor.toolCallId,
 				mcp: call &&
 					binding?.reuse && {

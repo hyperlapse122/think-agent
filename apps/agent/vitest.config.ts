@@ -157,6 +157,7 @@ export default defineConfig({
 						"test/reminder-edits.test.ts",
 						"test/manual-reminders.test.ts",
 						"test/report-budgets.test.ts",
+						"test/report-proposals.test.ts",
 						"test/report-models.test.ts",
 						"test/report-tools.test.ts",
 						"test/skill-consolidation.test.ts",

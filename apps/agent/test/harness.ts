@@ -229,7 +229,11 @@ let commandId = 100_000;
 /** Has the model call a tool in a turn, and returns what the tool gave back. */
 export async function toolResult(toolName: string, input: unknown, sent: Array<string>) {
 	model.toolCalls.push({ toolName, input });
-	await askAfterRestart(commandId++, "Use the tool", sent);
+	await askAfterRestart(
+		commandId++,
+		toolName === "schedule_reminder" ? "Schedule this reminder or report" : "Use the tool",
+		sent,
+	);
 	const messages = promptSchema.parse(JSON.parse(model.prompts.at(-1) ?? "[]"));
 	return JSON.stringify(messages.findLast(({ role }) => role === "tool")?.content);
 }

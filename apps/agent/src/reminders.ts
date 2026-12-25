@@ -31,6 +31,13 @@ function localTiming(input: string) {
 	return input.toLowerCase().replaceAll(/\s*,\s*/gu, ",");
 }
 
+export function parseLocalSchedule(value: string): ThinkWallClockSchedule | undefined {
+	const normalized = localTiming(value);
+	if (isLocalSchedule(normalized)) {
+		return normalized;
+	}
+}
+
 const textSchema = z.string().trim().min(1).max(3500);
 
 const inputSchema = z.object({
@@ -55,12 +62,17 @@ const inputSchema = z.object({
 export const manualReminderSchema = inputSchema.pick({ mode: true, skill: true }).extend({
 	text: z.string(),
 	conversation: z.string().optional(),
+	proposalEpoch: z.string().optional(),
 });
 
 export type Reminder = z.infer<typeof manualReminderSchema> & {
 	dueAt?: string;
 };
-export type ScheduledReport = { origin: "schedule"; skill?: Reminder["skill"] };
+export type ScheduledReport = {
+	origin: "schedule";
+	skill?: Reminder["skill"];
+	proposalEpoch?: string;
+};
 export type ReminderDispatchHost = {
 	report: (
 		conversation: string | undefined,
@@ -81,7 +93,7 @@ export function manualReminderOccurrence(id: string, request: number) {
 
 export async function dispatchReminder(
 	id: string,
-	{ mode, text, conversation, skill }: Reminder,
+	{ mode, text, conversation, skill, proposalEpoch }: Reminder,
 	at: number,
 	host: ReminderDispatchHost,
 	request?: number,
@@ -102,6 +114,7 @@ export async function dispatchReminder(
 			{
 				origin: "schedule",
 				...(skill && { skill }),
+				...(proposalEpoch !== undefined && { proposalEpoch }),
 			},
 		);
 	} else {
@@ -633,7 +646,7 @@ export function reminderTools(
 ) {
 	return {
 		schedule_reminder: tool({
-			description: `Create a Telegram reminder or a recurring report only on the owner's explicit request. The owner's time zone is ${timeZone}.`,
+			description: `Create a Telegram reminder or report when the owner's current message explicitly asks to schedule it. To suggest a recurring report, use propose_report. The owner's time zone is ${timeZone}.`,
 			inputSchema,
 			execute: async ({ when, text, mode, skill }) => {
 				const error = ownerRefusal(access(), "reminders");
@@ -655,8 +668,8 @@ export function reminderTools(
 				}
 				const reminder: Reminder = { mode, text, conversation, ...(skill && { skill }) };
 				const value = when.trim();
-				const local = localTiming(value);
-				if (isLocalSchedule(local)) {
+				const local = parseLocalSchedule(value);
+				if (local) {
 					return recurring.mutate(async () => {
 						const id = recurring.add({ schedule: local, ...reminder });
 						if (!id) {

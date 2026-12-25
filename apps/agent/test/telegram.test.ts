@@ -139,6 +139,7 @@ it("searches the web with the owner's Exa key and answers from the results", asy
 		"mcp_ask",
 		"memory_admin",
 		"monitor",
+		"propose_report",
 		"read",
 		"schedule_reminder",
 		"search_context",

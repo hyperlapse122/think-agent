@@ -17,6 +17,7 @@ import { mcpAskAction } from "./mcp.ts";
 import type { McpServers } from "./mcp.ts";
 import type { Monitors } from "./monitors.ts";
 import type { reminderTools } from "./reminders.ts";
+import { REPORT_PROPOSAL, reportProposalAction } from "./report-proposal.ts";
 import { REPORT_TOOL_DENIED } from "./report-tools.ts";
 import { memoryAdminAction, readSecondBrain, secondBrainReads } from "./second-brain.ts";
 import type { Skills } from "./skills.ts";
@@ -86,6 +87,13 @@ const capabilities: ReadonlyArray<Capability> = [
 	},
 	{
 		shared: ({ reminders, caller, access }) => reminders(caller.conversation, access),
+		actions: ({ hub, conversation }) => ({
+			[REPORT_PROPOSAL]: reportProposalAction(
+				async (input, run) => (await hub()).prepareReportProposal(conversation, run, input),
+				async (terms, run, signal) =>
+					(await hub()).dispatchReportProposal(conversation, run, terms, signal),
+			),
+		}),
 	},
 	{
 		shared: ({ workspace }) => ({ checkpoint: new Checkpoints(workspace).tool() }),
