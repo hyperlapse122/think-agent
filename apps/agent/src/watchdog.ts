@@ -2,10 +2,18 @@ import type { Workspace } from "@cloudflare/computer";
 import { createHash } from "node:crypto";
 import { MAX_FILE_BYTES, workspaceFileEntry, workspaceFileText } from "./delegate-files.ts";
 
+import type { Deliveries } from "./deliveries.ts";
+
 const HOUR = 3_600_000;
 const MAX_SLOTS = 7 * 24;
 
-type WatchSelection = { path: string; identity: string; version: number; epoch: number };
+type WatchSelection = {
+	path: string;
+	identity: string;
+	version: number;
+	epoch: number;
+	destination: string;
+};
 type Grant = {
 	id: string;
 	path: string;
@@ -15,12 +23,15 @@ type Grant = {
 	expires_at: number;
 	last_slot: number;
 	failures: number;
+	sequence: number;
+	destination_binding: string | null;
 };
 
 export class Watchdogs {
 	constructor(
 		private workspace: Workspace,
 		private env: Parameters<typeof workspaceFileText>[1],
+		private deliveries: Deliveries,
 		private now = Date.now,
 	) {
 		workspace.db.run(`CREATE TABLE IF NOT EXISTS watchdog_grant (
@@ -32,8 +43,17 @@ export class Watchdogs {
 			approved_at INTEGER NOT NULL,
 			expires_at INTEGER NOT NULL,
 			last_slot INTEGER NOT NULL DEFAULT 0,
-			failures INTEGER NOT NULL DEFAULT 0
+			failures INTEGER NOT NULL DEFAULT 0,
+			sequence INTEGER NOT NULL DEFAULT 0,
+			destination_binding TEXT
 		)`);
+		const columns = workspace.db.all<{ name: string }>("PRAGMA table_info(watchdog_grant)");
+		if (!columns.some(({ name }) => name === "sequence")) {
+			workspace.db.run("ALTER TABLE watchdog_grant ADD COLUMN sequence INTEGER NOT NULL DEFAULT 0");
+		}
+		if (!columns.some(({ name }) => name === "destination_binding")) {
+			workspace.db.run("ALTER TABLE watchdog_grant ADD COLUMN destination_binding TEXT");
+		}
 		workspace.db.run(`CREATE TABLE IF NOT EXISTS watchdog_epoch (
 			singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
 			value INTEGER NOT NULL
@@ -44,17 +64,15 @@ export class Watchdogs {
 	select(path: string): WatchSelection | undefined {
 		const { db } = this.workspace;
 		return db.transactionSync(() => {
-			const expired = db.scalar<string>(
-				"SELECT id FROM watchdog_grant WHERE expires_at <= ?",
-				this.now(),
-			);
-			if (expired) {
-				this.remove(expired);
+			const existing = db.scalar<string>("SELECT id FROM watchdog_grant");
+			if (existing) {
+				this.activeGrant(existing);
 			}
 			const file = this.entry(path);
 			const epoch = this.epoch();
-			if (file && epoch !== undefined) {
-				return { path, identity: file.identity, version: file.version, epoch };
+			const destination = this.deliveries.watchDestination(true);
+			if (file && epoch !== undefined && destination !== null) {
+				return { path, identity: file.identity, version: file.version, epoch, destination };
 			}
 		});
 	}
@@ -74,6 +92,10 @@ export class Watchdogs {
 			if (selection.epoch !== this.epoch() || db.scalar("SELECT 1 FROM watchdog_grant")) {
 				return;
 			}
+			const binding = this.deliveries.watchDestination();
+			if (binding === null || binding !== selection.destination) {
+				return;
+			}
 			const file = this.entry(selection.path);
 			if (!file || file.identity !== selection.identity || file.version !== selection.version) {
 				return;
@@ -85,14 +107,15 @@ export class Watchdogs {
 			const id = crypto.randomUUID();
 			db.run(
 				`INSERT INTO watchdog_grant
-					(singleton, id, path, identity, revision, approved_at, expires_at)
-					VALUES (1, ?, ?, ?, ?, ?, ?)`,
+					(singleton, id, path, identity, revision, approved_at, expires_at, destination_binding)
+					VALUES (1, ?, ?, ?, ?, ?, ?, ?)`,
 				id,
 				selection.path,
 				selection.identity,
 				revision,
 				now,
 				expiresAt,
+				binding,
 			);
 			db.run("UPDATE watchdog_epoch SET value = value + 1 WHERE singleton = 1");
 			return id;
@@ -104,27 +127,36 @@ export class Watchdogs {
 		return db.transactionSync(() => this.remove(id));
 	}
 
-	check(id: string) {
+	async check(id: string) {
 		const { db } = this.workspace;
-		// Keep grant validation, lstat, and the path-based read in one synchronous
-		// VFS transaction. Computer bypasses its path cache inside this transaction.
-		return db.transactionSync(() => {
-			const grant = db.one<Grant>("SELECT * FROM watchdog_grant WHERE id = ?", id);
+		const claim = db.transactionSync(() => {
+			const grant = this.activeGrant(id);
 			if (!grant) {
-				return "inactive";
+				return "inactive" as const;
 			}
-			const now = this.now();
-			if (now >= grant.expires_at) {
-				this.remove(id);
-				return "inactive";
-			}
-			const slot = Math.floor((now - grant.approved_at) / HOUR);
+			const slot = Math.floor((this.now() - grant.approved_at) / HOUR);
 			if (slot <= grant.last_slot || slot > MAX_SLOTS) {
-				return "not-due";
+				return "not-due" as const;
 			}
-			const file = this.entry(grant.path);
-			if (!file || file.identity !== grant.identity) {
-				this.remove(id);
+			if (this.deliveries.hasInFlight(this.prefix(id))) {
+				return this.selectedFile(grant) ? ("waiting" as const) : ("stopped" as const);
+			}
+			db.run("UPDATE watchdog_grant SET last_slot = ? WHERE id = ?", slot, id);
+			return { slot, revision: grant.revision };
+		});
+		if (typeof claim === "string") {
+			return claim;
+		}
+
+		// A failed sample leaves the slot claimed. Keep validation, the VFS read,
+		// and the cursor and queue changes in the same transaction.
+		const sample = db.transactionSync(() => {
+			const grant = this.activeGrant(id);
+			if (!grant || grant.last_slot !== claim.slot || grant.revision !== claim.revision) {
+				return "inactive";
+			}
+			const file = this.selectedFile(grant);
+			if (!file) {
 				return "stopped";
 			}
 			const revision = this.readRevision(grant.path, file);
@@ -133,21 +165,81 @@ export class Watchdogs {
 				return "stopped";
 			}
 			if (revision === "unavailable") {
-				db.run(
-					"UPDATE watchdog_grant SET last_slot = ?, failures = failures + 1 WHERE id = ?",
-					slot,
-					id,
-				);
+				db.run("UPDATE watchdog_grant SET failures = failures + 1 WHERE id = ?", id);
 				return "unavailable";
 			}
+			if (!fileChanged(grant.revision, revision)) {
+				db.run("UPDATE watchdog_grant SET failures = 0 WHERE id = ?", id);
+				return "unchanged";
+			}
+			const sequence = grant.sequence + 1;
+			const key = `${this.prefix(id)}${sequence}`;
 			db.run(
-				"UPDATE watchdog_grant SET last_slot = ?, revision = ?, failures = 0 WHERE id = ?",
-				slot,
+				"UPDATE watchdog_grant SET revision = ?, sequence = ?, failures = 0 WHERE id = ?",
 				revision,
+				sequence,
 				id,
 			);
-			return fileChanged(grant.revision, revision) ? "changed" : "unchanged";
+			if (!this.deliveries.insert({ key, kind: "watch", text: `Watch ${id} changed.` })) {
+				throw new Error("Watch notice could not be queued.");
+			}
+			return { key };
 		});
+		if (typeof sample === "string") {
+			return sample;
+		}
+		await this.deliveries.launchPending(sample.key);
+		return "changed";
+	}
+
+	allowsDelivery(key: string, binding: string | null, resend: boolean) {
+		return this.workspace.db.transactionSync(() => {
+			const [, id] = key.split(":");
+			if (!id) {
+				return false;
+			}
+			const grant = this.activeGrant(id);
+			const prefix = this.prefix(id);
+			const sequence = Number(key.slice(prefix.length));
+			return (
+				grant !== undefined &&
+				binding === grant.destination_binding &&
+				Number.isSafeInteger(sequence) &&
+				sequence > 0 &&
+				sequence <= grant.sequence &&
+				key === `${prefix}${sequence}` &&
+				this.selectedFile(grant) !== undefined &&
+				(!resend || !this.deliveries.hasInFlight(prefix))
+			);
+		});
+	}
+
+	private activeGrant(id: string) {
+		const grant = this.workspace.db.one<Grant>("SELECT * FROM watchdog_grant WHERE id = ?", id);
+		if (!grant) {
+			return;
+		}
+		if (
+			this.now() >= grant.expires_at ||
+			grant.destination_binding === null ||
+			grant.destination_binding !== this.deliveries.watchDestination()
+		) {
+			this.remove(id);
+			return;
+		}
+		return grant;
+	}
+
+	private selectedFile(grant: Grant) {
+		const file = this.entry(grant.path);
+		if (file?.identity === grant.identity) {
+			return file;
+		}
+		this.remove(grant.id);
+	}
+
+	private prefix(id: string) {
+		return `watch:${id}:${this.epoch()}:`;
 	}
 
 	private epoch() {
@@ -159,6 +251,7 @@ export class Watchdogs {
 		if (!db.scalar("DELETE FROM watchdog_grant WHERE id = ? RETURNING 1", id)) {
 			return false;
 		}
+		this.deliveries.retire(this.prefix(id));
 		db.run("UPDATE watchdog_epoch SET value = value + 1 WHERE singleton = 1");
 		return true;
 	}

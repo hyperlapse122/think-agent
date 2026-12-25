@@ -127,12 +127,14 @@ import { Soul } from "./soul.ts";
 import {
 	messageParts,
 	sendDocument,
+	sendMessage,
 	TELEGRAM_MESSAGE_LIMIT,
 	withSafeMarkdown,
 	withTelegramCommandPost,
 } from "./telegram.ts";
 import type { Reply } from "./telegram.ts";
 import { originOf, settleTurnResponse } from "./turn-response.ts";
+import { Watchdogs } from "./watchdog.ts";
 import { linksIn, readPage, UrlGrants } from "./web.ts";
 
 const MAX_CAPABILITY_MESSAGES = 100;
@@ -214,12 +216,17 @@ export class Assistant extends Chat implements Hub {
 		this.env.OWNER_TIME_ZONE,
 	);
 	private readonly jobs = new JobHistory(this.ctx.storage.sql, this.runs);
-	private readonly deliveries = new Deliveries(this.ctx.storage, this.env, (id, run) =>
-		this.tasks.run(
-			"deliver@v1",
-			{ id },
-			{ idempotencyKey: `delivery:${id}:${run}`, retain: false },
-		),
+	private readonly deliveries = new Deliveries(
+		this.ctx.storage,
+		this.env,
+		(id, run) =>
+			this.tasks.run(
+				"deliver@v1",
+				{ id, run },
+				{ idempotencyKey: `delivery:${id}:${run}`, retain: false },
+			),
+		sendMessage,
+		(key, binding, resend) => this.watchdogs.allowsDelivery(key, binding, resend),
 	);
 	private readonly browsers = new BrowserSessions(this.ctx.storage.kv, this.env);
 	private readonly servers = new McpServers(this.ctx.storage.kv, this);
@@ -425,7 +432,8 @@ export class Assistant extends Chat implements Hub {
 	});
 
 	readonly taskDefinitions = {
-		"deliver@v1": (input: { id: number }, step: TaskStep) => this.deliveries.deliver(input, step),
+		"deliver@v1": (input: { id: number; run?: number }, step: TaskStep) =>
+			this.deliveries.deliver(input, step),
 	};
 
 	// Each message starts its own turn, and Think's durable queue keeps their order. The Chat SDK's
@@ -618,6 +626,7 @@ export class Assistant extends Chat implements Hub {
 			}),
 		],
 	});
+	private readonly watchdogs = new Watchdogs(this.workspace, this.env, this.deliveries);
 	private readonly soul = new Soul(this.env.SOUL);
 	// For the context blocks. getTools() sets it on each turn, before Think reads them.
 	private namespaces: Array<Namespace> = [];
