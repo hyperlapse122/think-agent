@@ -14,10 +14,8 @@ export const reportProposalInput = z.strictObject({
 		.trim()
 		.min(1)
 		.max(100)
-		.describe(
-			"Owner-local schedule: every day at HH:mm, every weekday at HH:mm, or every week on monday,friday at HH:mm",
-		),
-	text: z.string().trim().min(1).max(1200).describe("Exact request for the recurring text report"),
+		.describe("every day, weekday, or week on monday,friday at HH:mm"),
+	text: z.string().trim().min(1).max(1200),
 });
 export type ReportProposalInput = z.infer<typeof reportProposalInput>;
 export const reportProposalTerms = reportProposalInput.extend({
@@ -59,8 +57,7 @@ export function reportProposalAction(
 	dispatch: (terms: ReportProposalTerms, run: string, signal: AbortSignal) => Promise<string>,
 ) {
 	return action({
-		description:
-			"Suggest a recurring text report in a direct owner conversation. Use for a suggestion that the owner has not explicitly asked to schedule. The owner must approve the exact proposal before a job exists. Use the current conversation only and ask for a report that can be written without tools or an attached skill.",
+		description: "Suggest a recurring tool-free report for owner approval.",
 		inputSchema: reportProposalInput,
 		kind: "durable-pause",
 		approvalSummary: "Schedule a recurring text report",

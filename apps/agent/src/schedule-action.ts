@@ -74,8 +74,7 @@ export function scheduleAction(
 	dispatch: (terms: ScheduleTerms, run: string, signal: AbortSignal) => Promise<ScheduleResult>,
 ) {
 	return action({
-		description:
-			"Schedule a reminder or report on the owner's explicit request. If the exact mode, timing, request or skill was inferred, the owner sees the exact terms for one-time approval. To suggest a recurring text report on your own, use propose_report.",
+		description: "Schedule on owner request. Inferred terms require approval.",
 		inputSchema: reminderInput,
 		kind: "durable-pause",
 		approvalSummary: "Confirm reminder or report schedule",

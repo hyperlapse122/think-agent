@@ -27,6 +27,15 @@ const proposal = {
 	text: "Summarize the rail notes in this conversation",
 };
 
+async function findJob(text: string) {
+	const reminders = await command("/reminders");
+	for (const [header, request] of reminders.split("\n\n").map((row) => row.split("\n"))) {
+		if (request === text) {
+			return /^(recurring-[a-f0-9]+) ·/u.exec(header ?? "")?.[1];
+		}
+	}
+}
+
 async function park(sent: Array<string>, id: number, copies = 1) {
 	const before = sent.length;
 	const request = `Rail note discussion ${id}`;
@@ -81,7 +90,7 @@ it.each(
 	),
 )("checks inferred scheduling terms for %s", async (request, mode, approve, id) => {
 	const sent = fakeTelegram();
-	const input = { ...proposal, mode, text: mode === "message" ? "Stretch" : proposal.text };
+	const input = { ...proposal, mode, text: mode === "message" ? "Stretch" : `Rail summary ${id}` };
 	const tool = "schedule_reminder";
 	const answer = `Scheduling answer ${id}`;
 	model.respond = (prompt) => {
@@ -109,10 +118,12 @@ it.each(
 		await vi.waitFor(async () => expect(await command("/reminders")).toContain(input.text), {
 			timeout: 8000,
 		});
-		const job = /recurring-[a-f0-9]+/u.exec(await command("/reminders"))?.[0];
-		expect(await command(`/reminders cancel ${job}`)).toContain("Cancelled");
 	} finally {
 		model.respond = undefined;
+		const job = await findJob(input.text);
+		if (job) {
+			expect(await command(`/reminders cancel ${job}`)).toContain("Cancelled");
+		}
 	}
 });
 
@@ -149,38 +160,53 @@ it("parks a report with its terms, then approves once across a restart", async (
 	expect(await command("/reminders")).not.toContain(proposal.text);
 	expect(await command(`/approvals always ${approval}`)).toContain("one-time approval");
 
-	await abortAllDurableObjects();
-	expect(await command(`/approvals approve ${approval}`)).toBe("Approved.");
-	expect(await command(`/approvals approve ${approval}`)).toBe("Already approved.");
-	await runDurableObjectAlarm(await main());
-	await vi.waitFor(async () => expect(await command("/reminders")).toContain(proposal.text));
-	const job = await runInDurableObject(await main(), (agent) =>
-		Object.keys(agent.getScheduledTasks()).find((name) => name.startsWith("recurring-")),
-	);
-	if (!job) {
-		throw new Error("No report job after approval");
-	}
-	model.answer = "Synthetic rail report";
-	const at = Date.now() + 60_000;
-	await runInDurableObject(await main(), async (agent) => {
-		const fire = () =>
-			agent.getScheduledTasks()[job]?.handler?.({
-				taskId: job,
+	const scheduledRequest = `A scheduled report is due. Request: ${proposal.text}`;
+	const answersReport = (prompt: string) =>
+		prompt.slice(prompt.lastIndexOf('"role":"user"')).includes(scheduledRequest);
+	const answer = "Synthetic rail report from the scheduled occurrence";
+	let job: string | undefined;
+	try {
+		await abortAllDurableObjects();
+		expect(await command(`/approvals approve ${approval}`)).toBe("Approved.");
+		expect(await command(`/approvals approve ${approval}`)).toBe("Already approved.");
+		await runDurableObjectAlarm(await main());
+		await vi.waitFor(async () => expect(await findJob(proposal.text)).toBeDefined(), {
+			timeout: 8000,
+		});
+		job = await findJob(proposal.text);
+		if (!job) {
+			throw new Error("No report job after approval");
+		}
+		const id = job;
+		model.respond = (prompt) => (answersReport(prompt) ? answer : undefined);
+		const at = Date.now() + 60_000;
+		await runInDurableObject(await main(), async (agent) => {
+			const handler = agent.getScheduledTasks()[id]?.handler;
+			if (!handler) {
+				throw new Error("No handler for the approved report");
+			}
+			const occurrence = {
+				taskId: id,
 				scheduledFor: at,
 				scheduledForDate: new Date(at),
-				occurrenceKey: `${job}:${at}`,
+				occurrenceKey: `${id}:${at}`,
 				idempotencyKey: `test:${at}`,
 				schedule: proposal.when,
-				scheduleKind: "wall-clock",
-			});
-		await fire();
-		await fire();
-	});
-	await vi.waitFor(() =>
-		expect(sent.filter((body) => body.includes("Synthetic rail report"))).toHaveLength(1),
-	);
-	expect(model.tools.at(-1)).toEqual([]);
-	expect(await command("/reset main confirm")).toBe("main is empty now.");
+				scheduleKind: "wall-clock" as const,
+			};
+			await handler(occurrence);
+			await handler(occurrence);
+			const run = `schedule:${id}:${Math.floor(at / 1000)}`;
+			const submission = await agent.waitForSubmission(run, { timeoutMs: 5000 });
+			expect(submission?.status).toBe("completed");
+		});
+		await vi.waitFor(() => expect(sent.filter((body) => body.includes(answer))).toHaveLength(1));
+		const reportTools = model.tools.filter((_, step) => answersReport(model.prompts[step] ?? ""));
+		expect(reportTools).toEqual([[]]);
+	} finally {
+		model.respond = undefined;
+		expect(await command("/reset main confirm")).toBe("main is empty now.");
+	}
 	expect(await command("/reminders")).not.toContain(job);
 	expect(await command(`/approvals approve ${approval}`)).toBe("Already approved.");
 });

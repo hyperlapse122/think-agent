@@ -45,20 +45,14 @@ export const reminderInput = z.object({
 		.string()
 		.trim()
 		.max(120)
-		.describe(
-			"One of: an ISO 8601 timestamp with an explicit offset; `every day at HH:mm`, `every weekday at HH:mm` or `every week on monday,friday at HH:mm` in the owner's local time; or a five-field UTC cron for anything else",
-		),
+		.describe("ISO datetime with offset, local recurrence, or 5-field UTC cron"),
 	text: textSchema,
-	mode: z
-		.enum(["message", "report"])
-		.describe("Send literal text, or start a turn with all tools that does what the text asks"),
+	mode: z.enum(["message", "report"]).describe("Literal reminder or generated report"),
 	skill: z
 		.object({ name: z.string(), revision: z.string() })
 		.pipe(skillRevisionSchema)
 		.optional()
-		.describe(
-			"Reports only, on explicit owner request. Copy name and exact approved revision from skills.",
-		),
+		.describe("Approved report skill"),
 });
 
 export const manualReminderSchema = reminderInput.pick({ mode: true, skill: true }).extend({
