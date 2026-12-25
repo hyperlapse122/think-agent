@@ -167,6 +167,8 @@ it("pins manual and scheduled routing and recovers an unavailable override throu
 	} finally {
 		hold.resolve();
 	}
+	// Think runs these turns serially. Check settlement in submission order.
+	await expectCompleted(manual);
 	await expectCompleted(automatic);
 	await vi.waitFor(() => expect(sent.filter((body) => body.includes("pong"))).toHaveLength(2));
 	expect(await snapshot(automatic)).toMatchObject({ primary: specific });
@@ -182,6 +184,7 @@ it("pins manual and scheduled routing and recovers an unavailable override throu
 		await agent.deliverReminder(report, { ...job, time: now - 5 });
 		await agent.deliverReminder(sibling.payload, { ...sibling, time: now });
 	});
+	await expectCompleted(`schedule:${job.id}:${now - 5}`);
 	await expectCompleted(`schedule:${sibling.id}:${now}`);
 	await vi.waitFor(() => expect(sent.filter((body) => body.includes("pong"))).toHaveLength(4));
 	expect(await snapshot(`schedule:${job.id}:${now - 5}`)).toMatchObject({ primary: fallback });
