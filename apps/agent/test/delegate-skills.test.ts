@@ -150,6 +150,7 @@ it("scopes simultaneous plain and structured attachments and opens only requeste
 	await deferAlarms();
 	const ownerPrompt = "Use the approved packing skill on two parcels";
 	const followUp = "Confirm the attached procedure";
+	const followUpResult = "Confirmed the parcel procedure.";
 	model.respond = (prompt) => {
 		if (latestUserContent(prompt).includes(ownerPrompt)) {
 			return start(
@@ -158,7 +159,7 @@ it("scopes simultaneous plain and structured attachments and opens only requeste
 				"Plain sibling",
 			);
 		}
-		if (combining(prompt, followUp)) {
+		if (combining(prompt, followUp) && latestUserContent(prompt).includes(followUpResult)) {
 			return "Parcel follow-up delivered.";
 		}
 		if (combining(prompt, "Attached plain")) {
@@ -166,6 +167,9 @@ it("scopes simultaneous plain and structured attachments and opens only requeste
 		}
 		if (!prompt.includes("You do one task")) {
 			return;
+		}
+		if (prompt.includes(followUp)) {
+			return followUpResult;
 		}
 		if (prompt.includes("Attached plain")) {
 			return "Plain parcel result.";
@@ -224,8 +228,12 @@ it("scopes simultaneous plain and structured attachments and opens only requeste
 		}),
 	);
 	expect(await command(`/continue ${plain?.work} 1 ${followUp}`)).toContain("Queued continuation");
+	const assistant = await main();
+	await vi.waitFor(async () => {
+		await runInDurableObject(assistant, (agent) => agent.lifecycle.alarm());
+		expect((await rows(followUp))[0]).toMatchObject({ state: "completed", result: followUpResult });
+	});
 	await expectDelivery(sent, "Parcel follow-up delivered.");
-	expect((await rows(followUp))[0]?.state).toBe("completed");
 	const continued = children().find((prompt) => prompt.includes(followUp));
 	expect(continued).toContain(procedure);
 	expect(continued).not.toContain(unseen);
