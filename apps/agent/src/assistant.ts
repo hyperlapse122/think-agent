@@ -115,7 +115,6 @@ import type {
 	ReminderSchedule,
 	ReminderScheduler,
 	ScheduledReport,
-	ScheduleResult,
 } from "./reminders.ts";
 import { BudgetError, Runs } from "./runs.ts";
 import type { ModelUsage } from "./runs.ts";
@@ -727,7 +726,10 @@ export class Assistant extends Chat implements Hub {
 			throw new Error("Only a turn started by the owner can change reminders.");
 		}
 		const checked = editReminderText(input.text);
-		if (/[\p{Cf}\p{Cc}]/u.test(input.text.replaceAll(/[\t\r\n]/gu, ""))) {
+		if (
+			/[\p{Cf}\p{Cc}]/u.test(input.when) ||
+			/[\p{Cf}\p{Cc}]/u.test(input.text.replaceAll(/[\t\r\n]/gu, ""))
+		) {
 			throw new Error("Use visible text for the reminder or report request.");
 		}
 		if ("error" in checked) {
