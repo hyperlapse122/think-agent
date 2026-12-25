@@ -429,6 +429,16 @@ For a calendar, give the agent its secret iCalendar address and say what to watc
 | An answer stops after a restart | Think says so in the chat. Send the message again. |
 | A bad release | Revert its pull request. Don't destroy Terraform resources, and don't rename the Worker: that loses the Durable Object. |
 
+## Run and tool counts in `/status`
+
+In main and named conversations, Think calls `beforeTurn` to open the run and check its budget before the turn's inference. Transcript compaction can run earlier under its own metering. For a server tool offered to the model, `beforeToolCall` checks current restrictions before the tool body runs. Scheduled reports check their saved tool scope and current restrictions again at execution, including when a decision resumes work after a restart. [Think lifecycle hooks](https://developers.cloudflare.com/agents/harnesses/think/lifecycle-hooks/)
+
+`afterToolCall` adds the tool name and count to the row for the hook's request ID. The count describes outcomes delivered by Think, including a blocked, substituted, or failed call if Think reports its outcome. It can also include the request that opened an approval. Approval decisions and dispatch have their own records. Follow-up model tools count on the continuation's row, which retains the original occurrence for scheduled report budgets. Tool-count telemetry stores names and counts only. Nested Codemode calls and direct approval dispatch have their own paths outside this counter.
+
+`onChatResponse` records completion, cancellation, or an error while preserving a budget stop. Completion describes the Think turn and can include one that paused for an owner decision. Clearing a conversation settles its active ledger row even when Think skips the response hook. A restart can leave an active row running until Think recovers and settles it. The counts are diagnostic and depend on the SDK delivering its outcome hooks.
+
+Delegates have their own tool checks, and their run rows share the parent budget. The parent counts the call to `delegate`. The child reports its status and separate tool evidence through `/status delegates`. Local delegated file-edit approval turns use the existing approval and edit receipts. Offline Worker tests exercise the real Think turns with fake model and service responses, including stale tool permissions, a delegate, and approval recovery.
+
 ## Model usage in `/status`
 
 Today's breakdown groups usage by model and purpose across runs started since midnight in `OWNER_TIME_ZONE`. A run that continues past midnight keeps its original day for both budget and reporting. A turn's purpose comes from its origin, such as chat, schedule, or delegate. Compaction and capability checks have their own purpose even when they share a turn's budget. A turn that uses both the primary and fallback shows usage under both models.

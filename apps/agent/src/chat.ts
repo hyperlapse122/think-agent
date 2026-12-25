@@ -223,6 +223,7 @@ export interface Hub {
 	countTool(run: string, name: string): Promise<void>;
 	/** Records the turn's end, asks for its approvals, and delivers what no message waits for. */
 	endTurn(turn: EndedTurn): Promise<void>;
+	finishClearedRun(run: string): Promise<void>;
 	/** Asks the owner about each action once. */
 	askForApprovals(conversation: string, waiting: Array<Waiting>): Promise<void>;
 	isFileEditContinuation(conversation: string, requestId: string): Promise<boolean>;
@@ -885,8 +886,13 @@ export abstract class Chat extends Think<Env> {
 	}
 
 	override async clearMessages() {
+		const run = this.currentRun();
 		this.contextEpoch++;
 		await super.clearMessages();
+		if (run) {
+			// Think skips onChatResponse for turns discarded by a reset.
+			await (await this.hub()).finishClearedRun(run);
+		}
 		this.ctx.storage.kv.delete(LAST_MODEL_INPUT);
 		this.taskList.clear();
 		this.memory?.forgetShown();

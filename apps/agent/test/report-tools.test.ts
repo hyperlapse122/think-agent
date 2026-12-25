@@ -73,12 +73,14 @@ it("denies a stale approval after the report policy tightens, even after clearin
 	const job = await schedule(payload);
 	const tools = `/reminders tools ${job.id}`;
 	expect(await command(`${tools} set browser_open web_search`)).toContain("browser_open");
+	const time = Math.floor(Date.now() / 1000);
+	const run = `schedule:${job.id}:${time}`;
 	model.toolCalls.push({
 		toolName: "browser_open",
 		input: { purpose: "Check the orchard form", domains: ["forms.example.com"] },
 	});
 	await runInDurableObject(await main(), (agent) =>
-		agent.deliverReminder(payload, { ...job, time: Math.floor(Date.now() / 1000) }),
+		agent.deliverReminder(payload, { ...job, time }),
 	);
 	await vi.waitFor(() => expect(sent.join()).toContain("Approval needed: Use a browser"));
 	expect(model.tools[0]).toEqual(["browser_open", "web_search"]);
@@ -94,6 +96,23 @@ it("denies a stale approval after the report policy tightens, even after clearin
 	expect(model.tools.at(-1)).toEqual([]);
 	expect(browser).not.toHaveBeenCalled();
 	expect(model.prompts.at(-1)).toContain("not allowed for this scheduled report");
+	await runInDurableObject(await main(), (_agent, { storage }) => {
+		const execution = storage.sql
+			.exec<{ execution: string }>("SELECT execution FROM approvals WHERE id = ?", approval)
+			.one().execution;
+		expect(storage.sql.exec("SELECT status, tools FROM runs WHERE id = ?", run).one()).toEqual({
+			status: "completed",
+			tools: '{"browser_open":1}',
+		});
+		expect(
+			storage.sql
+				.exec(
+					"SELECT status, tools, report_run FROM runs WHERE id = ?",
+					`decision-continue:${execution}`,
+				)
+				.one(),
+		).toEqual({ status: "completed", tools: "{}", report_run: run });
+	});
 });
 
 it("filters nested codemode discovery and denies a nested tool that was never allowed", async () => {
@@ -161,8 +180,10 @@ it("gives a delegated task only tools its owning report can use", async () => {
 		}
 		return "Orchard task completed";
 	};
+	const time = Math.floor(Date.now() / 1000);
+	const run = `schedule:${job.id}:${time}`;
 	await runInDurableObject(await main(), (agent) =>
-		agent.deliverReminder(payload, { ...job, time: Math.floor(Date.now() / 1000) }),
+		agent.deliverReminder(payload, { ...job, time }),
 	);
 	await vi.waitFor(() => expect(sent.join()).toContain("Orchard task completed"), {
 		timeout: 8000,
@@ -188,6 +209,15 @@ it("gives a delegated task only tools its owning report can use", async () => {
 		{ timeout: 8000 },
 	);
 	expect(search).not.toHaveBeenCalled();
+	await runInDurableObject(await main(), (_agent, { storage }) => {
+		expect(storage.sql.exec("SELECT status, tools FROM runs WHERE id = ?", run).one()).toEqual({
+			status: "completed",
+			tools: '{"delegate":1}',
+		});
+		expect(
+			storage.sql.exec("SELECT origin, status, tools FROM runs WHERE parent = ?", run).one(),
+		).toEqual({ origin: "delegate", status: "completed", tools: "{}" });
+	});
 });
 
 it("intersects MCP discovery and dispatch with each selected target and its current grant", async () => {
@@ -269,11 +299,18 @@ it("blocks a tool removed after it was advertised to an in-flight report", async
 	const hold = Promise.withResolvers<void>();
 	model.hold = hold.promise;
 	model.toolCalls.push({ toolName: "web_search", input: { query: "orchards" } });
+	const time = Math.floor(Date.now() / 1000);
+	const run = `schedule:${job.id}:${time}`;
+	const ledger = async () =>
+		runInDurableObject(await main(), (_agent, { storage }) =>
+			storage.sql.exec("SELECT origin, status, tools FROM runs WHERE id = ?", run).one(),
+		);
 	try {
 		await runInDurableObject(await main(), (agent) =>
-			agent.deliverReminder(payload, { ...job, time: Math.floor(Date.now() / 1000) }),
+			agent.deliverReminder(payload, { ...job, time }),
 		);
 		await vi.waitFor(() => expect(model.tools[0]).toEqual(["web_search"]), { timeout: 8000 });
+		expect(await ledger()).toEqual({ origin: "schedule", status: "running", tools: "{}" });
 		expect(await command(`${setting} none`)).toContain("No tools");
 		expect(await command(`${setting} clear`)).toContain("default tools");
 	} finally {
@@ -283,4 +320,9 @@ it("blocks a tool removed after it was advertised to an in-flight report", async
 	expect(search).not.toHaveBeenCalled();
 	expect(model.tools.at(-1)).toEqual([]);
 	expect(model.prompts.at(-1)).toContain("not allowed for this scheduled report");
+	expect(await ledger()).toEqual({
+		origin: "schedule",
+		status: "completed",
+		tools: '{"web_search":1}',
+	});
 });

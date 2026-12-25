@@ -166,6 +166,23 @@ it(
 			expect.stringContaining("first reply"),
 			expect.stringContaining("waiting reply"),
 		]);
+		const rows = await runInDurableObject(await main(), (_agent, { storage }) =>
+			storage.sql
+				.exec(
+					`SELECT id, status, ended FROM runs
+					 WHERE id IN ('messenger:telegram:message:telegram:42:42:601',
+					              'messenger:telegram:message:telegram:42:42:602')
+					 ORDER BY id`,
+				)
+				.toArray(),
+		);
+		expect(rows).toEqual(
+			[601, 602].map((id) => ({
+				id: `messenger:telegram:message:telegram:42:42:${id}`,
+				status: "completed",
+				ended: expect.any(Number),
+			})),
+		);
 		gate.resolve();
 	},
 );

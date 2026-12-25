@@ -162,6 +162,7 @@ export default defineConfig({
 						"test/client.test.ts",
 						"test/browser.test.ts",
 						"test/status.test.ts",
+						"test/run-guardrails.test.ts",
 						"test/doctor.test.ts",
 						"test/approvals.test.ts",
 						"test/conversations.test.ts",
