@@ -26,8 +26,14 @@ it("keeps a report cap across restart and applies it to automatic and manual run
 	await abortAllDurableObjects();
 
 	const next = await main();
+	const settlement = (occurrence: string) =>
+		runInDurableObject(next, (agent) =>
+			agent.waitForSubmission(`schedule:${job.id}:${occurrence}`, { timeoutMs: 5000 }),
+		);
+	const capped = { status: "error", error: expect.stringContaining("report token cap of 1") };
 	const now = Math.floor(Date.now() / 1000);
 	await runInDurableObject(next, (agent) => agent.deliverReminder(report, { ...job, time: now }));
+	await expect(settlement(String(now))).resolves.toMatchObject(capped);
 	await vi.waitFor(() => expect(sent.join()).toContain("report token cap of 1"));
 	expect(model.prompts).toHaveLength(0);
 
@@ -39,6 +45,7 @@ it("keeps a report cap across restart and applies it to automatic and manual run
 	);
 	expect(await (await deliver(update(700_002, `${budget} clear`))).text()).toContain("Cleared");
 	await runInDurableObject(next, (agent) => agent.deliverManualReminder(700_001));
+	await expect(settlement("manual:700001")).resolves.toMatchObject(capped);
 	await vi.waitFor(async () => {
 		const history = await command(`/status jobs ${job.id}`);
 		expect(history.match(/Execution: budget/gu)).toHaveLength(2);
@@ -49,7 +56,9 @@ it("keeps a report cap across restart and applies it to automatic and manual run
 		"Queued",
 	);
 	await runInDurableObject(next, (agent) => agent.deliverManualReminder(800_001));
-	await vi.waitFor(() => expect(model.prompts[0]).toContain("Check the orchard tools"));
+	await expect(settlement("manual:800001")).resolves.toMatchObject({ status: "completed" });
+	expect(model.prompts).toHaveLength(1);
+	expect(model.prompts[0]).toContain("Check the orchard tools");
 });
 
 it("rejects forwarded, stale and invalid changes and literal reminders", async () => {
