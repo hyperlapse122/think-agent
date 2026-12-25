@@ -64,7 +64,7 @@ async function exerciseAtomicDelivery(
 	const sends: Array<string> = [];
 	const lostLaunch = new Error("Fixture lost delivery launch");
 	const interrupted = new Error("Fixture interrupted delivery");
-	const send = async (_env: Env, text: string) => {
+	const send = async (_env: unknown, text: string) => {
 		sends.push(text);
 		throw interrupted;
 	};
@@ -362,10 +362,15 @@ export class EventSmoke extends DurableObject<Env> {
 					const enter = (next: ExerciseStage) => {
 						stage = next;
 					};
+					const deliveryEnv = {
+						...this.env,
+						TELEGRAM_OWNER_ID: "61001",
+						TELEGRAM_BOT_TOKEN: "event-smoke",
+					};
 					stage = "setup";
-					await exerciseAtomicDelivery(storage, this.env, enter);
+					await exerciseAtomicDelivery(storage, deliveryEnv, enter);
 					stage = "setup";
-					return await exerciseEvents(storage, this.env, enter);
+					return await exerciseEvents(storage, deliveryEnv, enter);
 				} catch {
 					return failure(stage);
 				} finally {

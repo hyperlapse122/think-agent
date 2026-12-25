@@ -58,6 +58,178 @@ const rejected = (code: number, retryAfter?: number) =>
 		{ status: code },
 	);
 
+const step = {
+	do: async (_name: string, work: () => Promise<number | null>) => work(),
+	sleep: async () => {},
+	sleepUntil: async () => {},
+};
+
+it("preserves the original destination on duplicate insert and recovery under a different owner", async () => {
+	const fixture = exports.EventSmoke.getByName("delivery-owner");
+	const send = vi.fn(async () => "sent" as const);
+	const owner = { ...env, TELEGRAM_OWNER_ID: "61001" };
+	const changed = { ...owner, TELEGRAM_OWNER_ID: "61002" };
+	const message = { key: "original-owner", kind: "alert", text: "Private result" } as const;
+	await runInDurableObject(fixture, (_, { storage }) => {
+		const queue = new Deliveries(storage, owner, async () => ({}), send);
+		queue.setUp();
+		expect(queue.insert(message)).toBe(true);
+	});
+	await runInDurableObject(fixture, async (_, { storage }) => {
+		const { id } = storage.sql.exec<{ id: number }>("SELECT id FROM deliveries").one();
+		const reopen = (config: Env) => {
+			const queue = new Deliveries(
+				storage,
+				config,
+				async (id) => {
+					await queue.deliver({ id }, step);
+					return {};
+				},
+				send,
+			);
+			queue.setUp();
+			return queue;
+		};
+		const wrong = reopen(changed);
+		expect(wrong.insert({ ...message, text: "Replacement" })).toBe(false);
+		await wrong.resume();
+		expect(send).not.toHaveBeenCalled();
+		expect(await wrong.ownerCommand("/deliveries")).not.toContain(message.text);
+		expect(await wrong.ownerCommand(`/deliveries resend ${id}`)).toContain("destination");
+		expect(storage.sql.exec("SELECT run, state, parts FROM deliveries").one()).toEqual({
+			run: 1,
+			state: "failed",
+			parts: JSON.stringify([message.text]),
+		});
+
+		const original = reopen({ ...owner, TELEGRAM_BOT_TOKEN: "rotated-fixture-token" });
+		expect(await original.ownerCommand("/deliveries")).toContain(message.text);
+		expect(await original.ownerCommand(`/deliveries resend ${id}`)).toBe(
+			`Resending delivery ${id}.`,
+		);
+		expect(send).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({
+				TELEGRAM_OWNER_ID: owner.TELEGRAM_OWNER_ID,
+				TELEGRAM_BOT_TOKEN: "rotated-fixture-token",
+			}),
+			message.text,
+			expect.anything(),
+		);
+	});
+});
+
+it("refuses a provider mismatch even when the recipient binding matches", async () => {
+	await runInDurableObject(
+		exports.EventSmoke.getByName("delivery-provider"),
+		async (_, { storage }) => {
+			const start = vi.fn(async () => ({}));
+			const send = vi.fn(async () => "sent" as const);
+			const queue = new Deliveries(storage, env, start, send);
+			queue.setUp();
+			queue.insert({ key: "provider", kind: "alert", text: "Provider-bound result" });
+			const { id, provider, destination_binding } = storage.sql
+				.exec<{ id: number; provider: string; destination_binding: string }>(
+					"SELECT id, provider, destination_binding FROM deliveries",
+				)
+				.one();
+			expect(provider).toBe("telegram");
+			expect(destination_binding).toMatch(/^[a-f0-9]{64}$/u);
+			storage.sql.exec("UPDATE deliveries SET provider = 'other' WHERE id = ?", id);
+			await queue.deliver({ id }, step);
+			expect(send).not.toHaveBeenCalled();
+			expect(await queue.ownerCommand(`/deliveries resend ${id}`)).toContain("destination");
+			expect(start).not.toHaveBeenCalled();
+		},
+	);
+});
+
+it("migrates legacy deliveries without adopting the configured owner or erasing send history", async () => {
+	await runInDurableObject(
+		exports.EventSmoke.getByName("delivery-legacy"),
+		async (_, { storage }) => {
+			storage.sql.exec(`CREATE TABLE deliveries (
+			id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, kind TEXT NOT NULL,
+			parts TEXT NOT NULL, buttons TEXT, next INTEGER NOT NULL DEFAULT 0,
+			rejections INTEGER NOT NULL DEFAULT 0, run INTEGER NOT NULL DEFAULT 1,
+			state TEXT NOT NULL DEFAULT 'pending', not_before INTEGER, created INTEGER NOT NULL,
+			updated INTEGER NOT NULL
+		)`);
+			const now = Date.now();
+			for (const state of ["pending", "sending", "failed", "uncertain", "sent", "cancelled"]) {
+				storage.sql.exec(
+					`INSERT INTO deliveries (key, kind, parts, next, state, not_before, created, updated)
+				VALUES (?, 'alert', '["legacy first","legacy remaining"]', 1, ?, ?, ?, ?)`,
+					state,
+					state,
+					now + 60_000,
+					now,
+					now,
+				);
+			}
+			const send = vi.fn(async () => "sent" as const);
+			const start = vi.fn(async () => ({}));
+			const queue = new Deliveries(storage, env, start, send);
+			queue.setUp();
+			queue.setUp();
+			await queue.resume();
+			expect(start).not.toHaveBeenCalled();
+			expect(storage.sql.exec("SELECT state FROM deliveries ORDER BY id").toArray()).toEqual(
+				["failed", "uncertain", "failed", "uncertain", "sent", "cancelled"].map((state) => ({
+					state,
+				})),
+			);
+			expect(await queue.ownerCommand("/deliveries")).not.toContain("legacy remaining");
+			for (const id of [1, 2, 3, 4]) {
+				await queue.deliver({ id }, step);
+				expect(await queue.ownerCommand(`/deliveries resend ${id}`)).toContain("destination");
+			}
+			expect(send).not.toHaveBeenCalled();
+			expect(await queue.ownerCommand("/deliveries dismiss 1")).toBe("Dismissed delivery 1.");
+			expect(storage.sql.exec("SELECT next, parts FROM deliveries WHERE id = 2").one()).toEqual({
+				next: 1,
+				parts: '["legacy first","legacy remaining"]',
+			});
+			expect(queue.sent("sent")).toBe(true);
+		},
+	);
+});
+
+it("checks the destination again before retrying a rate-limited part", async () => {
+	await runInDurableObject(
+		exports.EventSmoke.getByName("delivery-rate-limit"),
+		async (_, { storage }) => {
+			const owner = { ...env, TELEGRAM_OWNER_ID: "61001" };
+			let recipient = owner.TELEGRAM_OWNER_ID;
+			const config = {
+				...owner,
+				get TELEGRAM_OWNER_ID() {
+					return recipient;
+				},
+			};
+			const send = vi.fn(async () => ({ retryAfter: 1 }));
+			const queue = new Deliveries(storage, config, async () => ({}), send);
+			queue.setUp();
+			queue.insert({ key: "rate-limit", kind: "alert", text: "Original result" });
+			const { id } = storage.sql.exec<{ id: number }>("SELECT id FROM deliveries").one();
+			await queue.deliver(
+				{ id },
+				{
+					...step,
+					sleep: async () => {
+						recipient = "61002";
+					},
+				},
+			);
+			expect(send).toHaveBeenCalledTimes(1);
+			expect(storage.sql.exec("SELECT state, next, rejections FROM deliveries").one()).toEqual({
+				state: "failed",
+				next: 0,
+				rejections: 1,
+			});
+		},
+	);
+});
+
 it("rolls back the originating cursor and delivery together", async () => {
 	await runInDurableObject(await main(), async (_agent, { storage }) => {
 		const start = vi.fn(async () => ({}));
@@ -167,15 +339,10 @@ it("joins the current pending run and leaves other delivery states alone", async
 	telegramThat(accepted);
 	await runInDurableObject(await main(), async (agent, { storage }) => {
 		const message = { key: "replay", kind: "event" as const, text: "event" };
+		const queue = new Deliveries(storage, env, async () => ({}));
+		queue.insert({ ...message, text: "original", notBefore: Date.now() + 60_000 });
 		const { id } = storage.sql
-			.exec<{ id: number }>(
-				`INSERT INTO deliveries (key, kind, parts, run, not_before, created, updated)
-			VALUES (?, 'event', '["original"]', 2, ?, ?, ?) RETURNING id`,
-				message.key,
-				Date.now() + 60_000,
-				Date.now(),
-				Date.now(),
-			)
+			.exec<{ id: number }>("UPDATE deliveries SET run = 2 WHERE key = ? RETURNING id", message.key)
 			.one();
 		const launch = vi.spyOn(agent.tasks, "run");
 		try {

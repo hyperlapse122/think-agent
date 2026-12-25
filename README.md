@@ -33,7 +33,7 @@ Ask in plain words. `/model` changes the conversation model, fallback, effort, a
 - **Conversations.** `/new trip` opens a separate conversation, which shares the files, notes and tools with the others. [Operations](docs/operations.md#conversations) lists the commands.
 - **MCP servers and skills.** See [Extensions](docs/extensions.md).
 
-Each reminder, report and finding arrives once or, after a failure at the wrong moment, is listed by `/deliveries` for you to resend. The agent never resends on a guess.
+Use `/deliveries` to check failed or uncertain reminders, reports and findings. An uncertain message may already have arrived. You can resend a delivery only when its original destination matches the current owner configuration.
 
 ## Set up
 

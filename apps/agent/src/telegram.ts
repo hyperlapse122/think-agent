@@ -4,7 +4,7 @@ import { z } from "zod";
 import { GOAL_COMMAND } from "./owner-goals.ts";
 
 export const TELEGRAM_WEBHOOK_PATH = "/messengers/telegram/webhook";
-const TELEGRAM_PROVIDER = "telegram";
+export const TELEGRAM_PROVIDER = "telegram";
 
 const updateSchema = z.looseObject({
 	update_id: z.number().optional(),
@@ -173,7 +173,7 @@ export type Reply = string | { text: string; buttons: Buttons; transcript?: true
 
 /** Sends one message to the owner. An `uncertain` one may have arrived, so don't repeat it. */
 export async function sendMessage(
-	env: Env,
+	env: Pick<Env, "TELEGRAM_OWNER_ID" | "TELEGRAM_BOT_TOKEN">,
 	text: string,
 	{
 		disablePreview = false,
