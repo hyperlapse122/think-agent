@@ -4,6 +4,7 @@ import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import commands from "../src/commands.json";
+import { SkillReview } from "../src/skill-review.ts";
 import { estimateTokens, Runs } from "../src/runs.ts";
 import { ask, command, deliver, fakeTelegram, model, resetFakes, update } from "./harness.ts";
 
@@ -263,6 +264,91 @@ it("shares one budget between parallel runs, and prices known models", async () 
 			expect(runs.get("b")?.status).toBe("budget");
 		},
 	);
+});
+
+it.each(["main", "draft"])(
+	"ignores late responses after clearing %s across restart",
+	async (conversation) => {
+		const sent = fakeTelegram();
+		await command("/new draft");
+		const sibling = conversation === "main" ? "draft" : "main";
+		const requestId = "event:cleared-" + conversation;
+		const other = "event:sibling-" + sibling;
+		const hub = await main();
+		await hub.beginRun(conversation, requestId);
+		await hub.beginRun(sibling, other);
+		await hub.finishClearedRun(requestId);
+		await abortAllDurableObjects();
+
+		await runInDurableObject(await main(), async (agent, { storage }) => {
+			const review = vi.spyOn(SkillReview.prototype, "consider");
+			const approvals = vi.spyOn(agent, "askForApprovals");
+			const turn = {
+				conversation,
+				requestId,
+				status: "completed" as const,
+				waiting: [],
+				text: "late reply",
+			};
+			try {
+				await agent.endTurn({ ...turn, reviewReply: "late review" });
+				await agent.endTurn({ ...turn, text: "" });
+				await agent.endTurn({ ...turn, status: "error" });
+				await agent.endTurn({
+					...turn,
+					waiting: [
+						{
+							run: requestId,
+							executionId: "late",
+							action: "memory_admin",
+							summary: "late approval",
+							input: "{}",
+						},
+					],
+				});
+				expect(
+					storage.sql
+						.exec("SELECT key FROM deliveries WHERE key LIKE ?", "%" + requestId)
+						.toArray(),
+				).toEqual([]);
+				expect(review).not.toHaveBeenCalled();
+				expect(approvals).not.toHaveBeenCalled();
+			} finally {
+				review.mockRestore();
+				approvals.mockRestore();
+			}
+			await agent.endTurn({
+				...turn,
+				conversation: sibling,
+				requestId: other,
+				text: "sibling reply",
+			});
+		});
+		await vi.waitFor(() => expect(sent.join()).toContain("sibling reply"));
+	},
+);
+
+it("retries a completed response interrupted before delivery", async () => {
+	const sent = fakeTelegram();
+	const turn = {
+		conversation: "main",
+		requestId: "event:retry-response",
+		status: "completed" as const,
+		waiting: [],
+		text: "retried reply",
+	};
+	await runInDurableObject(await main(), async (agent) => {
+		await agent.beginRun(turn.conversation, turn.requestId);
+		const send = vi.spyOn(agent, "tell").mockRejectedValueOnce(new Error("interrupted"));
+		try {
+			await expect(agent.endTurn(turn)).rejects.toThrow("interrupted");
+		} finally {
+			send.mockRestore();
+		}
+	});
+	await abortAllDurableObjects();
+	await (await main()).endTurn(turn);
+	await vi.waitFor(() => expect(sent.join()).toContain(turn.text));
 });
 
 it("preserves an aborted run when a late response reports completion", async () => {

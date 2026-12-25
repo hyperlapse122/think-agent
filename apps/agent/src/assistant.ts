@@ -1465,6 +1465,11 @@ export class Assistant extends Chat implements Hub {
 		}
 		const reason = this.safeRunError(error);
 		this.runs.finish(requestId, status, reason);
+		const run = this.runs.get(requestId);
+		// A completed hook can retry an interrupted delivery. A cleared turn must stay silent.
+		if (run?.status === "aborted") {
+			return;
+		}
 		if (reviewReply) {
 			this.ctx.waitUntil(
 				this.skillReview
@@ -1473,7 +1478,6 @@ export class Assistant extends Chat implements Hub {
 			);
 		}
 		await this.askForApprovals(conversation, waiting);
-		const run = this.runs.get(requestId);
 		if (run?.status === "budget") {
 			await this.say(conversation, {
 				key: `stopped:${requestId}`,
