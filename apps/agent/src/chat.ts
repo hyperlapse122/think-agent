@@ -4,7 +4,7 @@ import type { ContextConfig } from "agents/context";
 import { createCompactFunction, isCompactionMessage } from "agents/sessions";
 import type { SessionMessage } from "agents/sessions";
 import { generateText } from "ai";
-import type { JSONSchema7, ToolSet } from "ai";
+import type { JSONSchema7, LanguageModel, ToolSet } from "ai";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Waiting } from "./approvals.ts";
 import type { BrowserRequest } from "./browser.ts";
@@ -476,8 +476,12 @@ export abstract class Chat extends Think<Env> {
 		await (await this.hub()).askForApprovals(this.conversation, await this.waiting());
 	}
 
+	protected turnModel(...options: Parameters<typeof createModel>): LanguageModel {
+		return createModel(...options);
+	}
+
 	override getModel() {
-		return createModel(this.env, this.meter());
+		return this.turnModel(this.env, this.meter());
 	}
 
 	override getSystemPrompt() {
@@ -533,7 +537,7 @@ export abstract class Chat extends Think<Env> {
 				const models = await this.modelsForTurn(await this.hub(), run);
 				const { selection } = models.compaction;
 				const { text } = await generateText({
-					model: createModel(
+					model: this.turnModel(
 						this.env,
 						manual?.meter ?? this.meter(run),
 						selection,
@@ -760,7 +764,7 @@ export abstract class Chat extends Think<Env> {
 			...(instructions !== system && { instructions }),
 			tools: turnTools,
 			activeTools: names,
-			model: createModel(this.env, this.meter(requestId, true), selection),
+			model: this.turnModel(this.env, this.meter(requestId, true), selection),
 			maxOutputTokens: 16_000,
 			maxSteps: MAX_STEPS,
 			...modelOptions(selection),

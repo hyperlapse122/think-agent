@@ -12,6 +12,7 @@ import { modelStages } from "./model-smoke.ts";
 import { MONITOR_HISTORY_MEDIA } from "./monitor-history-smoke.ts";
 import { primaryModel } from "./model.ts";
 import { deploymentDiagnosticFallbacks } from "./fallback-routes.ts";
+import { REPORT_PROPOSAL_SMOKE } from "./report-proposal-smoke.ts";
 import { statusRelease } from "./release.ts";
 import { secretsMatch } from "./telegram.ts";
 import { transcriptStages } from "./transcript-smoke.ts";
@@ -30,8 +31,10 @@ type Fixture =
 	| "events"
 	| "models"
 	| "delivery-safety"
-	| "command-routing";
+	| "command-routing"
+	| "report-proposal";
 const fixtureMediaTypes = new Map<string, Fixture>([
+	[`application/vnd.think-agent.${REPORT_PROPOSAL_SMOKE}+json`, "report-proposal"],
 	[`application/vnd.think-agent.${COMMAND_ROUTING_SMOKE}+json`, "command-routing"],
 	[`application/vnd.think-agent.${DELIVERY_SAFETY_SMOKE}+json`, "delivery-safety"],
 	["application/vnd.think-agent.models-smoke+json", "models"],
