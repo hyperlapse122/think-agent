@@ -11,7 +11,7 @@ export const KEEP_UNRESOLVED_MS = 30 * DAY_MS;
 const MAX_REJECTIONS = 5;
 const MAX_WAIT_S = 60 * 60;
 const PART_CHARS = 4000;
-const DESTINATION_KEY = "delivery:destination-key";
+export const DELIVERY_DESTINATION_KEY = "delivery:destination-key";
 const buttonsSchema = z.array(z.array(z.object({ text: z.string(), callback_data: z.string() })));
 
 export type DeliveryState = "pending" | "sending" | "sent" | "uncertain" | "failed" | "cancelled";
@@ -69,7 +69,7 @@ function split(text: string) {
 export class Deliveries {
 	constructor(
 		private storage: DurableObjectStorage,
-		private env: Env,
+		private env: Pick<Env, "TELEGRAM_OWNER_ID" | "TELEGRAM_BOT_TOKEN">,
 		private start: (id: number, run: number) => Promise<object>,
 		private send: typeof sendMessage = sendMessage,
 	) {}
@@ -367,10 +367,10 @@ export class Deliveries {
 			return null;
 		}
 		const { kv } = this.storage;
-		let key = kv.get<string>(DESTINATION_KEY);
+		let key = kv.get<string>(DELIVERY_DESTINATION_KEY);
 		if (!key && createKey) {
 			key = crypto.randomUUID();
-			kv.put(DESTINATION_KEY, key);
+			kv.put(DELIVERY_DESTINATION_KEY, key);
 		}
 		return key
 			? createHmac("sha256", key)
