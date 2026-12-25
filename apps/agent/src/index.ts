@@ -7,6 +7,7 @@ import { FALLBACK_CANARY_PATH, fallbackCanaryCheck } from "./fallback-canary.ts"
 import { MCP_GRANT_SMOKE } from "./mcp-grant-smoke.ts";
 import { CLIENT_METADATA_PATH, clientMetadataDocument, MCP_CALLBACK_PATH } from "./mcp-oauth.ts";
 import { mediaUpdate } from "./owner-media.ts";
+import { REPORT_PROPOSAL_SMOKE } from "./report-proposal-smoke.ts";
 import { SMOKE_PATH, smokeCheck } from "./smoke.ts";
 import {
 	sendMessage,
@@ -26,6 +27,7 @@ export { ConversationSmoke, ConversationSmokeFacet } from "./conversation-smoke.
 export { Conversation } from "./conversation.ts";
 export { Delegate } from "./delegate.ts";
 export { FallbackCanary } from "./fallback-canary.ts";
+export { ReportProposalSmokeFacet } from "./report-proposal-smoke.ts";
 export { SkillSmoke } from "./skill-smoke.ts";
 export { TranscriptSmoke } from "./transcript-smoke.ts";
 
@@ -58,12 +60,14 @@ export default {
 			const conversationName = "conversations-smoke";
 			const commandRouting = () => ctx.exports.ConversationSmoke.getByName(COMMAND_ROUTING_SMOKE);
 			const deliverySafety = () => ctx.exports.ConversationSmoke.getByName(DELIVERY_SAFETY_SMOKE);
+			const reportProposal = () => ctx.exports.ConversationSmoke.getByName(REPORT_PROPOSAL_SMOKE);
 			return smokeCheck(request, env, {
 				releases: () =>
 					Promise.all([
 						events().smokeRelease(),
 						deliverySafety().smokeRelease(),
 						commandRouting().smokeRelease(),
+						reportProposal().smokeRelease(),
 						models().smokeRelease(),
 						checkpoints().smokeRelease(),
 						skills().smokeRelease(),
@@ -72,6 +76,7 @@ export default {
 						ctx.exports.ApprovalSmoke.getByName(MCP_GRANT_SMOKE).smokeRelease(),
 						ctx.exports.ConversationSmoke.getByName(conversationName).smokeRelease(),
 					]),
+				"report-proposal": (release) => reportProposal().runReportProposal(release),
 				"command-routing": (release) => commandRouting().runCommandRouting(release),
 				"delivery-safety": (release) => deliverySafety().runDeliverySafety(release),
 				models: (release) => models().run(release),

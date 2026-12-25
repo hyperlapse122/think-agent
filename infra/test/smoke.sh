@@ -152,6 +152,12 @@ case "$*" in
 			[[ $* == *'-X POST'* ]]
 			[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == 'Delivery safety smoke: '* ]]
 			;;
+		*'Accept: application/vnd.think-agent.report-proposal-smoke+json'*)
+			fixture=report-proposal
+			verdict=${REPORT_PROPOSAL_PROBE:-ok}
+			[[ $* == *'-X POST'* ]]
+			[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == 'Command routing smoke: '* ]]
+			;;
 		*'Accept: application/vnd.think-agent.transcript-smoke+json'*)
 			fixture=transcript
 			verdict=${TRANSCRIPT_PROBE:-ok}
@@ -274,6 +280,7 @@ run_smoke() {
 	: >"$MOCK_DIR/monitor-history-attempts"
 	: >"$MOCK_DIR/delivery-safety-attempts"
 	: >"$MOCK_DIR/command-routing-attempts"
+	: >"$MOCK_DIR/report-proposal-attempts"
 	: >"$GITHUB_STEP_SUMMARY"
 	BASH_ENV="$mock_dir/clock" WEBHOOK_INFO=$1 bash "$smoke" "$origin" test-sha
 }
@@ -380,7 +387,13 @@ expect_success() {
 		exit 1
 	fi
 	[[ $(wc -l <"$MOCK_DIR/command-routing-attempts") == "${EXPECTED_COMMAND_ROUTING_ATTEMPTS:-1}" ]]
-	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`"$'\n'"Approval smoke: \`$approvals\`"$'\n'"MCP grant smoke: \`$grants\`"$'\n'"Event smoke: \`$events\`"$'\n'"Skills smoke: \`$skills\`"$'\n'"Model settings smoke: \`$models\`"$'\n'"Office document smoke: \`$documents\`"$'\n'"Text attachment smoke: \`$text_attachments\`"$'\n'"Web policy smoke: \`$web_policy\`"$'\n'"Goal controls smoke: \`$goals\`"$'\n'"Monitor history smoke: \`$monitor_history\`"$'\n'"Delivery safety smoke: \`$delivery_safety\`"$'\n'"Command routing smoke: \`$command_routing\`" ]]
+	local report_proposal='{"release":"test-sha","checks":{"report-proposal":"ok"}}'
+	if [[ $output != *"Report proposal smoke: $report_proposal"* ]]; then
+		echo "$label should record a release-matched report proposal pass" >&2
+		exit 1
+	fi
+	[[ $(wc -l <"$MOCK_DIR/report-proposal-attempts") == "${EXPECTED_REPORT_PROPOSAL_ATTEMPTS:-1}" ]]
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`"$'\n'"Approval smoke: \`$approvals\`"$'\n'"MCP grant smoke: \`$grants\`"$'\n'"Event smoke: \`$events\`"$'\n'"Skills smoke: \`$skills\`"$'\n'"Model settings smoke: \`$models\`"$'\n'"Office document smoke: \`$documents\`"$'\n'"Text attachment smoke: \`$text_attachments\`"$'\n'"Web policy smoke: \`$web_policy\`"$'\n'"Goal controls smoke: \`$goals\`"$'\n'"Monitor history smoke: \`$monitor_history\`"$'\n'"Delivery safety smoke: \`$delivery_safety\`"$'\n'"Command routing smoke: \`$command_routing\`"$'\n'"Report proposal smoke: \`$report_proposal\`" ]]
 	[[ $(wc -l <"$mcp_grant_attempts") == 1 ]]
 	[[ $(wc -l <"$checkpoint_attempts") == 1 && $(wc -l <"$transcript_attempts") == "$expected_transcripts" ]]
 	[[ $(wc -l <"$conversation_attempts") == 1 && $(wc -l <"$approval_attempts") == 1 ]]
@@ -614,7 +627,8 @@ for probe in wrong-release false-pass unexpected-status extra-fields extra-docum
 done
 WEB_POLICY_PROBE=transient EXPECTED_WEB_POLICY_ATTEMPTS=2 expect_success 'Web policy release propagation' "$healthy"
 summary=$(cat "$GITHUB_STEP_SUMMARY")
-delivery_summary=${summary%$'\n'*}
+routing_summary=${summary%$'\n'*}
+delivery_summary=${routing_summary%$'\n'*}
 monitor_summary=${delivery_summary%$'\n'*}
 goal_summary=${monitor_summary%$'\n'*}
 web_policy_summary=${goal_summary%$'\n'*}
@@ -674,5 +688,15 @@ for probe in wrong-release missing-verdict false-pass unexpected-status extra-fi
 	COMMAND_ROUTING_PROBE=$probe expect_failure "Command routing $probe" "$healthy" 'Command routing smoke'
 	[[ $(cat "$GITHUB_STEP_SUMMARY") == "$delivery_summary" ]]
 	expect_fixture_attempts "$probe" "$MOCK_DIR/command-routing-attempts"
+done
+REPORT_PROPOSAL_PROBE=transient EXPECTED_REPORT_PROPOSAL_ATTEMPTS=2 expect_success 'Report proposal release propagation' "$healthy"
+report_proposal_failure='{"release":"test-sha","checks":{"report-proposal":"failed"}}'
+REPORT_PROPOSAL_PROBE=failed expect_failure 'Report proposal check failed' "$healthy" "Report proposal smoke: $report_proposal_failure"
+[[ $(cat "$GITHUB_STEP_SUMMARY") == "$routing_summary"$'\n'"Report proposal smoke: \`$report_proposal_failure\`" ]]
+expect_fixture_attempts failed "$MOCK_DIR/report-proposal-attempts"
+for probe in wrong-release missing-verdict false-pass unexpected-status extra-fields extra-document invalid stale auth nonempty timeout; do
+	REPORT_PROPOSAL_PROBE=$probe expect_failure "Report proposal $probe" "$healthy" 'Report proposal smoke'
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "$routing_summary" ]]
+	expect_fixture_attempts "$probe" "$MOCK_DIR/report-proposal-attempts"
 done
 echo 'Deploy smoke checks passed.'

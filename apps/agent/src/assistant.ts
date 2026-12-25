@@ -225,7 +225,7 @@ export class Assistant extends Chat implements Hub {
 				{ id, run },
 				{ idempotencyKey: `delivery:${id}:${run}`, retain: false },
 			),
-		sendMessage,
+		(...args) => this.sendDelivery(...args),
 		(key, binding, resend) => this.watchdogs.allowsDelivery(key, binding, resend),
 	);
 	private readonly browsers = new BrowserSessions(this.ctx.storage.kv, this.env);
@@ -572,6 +572,10 @@ export class Assistant extends Chat implements Hub {
 				failures: state.failures + 1,
 			});
 		}
+	}
+
+	protected sendDelivery(...args: Parameters<typeof sendMessage>) {
+		return sendMessage(...args);
 	}
 
 	/** Sends the owner a message that doesn't answer one of theirs. */

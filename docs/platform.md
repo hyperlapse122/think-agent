@@ -580,6 +580,28 @@ release in `If-Match`. Deploy requires HTTP 200 and the exact response
 This probe uses no real owner data, model calls, or provider requests. Real
 Telegram webhook delivery, formatting, and receipt require separate evidence.
 
+### Recurring report proposal smoke
+
+Deploy submits a synthetic owner turn to Think in a disposable Assistant facet.
+The fixture checks the exact request, wall-clock time and time zone, conversation,
+private Telegram destination, and tool and token limits in the approval notice.
+It checks that a proposal alone creates no job, a rejected proposal stays rejected,
+and one-time approval recovers after a restart even when its scheduled wake is lost.
+It replays the approval and triggers the same occurrence twice, requiring one
+tool-free model turn and one local delivery. Reset removes the proposed schedule
+and invalidates both pending and previously used approvals. A cleanup alarm
+deletes the facet and its storage if the request is interrupted.
+
+To rerun the probe, use the authenticated checkpoint command with
+`Accept: application/vnd.think-agent.report-proposal-smoke+json` and the deployed
+release in `If-Match`. Deploy requires HTTP 200 and the exact response
+`{"release":"<release-sha>","checks":{"report-proposal":"ok"}}`. HTTP 503 reports
+`report-proposal: "failed"`. The summary records only the release and verdict.
+
+The model and delivery callbacks run locally in the fixture. Live interpretation
+of scheduling requests, wall-clock firing at a real due time, and Telegram
+webhook delivery, formatting, and receipt require separate evidence.
+
 ### Releases
 
 Before publishing, the live tool-choice check runs two page lookups and two controls with Claude Sonnet 5.6. Each lookup gets two model calls and each control gets one. The check counts the full prompt before each call and rejects estimates over 11,600 input tokens. It caps each response at 512 tokens and permits only five-minute cache writes.

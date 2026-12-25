@@ -18,6 +18,11 @@ import { exerciseGoalRuns } from "./goal-run-smoke.ts";
 import { clearGoalFixture, exerciseGoals } from "./goal-smoke.ts";
 import { clearMonitorHistoryFixture, exerciseMonitorHistory } from "./monitor-history-smoke.ts";
 import { OwnerSearch } from "./owner-search.ts";
+import {
+	exerciseReportProposal,
+	REPORT_PROPOSAL_SMOKE,
+	ReportProposalSmokeFacet,
+} from "./report-proposal-smoke.ts";
 import { Runs } from "./runs.ts";
 import type { RunStatus } from "./runs.ts";
 import type { TaskList } from "./task-list.ts";
@@ -433,6 +438,45 @@ export class ConversationSmoke extends Agent<Env> {
 	async clearInterruptedCommandRouting() {
 		if (this.name === COMMAND_ROUTING_SMOKE) {
 			await this.serialize(async () => clearCommandRoutingFixture(this.ctx.storage));
+		}
+	}
+
+	async runReportProposal(release: string) {
+		if (!release || release !== this.env.RELEASE_SHA || this.name !== REPORT_PROPOSAL_SMOKE) {
+			return false;
+		}
+		return this.serialize(async () => {
+			const cleanup = await this.schedule(
+				CLEANUP_DELAY_SECONDS,
+				"clearInterruptedReportProposal",
+				null,
+			);
+			let passed = false;
+			try {
+				await this.clearReportProposal();
+				passed = await exerciseReportProposal(
+					() => this.dynamicAgents.get(ReportProposalSmokeFacet, REPORT_PROPOSAL_SMOKE),
+					() => this.dynamicAgents.abort(ReportProposalSmokeFacet, REPORT_PROPOSAL_SMOKE),
+				);
+			} catch {
+				passed = false;
+			} finally {
+				await this.clearReportProposal();
+				passed = (await this.cancelSchedule(cleanup.id)) && passed;
+			}
+			return passed;
+		});
+	}
+
+	async clearInterruptedReportProposal() {
+		if (this.name === REPORT_PROPOSAL_SMOKE) {
+			await this.serialize(() => this.clearReportProposal());
+		}
+	}
+
+	private async clearReportProposal() {
+		if (this.dynamicAgents.has(ReportProposalSmokeFacet, REPORT_PROPOSAL_SMOKE)) {
+			await this.dynamicAgents.delete(ReportProposalSmokeFacet, REPORT_PROPOSAL_SMOKE);
 		}
 	}
 

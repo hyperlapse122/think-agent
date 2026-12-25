@@ -41,6 +41,7 @@ function worker(
 				CONVERSATION: { className: "Conversation", useSQLite: true },
 				APPROVAL_SMOKE_FACET: { className: "ApprovalSmokeFacet", useSQLite: true },
 				CONVERSATION_SMOKE_FACET: { className: "ConversationSmokeFacet", useSQLite: true },
+				REPORT_PROPOSAL_SMOKE_FACET: { className: "ReportProposalSmokeFacet", useSQLite: true },
 				DELEGATE: { className: "Delegate", useSQLite: true },
 			},
 			bindings: {
@@ -143,6 +144,7 @@ export default defineConfig({
 						"test/monitor-history-smoke.test.ts",
 						"test/delivery-safety-smoke.test.ts",
 						"test/command-routing-smoke.test.ts",
+						"test/report-proposal-smoke.test.ts",
 						"test/plugin-manifest.test.ts",
 						"test/skill-review-smoke.test.ts",
 						"test/job-smoke.test.ts",
