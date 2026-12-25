@@ -7,7 +7,7 @@ import { learningRefusal } from "./learn.ts";
 export const WORKSPACE_READ = "workspace_read";
 export const FILE_SELECTION_REJECTED =
 	"The workspace file selection is unavailable. Send a new private /delegate_files command with current files.";
-const MAX_FILE_BYTES = 8192;
+export const MAX_FILE_BYTES = 8192;
 
 export const FILE_EDIT_REFUSED = "No workspace file changed. The edit is unavailable or stale.";
 export const FILE_EDIT_ACTION = "apply_delegated_edit";
@@ -75,6 +75,45 @@ export const fileSelectionSchema = z.object({
 });
 export type FileSelection = z.infer<typeof fileSelectionSchema>;
 
+export function workspaceFileEntry(
+	workspace: Workspace,
+	env: Parameters<typeof learningRefusal>[1],
+	path: string,
+) {
+	if (!workspacePath.safeParse(path).success || learningRefusal(path, env)) {
+		return;
+	}
+	const fs = workspace.provider();
+	const parents = [];
+	let directory = "";
+	for (const part of path.slice(1).split("/").slice(0, -1)) {
+		directory += "/" + part;
+		const stat = fs.lstatSync(directory);
+		if (!stat.isDirectory()) {
+			return;
+		}
+		parents.push(stat.ino);
+	}
+	const stat = fs.lstatSync(path);
+	if (stat.isFile() && stat.nlink === 1 && stat.size <= MAX_FILE_BYTES) {
+		return { fs, parents, stat };
+	}
+}
+
+export function workspaceFileText(
+	bytes: Uint8Array,
+	env: Parameters<typeof learningRefusal>[1],
+	ignoreBOM: boolean,
+) {
+	if (bytes.byteLength > MAX_FILE_BYTES) {
+		return;
+	}
+	const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM }).decode(bytes);
+	if (!/\p{Cc}/u.test(text.replaceAll(/[\t\r\n]/gu, "")) && !learningRefusal(text, env)) {
+		return text;
+	}
+}
+
 export function readWorkspaceFile(
 	workspace: Workspace,
 	env: Parameters<typeof learningRefusal>[1],
@@ -82,30 +121,15 @@ export function readWorkspaceFile(
 	forEdit = false,
 	forCheck = false,
 ) {
-	if (!workspacePath.safeParse(path).success || learningRefusal(path, env)) {
-		return;
-	}
 	try {
-		const fs = workspace.provider();
-		let directory = "";
-		for (const part of path.slice(1).split("/").slice(0, -1)) {
-			directory += "/" + part;
-			if (!fs.lstatSync(directory).isDirectory()) {
-				return;
-			}
-		}
-		const stat = fs.lstatSync(path);
-		if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_FILE_BYTES) {
+		const entry = workspaceFileEntry(workspace, env, path);
+		if (!entry) {
 			return;
 		}
+		const { fs, stat } = entry;
 		const bytes = fs.readRangeSync(path, 0, MAX_FILE_BYTES + 1);
-		if (bytes.byteLength > MAX_FILE_BYTES) {
-			return;
-		}
-		const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: forEdit || forCheck }).decode(
-			bytes,
-		);
-		if (/\p{Cc}/u.test(text.replaceAll(/[\t\r\n]/gu, "")) || learningRefusal(text, env)) {
+		const text = workspaceFileText(bytes, env, forEdit || forCheck);
+		if (text === undefined) {
 			return;
 		}
 		const identity = [stat.ino, stat.ctimeMs, stat.mtimeMs];

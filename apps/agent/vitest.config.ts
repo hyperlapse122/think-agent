@@ -177,6 +177,7 @@ export default defineConfig({
 						"test/manual-compaction.test.ts",
 						"test/delegate.test.ts",
 						"test/delegate-files.test.ts",
+						"test/watchdog.test.ts",
 						"test/delegate-skills.test.ts",
 						"test/monitors.test.ts",
 						"test/deliveries.test.ts",
