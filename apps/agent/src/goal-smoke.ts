@@ -54,7 +54,11 @@ export async function exerciseGoals(storage: DurableObjectStorage, approvals: Ap
 	const activeScope = () => {
 		const name = conversations.active();
 		const epoch = approvals.mcpEpoch(name);
-		return epoch === undefined ? undefined : goalScope(name, epoch);
+		return epoch === undefined ? undefined : { name, epoch };
+	};
+	const activeGeneration = () => {
+		const scope = activeScope();
+		return scope && goalScope(scope.name, scope.epoch);
 	};
 	const send = (
 		messageId: number,
@@ -76,25 +80,25 @@ export async function exerciseGoals(storage: DurableObjectStorage, approvals: Ap
 	const missing = "No goal g-101 in this conversation. See /goal list.";
 
 	await conversations.ownerCommand("/new goal-alpha");
-	const alpha = activeScope();
+	const alpha = activeGeneration();
 	if (
 		alpha === undefined ||
-		send(97, create, { direct: false }) !== GOAL_PRIVATE ||
-		send(98, create, { sentAt: sentAt - 601 }) !== GOAL_STALE ||
-		send(99, definition(21, 100)) !== budgetHelp ||
-		send(100, definition(2, 1_000_001)) !== budgetHelp ||
+		(await send(97, create, { direct: false })) !== GOAL_PRIVATE ||
+		(await send(98, create, { sentAt: sentAt - 601 })) !== GOAL_STALE ||
+		(await send(99, definition(21, 100))) !== budgetHelp ||
+		(await send(100, definition(2, 1_000_001))) !== budgetHelp ||
 		ledger.list(alpha, 20).length !== 0 ||
-		!send(101, create).startsWith("Saved g-101.") ||
-		send(102, create, { updateId: 101 }) !== GOAL_STALE ||
-		send(101, create, { updateId: 102 }) !== GOAL_STALE ||
-		!send(103, create).startsWith("Saved g-103.")
+		(await send(101, create)) !== "Saved g-101. Send /goal start g-101 to review and start it." ||
+		(await send(102, create, { updateId: 101 })) !== GOAL_STALE ||
+		(await send(101, create, { updateId: 102 })) !== GOAL_STALE ||
+		!(await send(103, create)).startsWith("Saved g-103.")
 	) {
 		return false;
 	}
 
 	const scope = { conversation: alpha, id: "g-101" };
 	const cancelled = { conversation: alpha, id: "g-103" };
-	const pending = send(104, "/goal status g-101");
+	const pending = await send(104, "/goal status g-101");
 	if (
 		!pending.includes("Pending") ||
 		!pending.includes(objective) ||
@@ -114,30 +118,30 @@ export async function exerciseGoals(storage: DurableObjectStorage, approvals: Ap
 	) {
 		return false;
 	}
-	const progress = send(105, "/goal status g-101");
+	const progress = await send(105, "/goal status g-101");
 	if (
 		!progress.includes("Runs 1 / 2\nTokens 35 / 100") ||
 		!progress.includes("Checked one row.") ||
 		ledger.claim(scope, "two", 60) !== "claimed" ||
 		!ledger.settle(scope, "two", { outcome: "continue", tokens: 40 }) ||
 		ledger.claim(scope, "three", 1) !== "terminal" ||
-		!send(106, "/goal status g-101").includes("Stopped · Run cap reached") ||
+		!(await send(106, "/goal status g-101")).includes("Stopped · Run cap reached") ||
 		ledger.claim(cancelled, "held", 75) !== "claimed" ||
-		!send(107, "/goal cancel g-103").startsWith("Cancel g-103?") ||
+		!(await send(107, "/goal cancel g-103")).startsWith("Cancel g-103?") ||
 		ledger.get(cancelled)?.activeOccurrence !== "held" ||
-		send(108, "/goal cancel g-103 confirm") !== "Cancelled g-103." ||
-		send(108, "/goal cancel g-103 confirm") !== GOAL_STALE ||
+		(await send(108, "/goal cancel g-103 confirm")) !== "Cancelled g-103." ||
+		(await send(108, "/goal cancel g-103 confirm")) !== GOAL_STALE ||
 		ledger.settle(cancelled, "held", { outcome: "continue", tokens: 1 }) ||
 		ledger.claim(cancelled, "next", 1) !== "terminal"
 	) {
 		return false;
 	}
-	const status = send(109, "/goal status g-103");
+	const status = await send(109, "/goal status g-103");
 	const resetting = { conversation: alpha, id: "g-110" };
 	if (
 		!status.startsWith("g-103 · Cancelled") ||
 		!status.includes("Runs 1 / 2\nTokens 75 / 100") ||
-		!send(110, create).startsWith("Saved g-110.") ||
+		!(await send(110, create)).startsWith("Saved g-110.") ||
 		ledger.claim(resetting, "held", 25) !== "claimed"
 	) {
 		return false;
@@ -145,14 +149,14 @@ export async function exerciseGoals(storage: DurableObjectStorage, approvals: Ap
 
 	await conversations.ownerCommand("/new goal-beta");
 	if (
-		send(111, "/goal list") !== noGoals ||
-		send(112, "/goal status g-101") !== missing ||
-		send(113, "/goal cancel g-101 confirm") !== missing ||
-		!send(114, definition(2, 1)).startsWith("Saved g-114.")
+		(await send(111, "/goal list")) !== noGoals ||
+		(await send(112, "/goal status g-101")) !== missing ||
+		(await send(113, "/goal cancel g-101 confirm")) !== missing ||
+		!(await send(114, definition(2, 1))).startsWith("Saved g-114.")
 	) {
 		return false;
 	}
-	const beta = activeScope();
+	const beta = activeGeneration();
 	if (beta === undefined) {
 		return false;
 	}
@@ -165,29 +169,31 @@ export async function exerciseGoals(storage: DurableObjectStorage, approvals: Ap
 			"goal-alpha is empty now." ||
 		ledger.list(alpha, 20).length !== 0 ||
 		ledger.settle(resetting, "held", { outcome: "continue", tokens: 1 }) ||
-		!send(115, "/goal status g-114").includes("Stopped · Token cap reached")
+		!(await send(115, "/goal status g-114")).includes("Stopped · Token cap reached")
 	) {
 		return false;
 	}
 	await conversations.ownerCommand("/resume goal-alpha");
-	const reopened = activeScope();
+	const reopened = activeGeneration();
 	if (
 		reopened === undefined ||
 		reopened === alpha ||
-		send(116, "/goal list") !== noGoals ||
-		send(117, "/goal status g-101") !== missing ||
-		send(118, create, { updateId: 101 }) !== GOAL_STALE
+		(await send(116, "/goal list")) !== noGoals ||
+		(await send(117, "/goal status g-101")) !== missing ||
+		(await send(118, create, { updateId: 101 })) !== GOAL_STALE
 	) {
 		return false;
 	}
 	for (let messageId = 119; messageId < 139; messageId++) {
-		if (!send(messageId, create).startsWith(`Saved g-${messageId}.`)) {
+		if (!(await send(messageId, create)).startsWith(`Saved g-${messageId}.`)) {
 			return false;
 		}
 	}
 	return (
-		send(139, create).includes("already has 20 saved goals") &&
+		(await send(139, create)).includes("already has 20 saved goals") &&
 		ledger.get({ conversation: reopened, id: "g-139" }) === undefined &&
-		send(140, "/goal list").includes("g-138 · Pending")
+		(await send(140, "/goal list")).includes("g-138 · Pending") &&
+		(await send(141, "/goal start g-138")).includes("/goal start g-138 confirm") &&
+		ledger.get({ conversation: reopened, id: "g-138" })?.runs === 0
 	);
 }

@@ -489,7 +489,7 @@ Object. The fixture uses synthetic conversations and the shipped owner command
 admission, conversation selection and reset, and goal ledger. It checks
 private-message admission, stale and replayed commands, goal count and budget bounds,
 reservation and settlement replay, and the run and token stop reasons. It also
-checks progress, confirmation before cancellation, preserved charges after
+checks progress, start and cancellation confirmation, preserved charges after
 cancellation, sibling isolation, and retirement of the reset generation. The
 fixture removes its records and replay cursors before returning. A cleanup
 alarm covers interrupted runs.
@@ -503,7 +503,7 @@ in `If-Match`. Deploy accepts HTTP 200 with
 
 The probe uses local command inputs and synthetic ledger charges. Its effects
 are confined to the smoke object's storage. Telegram delivery, conversation
-message history, and future goal execution require separate verification.
+message history, and goal execution require separate verification.
 
 ### Releases
 

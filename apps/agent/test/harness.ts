@@ -16,6 +16,8 @@ export const model = {
 	answer: "pong" as string | Array<string>,
 	prompts: [] as Array<string>,
 	backgroundAnswer: "background result",
+	backgroundInput: 1 as number | undefined,
+	backgroundOutput: 1 as number | undefined,
 	backgroundHold: undefined as Promise<void> | undefined,
 	backgroundError: undefined as Error | undefined,
 	background: [] as Array<{ prompt: string; tools: number; maxOutputTokens?: number }>,
@@ -72,8 +74,17 @@ function fakeModel() {
 				content: [{ type: "text", text: model.backgroundAnswer }],
 				finishReason: { unified: "stop", raw: "end_turn" },
 				usage: {
-					inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
-					outputTokens: { total: 1, text: 1, reasoning: 0 },
+					inputTokens: {
+						total: model.backgroundInput,
+						noCache: model.backgroundInput,
+						cacheRead: 0,
+						cacheWrite: 0,
+					},
+					outputTokens: {
+						total: model.backgroundOutput,
+						text: model.backgroundOutput,
+						reasoning: 0,
+					},
 				},
 				warnings: [],
 			};
@@ -265,6 +276,8 @@ export function resetFakes() {
 		model.answer = "pong";
 		model.background.length = 0;
 		model.backgroundAnswer = "background result";
+		model.backgroundInput = 1;
+		model.backgroundOutput = 1;
 		model.backgroundHold = undefined;
 		model.backgroundError = undefined;
 		model.tools.length = 0;

@@ -4,6 +4,7 @@ import { createGitClient } from "@cloudflare/computer/git";
 import { createGitModule } from "@cloudflare/computer/modules/git";
 import type { ThinkScheduledTasks, TurnContext } from "@cloudflare/think";
 import telegramMessenger from "@cloudflare/think/messengers/telegram";
+import type { Schedule } from "agents";
 import type { TaskStep } from "agents/tasks";
 import { asSchema } from "ai";
 import type { ToolSet } from "ai";
@@ -58,6 +59,8 @@ import { ownerRefusal } from "./dispatch-policy.ts";
 import type { TurnAccess } from "./dispatch-policy.ts";
 import { doctorReport } from "./doctor.ts";
 import { EventLog } from "./events.ts";
+import { GOAL_INTERVAL_SECONDS, GoalRuns } from "./goal-runs.ts";
+import type { GoalWake } from "./goal-runs.ts";
 import type { OwnerEvent } from "./events.ts";
 import { JobHistory } from "./job-history.ts";
 import type { Timing } from "./job-history.ts";
@@ -70,13 +73,7 @@ import {
 } from "./learn.ts";
 import { Menus } from "./menus.ts";
 import { OwnerSearch } from "./owner-search.ts";
-import {
-	GOAL_COMMAND,
-	GOAL_HELP,
-	LAST_OWNER_MESSAGE,
-	goalScope,
-	OwnerGoals,
-} from "./owner-goals.ts";
+import { GOAL_COMMAND, GOAL_HELP, LAST_OWNER_MESSAGE, OwnerGoals } from "./owner-goals.ts";
 import { migrate } from "./migrate.ts";
 import { OAuthError } from "@modelcontextprotocol/client";
 import { MCP_CALLBACK_PATH, McpOAuthProvider, refreshKey } from "./mcp-oauth.ts";
@@ -340,9 +337,37 @@ export class Assistant extends Chat implements Hub {
 		},
 		reschedule: () => this.internal_reconcileScheduledTasks(),
 	});
-	private readonly ownerGoals = new OwnerGoals(this.ctx.storage, (text) =>
-		containsOwnerCredential(text, this.env),
+	private readonly ownerGoals = new OwnerGoals(
+		this.ctx.storage,
+		(text) => containsOwnerCredential(text, this.env),
+		{
+			started: (scope) => this.goalRuns.started(scope),
+			start: (payload) => this.goalRuns.start(payload),
+			cancel: (scope) => this.goalRuns.cancel(scope),
+			retire: (scope) => this.goalRuns.retire(scope),
+		},
 	);
+	private readonly goalRuns = new GoalRuns(
+		this.ctx.storage,
+		this.env,
+		this.ownerGoals.ledger,
+		this.runs,
+		this.deliveries,
+		{
+			current: (name, epoch) =>
+				this.conversations.has(name) && this.approvals.mcpEpoch(name) === epoch,
+			schedule: (payload) =>
+				this.scheduleEvery(GOAL_INTERVAL_SECONDS, "runGoal", payload, {
+					retry: { maxAttempts: 1 },
+				}),
+			cancelSchedule: (id) => this.cancelSchedule(id),
+			containsCredential: (text) => containsOwnerCredential(text, this.env),
+		},
+	);
+
+	async runGoal(payload: GoalWake, schedule: Schedule<GoalWake>) {
+		await this.goalRuns.wake(payload, schedule);
+	}
 	private readonly conversations = new Conversations(this.ctx.storage.sql, {
 		open: (name) => this.open(name),
 		unfinished: (name) =>
@@ -743,11 +768,13 @@ export class Assistant extends Chat implements Hub {
 			this.monitors,
 			this.conversations,
 			this.ownerGoals.ledger,
+			this.goalRuns,
 			this.menus,
 			this.signIns,
 		]) {
 			part.setUp();
 		}
+		this.goalRuns.recoverInterrupted();
 		this.ownerGoals.ledger.recoverInterrupted();
 		await super.onStart();
 		await this.recurring.cleanSchedules(this.reminderScheduler).catch(() => {
@@ -823,7 +850,7 @@ export class Assistant extends Chat implements Hub {
 			return this.ownerGoals.handle(text, { owner, direct, messageId, ...telegram, now }, () => {
 				const conversation = this.conversations.active();
 				const epoch = this.approvals.mcpEpoch(conversation);
-				return epoch === undefined ? undefined : goalScope(conversation, epoch);
+				return epoch === undefined ? undefined : { name: conversation, epoch };
 			});
 		}
 		if (owner && validId) {

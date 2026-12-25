@@ -32,7 +32,7 @@ type DeliveryStep = Pick<TaskStep, "sleep" | "sleepUntil"> & {
 export interface Outgoing {
 	/** Names the occurrence. A second message with the same key is dropped. */
 	key: string;
-	kind: "reminder" | "event" | "turn" | "approval" | "alert" | "command";
+	kind: "reminder" | "event" | "turn" | "approval" | "alert" | "command" | "goal";
 	text: string;
 	buttons?: Buttons;
 	notBefore?: number;
@@ -159,6 +159,17 @@ export class Deliveries {
 		}
 	}
 
+	/** Retires notifications belonging to a reset or deleted conversation generation. */
+	retire(prefix: string) {
+		this.storage.sql.exec(
+			`UPDATE deliveries SET state = 'cancelled', parts = '[]', buttons = NULL, updated = ?
+			WHERE substr(key, 1, length(?)) = ? AND state IN ('pending', 'sending', 'failed', 'uncertain')`,
+			Date.now(),
+			prefix,
+			prefix,
+		);
+	}
+
 	/** The body of the delivery task. */
 	async deliver({ id }: { id: number }, step: DeliveryStep) {
 		const row = this.row(id);
@@ -199,11 +210,21 @@ export class Deliveries {
 		const last = row.next === parts.length - 1;
 		this.set(id, "sending");
 		await this.storage.sync();
+		if (this.row(id)?.state !== "sending") {
+			return null;
+		}
 		const outcome = await this.send(this.env, text, {
 			kind: row.kind,
-			disablePreview: row.kind === "command" || row.kind === "event" || row.kind === "approval",
+			disablePreview:
+				row.kind === "command" ||
+				row.kind === "event" ||
+				row.kind === "approval" ||
+				row.kind === "goal",
 			buttons: last ? readButtons(row) : undefined,
 		});
+		if (this.row(id)?.state !== "sending") {
+			return null;
+		}
 		if (typeof outcome === "object") {
 			if (row.rejections + 1 >= MAX_REJECTIONS || outcome.retryAfter > MAX_WAIT_S) {
 				this.set(id, "failed");

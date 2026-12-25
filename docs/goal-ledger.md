@@ -37,10 +37,18 @@ guards, model accounting and tool permissions.
    Cancellation closes the active occurrence with its reservation charged.
    Replayed, cancelled and interrupted settlements have no effect.
 
-The ledger stores claims and stop reasons. A caller owns dispatch, cancellation
-of in-flight work, evaluation of the completion criteria and reporting. The
-ledger cannot retract an external call already dispatched. Goal and occurrence
-records carry no time-based expiry. Retiring a conversation generation removes
-its rows. Future executors must verify the generation before dispatching or
-reporting old work. See [Conversation goals](operations.md#conversation-goals)
-for the owner commands and limits.
+`GoalRuns` uses an SDK interval schedule after the owner confirms a start. A
+wake is identified by its schedule and due time. The executor checks the saved
+schedule and conversation generation, reserves one model attempt with the
+existing run/day guard, and commits the claim before dispatch. The reservation
+uses the UTF-8 bytes of the serialized prompt, a 512-token framing allowance,
+and the model's output cap. The model is given only the goal fields and prior
+progress. It must report evidence against the criteria for completion.
+
+The executor stops an interrupted active claim and retains its reservation at
+startup. It commits each terminal reason with one durable delivery in the same
+transaction. Reset and deletion fence new calls, abort in-flight work locally,
+remove ledger rows, and retire outstanding deliveries for that generation.
+Requests already in flight may still reach their destination. Goal and
+occurrence records carry no time-based expiry. See [Conversation goals](operations.md#conversation-goals)
+for commands and limits.

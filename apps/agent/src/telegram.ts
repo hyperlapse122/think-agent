@@ -213,7 +213,7 @@ export async function sendMessage(
 		}
 		return "uncertain";
 	};
-	if (kind === "transcript") {
+	if (kind === "transcript" || kind === "goal") {
 		return send(false);
 	}
 	const outcome = await send(true);
