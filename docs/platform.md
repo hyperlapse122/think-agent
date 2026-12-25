@@ -4,6 +4,8 @@ One Worker serves one owner. It checks the Telegram secret and the sender, answe
 
 A named conversation is a `Conversation` facet of `main`. It owns its messages. `Assistant` holds the first conversation and everything that all of them share: files, tools, budgets, approvals, schedules and deliveries.
 
+See the [Telegram dependency inventory](messenger-contract.md) for the Think messenger contract and the paths that bypass it.
+
 ```mermaid
 graph TD
   Telegram --> Worker[apps/agent Worker]
