@@ -7,7 +7,8 @@ import type { ModelSelection } from "../src/model-settings.ts";
 import { Runs } from "../src/runs.ts";
 import type { AuxiliaryPurpose, Meter } from "../src/runs.ts";
 import type { Reply } from "../src/telegram.ts";
-import { quietUntil } from "../src/monitors.ts";
+import { Monitors, quietUntil } from "../src/monitors.ts";
+import { UrlGrants } from "../src/web.ts";
 import { deliver, fakeTelegram, model, resetFakes, spyOnGateway, update } from "./harness.ts";
 
 const selected = vi.hoisted(() => new Array<{ id?: string; provider?: string }>());
@@ -59,7 +60,7 @@ function page(read: () => string, status = 200) {
 const far = (price: number) => `${"Unchanged line.\n".repeat(600)}Price: ${price}`;
 
 /** Runs the check as the scheduler does. */
-async function tick() {
+async function tick(occurrence = crypto.randomUUID()) {
 	const agent = await assistant();
 	return runInDurableObject(agent, async (instance) => {
 		const tasks = Object.entries(instance.getScheduledTasks());
@@ -68,8 +69,8 @@ async function tick() {
 				taskId,
 				scheduledFor: 0,
 				scheduledForDate: new Date(0),
-				occurrenceKey: "",
-				idempotencyKey: "",
+				occurrenceKey: occurrence,
+				idempotencyKey: occurrence,
 				schedule: task.schedule,
 				scheduleKind: "interval",
 			});
@@ -443,3 +444,146 @@ it("uses the monitor choice for changed content and keeps it through tools and a
 		});
 	}
 }, 45_000);
+
+it("shows private monitor history across restart and repeated observations", async () => {
+	const sent = fakeTelegram();
+	const read = vi.fn(() => "Private page text");
+	page(read);
+	const id = "11111111";
+	await runInDurableObject(await assistant(), (_, { storage }) => {
+		storage.sql.exec(
+			`INSERT INTO monitors (id, conversation, url, instruction, minutes)
+			VALUES (?, 'main', ?, 'Private instruction', 60)`,
+			id,
+			url,
+		);
+	});
+	const command = `/monitors ${id}`;
+	expect(await tick("initial")).toBe(1);
+	expect(await tick("same-observation")).toBe(1);
+	await abortAllDurableObjects();
+	page(read);
+	expect(await tick("same-observation")).toBe(1);
+	const before = model.prompts.length;
+	const reads = read.mock.calls.length;
+	const reply = await (await deliver(update(9991, command))).json<{ text: string }>();
+	expect(reply.text.split("\n")).toEqual([
+		`Monitor ${id} · checks (UTC)`,
+		expect.stringMatching(/^\d{4}-.*Z · Page unchanged$/u),
+		expect.stringMatching(/^\d{4}-.*Z · Baseline saved$/u),
+	]);
+	expect(reply.text).not.toMatch(/Private|https:\/\//u);
+	const replies = sent.length;
+	expect(await (await deliver(update(9992, command, 42, "group"))).text()).toBe("");
+	expect(await (await deliver(update(9993, command, 43))).text()).toBe("");
+	expect((await deliver(update(9994, command), "wrong-secret")).status).toBe(401);
+	expect(sent).toHaveLength(replies);
+	expect(model.prompts).toHaveLength(before);
+	expect(read).toHaveBeenCalledTimes(reads);
+});
+
+it("caps and expires history per monitor and keeps an existing baseline through setup", async () => {
+	await runInDurableObject(await assistant(), async (_, { storage }) => {
+		const { sql } = storage;
+		const monitors = new Monitors(storage, {
+			grants: new UrlGrants(sql),
+			read: async () => "Legacy content",
+			run: vi.fn(),
+			alert: vi.fn(),
+			reschedule: vi.fn(),
+		});
+		const add = (id: string) =>
+			sql.exec(
+				"INSERT INTO monitors (id, conversation, url, instruction, minutes) VALUES (?, 'main', ?, 'Watch', 60)",
+				id,
+				url,
+			);
+		const id = "11111111";
+		const other = "22222222";
+		add(id);
+		await monitors.check(id);
+		const baseline = monitors.list()[0];
+		sql.exec("DROP TABLE monitor_history");
+		sql.exec("ALTER TABLE monitors DROP COLUMN history_generation");
+		monitors.setUp();
+		expect(monitors.list()[0]).toEqual(baseline);
+		expect(monitors.historyCommand(`/monitors ${id}`)).toContain("no recorded checks");
+
+		add(other);
+		await monitors.check(other);
+		for (let n = 0; n < 33; n++) {
+			await monitors.check(id);
+		}
+		const report = (monitor: string) => monitors.historyCommand(`/monitors ${monitor}`);
+		expect(report(id).match(/Page unchanged/gu)).toHaveLength(30);
+		expect(report(other)).toContain("Baseline saved");
+		expect(report(other)).not.toContain("Page unchanged");
+		sql.exec("UPDATE monitor_history SET observed_at = 0 WHERE monitor_id = ?", id);
+		expect(report(id)).toContain("no recorded checks");
+		expect(report(other)).toContain("Baseline saved");
+		expect(sql.exec("SELECT 1 FROM monitor_history WHERE monitor_id = ?", id).toArray()).toEqual(
+			[],
+		);
+	});
+});
+
+it("keeps dispatch uncertainty through a retry and does not revive history after deletion", async () => {
+	await runInDurableObject(await assistant(), async (_, { storage }) => {
+		const { sql } = storage;
+		const id = "33333333";
+		const add = (generation: string) =>
+			sql.exec(
+				`INSERT INTO monitors (id, conversation, url, instruction, minutes, history_generation)
+				VALUES (?, 'main', ?, 'Private instruction', 60, ?)`,
+				id,
+				url,
+				generation,
+			);
+		add("original");
+		const read = vi.fn(async () => "Private page text");
+		const run = vi.fn(async () => {});
+		const monitors = new Monitors(storage, {
+			grants: new UrlGrants(sql),
+			read,
+			run,
+			alert: vi.fn(),
+			reschedule: vi.fn(),
+		});
+		const report = () => monitors.historyCommand(`/monitors ${id}`);
+		read.mockRejectedValueOnce(new Error("Private read error"));
+		await monitors.check(id);
+		await monitors.check(id);
+		read.mockResolvedValue("Updated private page text");
+		run.mockRejectedValueOnce(new Error("Private dispatch error"));
+		await expect(monitors.check(id, "change")).rejects.toThrow("Private dispatch error");
+		expect(report()).toContain("Page changed · turn submission unconfirmed");
+		await monitors.check(id, "change");
+		expect(report()).toContain("Page changed · turn submitted");
+		expect(report()).toContain("Page read failed");
+		expect(report().split("\n")).toHaveLength(4);
+		expect(report()).not.toMatch(/Private|https:\/\//u);
+		expect(run.mock.calls[0]).toEqual(run.mock.calls[1]);
+
+		const dispatch = Promise.withResolvers<void>();
+		const started = Promise.withResolvers<void>();
+		run.mockImplementationOnce(() => {
+			started.resolve();
+			return dispatch.promise;
+		});
+		read.mockResolvedValueOnce("Another change");
+		const checking = monitors.check(id);
+		await started.promise;
+		const slowRead = Promise.withResolvers<string>();
+		read.mockReturnValueOnce(slowRead.promise);
+		const overlapping = monitors.check(id);
+		sql.exec("DELETE FROM monitors WHERE id = ?", id);
+		expect(sql.exec("SELECT 1 FROM monitor_history WHERE monitor_id = ?", id).toArray()).toEqual(
+			[],
+		);
+		add("replacement");
+		dispatch.resolve();
+		slowRead.resolve("Updated private page text");
+		await Promise.all([checking, overlapping]);
+		expect(report()).toContain("no recorded checks");
+	});
+});

@@ -14,6 +14,10 @@
 		"description": "Choose models for replies, compaction, delegation, monitors, scheduled reports, and skill review. Set fallback and effort"
 	},
 	{
+		"command": "monitors",
+		"description": "List page monitor IDs. Add an ID to see its recent checks"
+	},
+	{
 		"command": "stop",
 		"description": "Stops running answers, delegated tasks and the browser. Add delegate WORK TASK to stop one task"
 	},

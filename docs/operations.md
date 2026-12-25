@@ -8,6 +8,7 @@ Send these commands in the bot's private chat. They call no model. A deployment 
 | `/doctor` | Checks deployment bindings, secret availability, providers, and MCP connections |
 | `/model` | Choose models for conversations, compaction, delegation, monitors, scheduled reports, and background skill review. Set fallback and effort or restore deployment defaults. |
 | `/status` | Release, deliveries, approvals, monitors, recent runs, and today's model costs and cache hits |
+| `/monitors` | Page monitor IDs. Add an ID to see recent checks. |
 | `/status jobs ID` | Shows recent automatic occurrences, manual runs, and delivery evidence for one job |
 | `/reminders [run ID\|budget ID [TOKENS\|clear]\|reschedule ID WHEN\|edit ID TEXT\|pause ID\|resume ID\|cancel ID]` | Lists reminders and scheduled reports, or acts on a job by ID |
 | `/status delegates [ID]` | Shows tool history for delegated tasks in the open conversation |
@@ -90,6 +91,10 @@ In `/model`, select **Choose monitor model** to pick a model with tool calling f
 Each monitor turn saves its model, effort, and fallback when it starts. The selection lasts through tool calls and recovery after a restart. A dedicated model uses its default effort and the configured fallback when the existing retry and tool checks allow it. If the catalog cannot verify the saved model, the menu shows the saved choice and new monitor turns use the conversation model. Pick another model or clear the override to restore the default behavior.
 
 A monitor starts a turn only when the watched content changes. Monitor replies follow quiet hours, and the same run budgets and tool permissions apply. `/status` shows the actual models used for monitor turns.
+
+In your private Telegram chat, use `/monitors` to list monitor IDs and `/monitors ID` to see up to 30 checks from the last seven days, newest first in UTC. You can ask the assistant to list watches if you need to match an ID to a page. History starts with newly observed checks and is deleted with the monitor. It stores no page text, URLs, instructions, or raw errors.
+
+History shows when a baseline was saved, when content was unchanged or changed, and when a page could not be read. A changed check shows whether turn submission was confirmed. Telegram delivery is tracked separately, and a submitted turn can finish without a reply. History keeps the first observation for each scheduled occurrence. A retry can confirm submission for the same turn. If checks overlap, each compares what it read with the baseline available when it started. Expired rows are removed during setup, when a check is recorded, or when history is opened.
 
 In `/model`, select **Choose scheduled report model** to pick a model with tool calling for reports in any conversation. By default, reports use the conversation model and its effort. Select **Follow the conversation model** to clear the override. Literal reminders send the saved text without calling a model.
 
