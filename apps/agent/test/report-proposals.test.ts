@@ -307,7 +307,7 @@ it("recovers an approved local schedule interrupted after saving its job", async
 	model.respond = (prompt) => {
 		const turn = prompt.slice(prompt.lastIndexOf('"role":"user"'));
 		if (turn.includes(request)) {
-			return turn.includes('"toolName":"schedule_reminder"')
+			return turn.indexOf('"toolName":"schedule_reminder"') !== -1
 				? answer
 				: { toolName: "schedule_reminder", input };
 		}
