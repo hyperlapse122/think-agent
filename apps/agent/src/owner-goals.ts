@@ -8,7 +8,8 @@ const MAX_TOKENS = 1_000_000;
 export const GOAL_COMMAND = /^\/goal(?:@\w+)?(?=\s|$)/iu;
 export const GOAL_MAX_AGE_MS = 10 * 60_000;
 const UPDATE_WINDOW_MS = 24 * 60 * 60_000;
-const UPDATE_CURSOR = "owner-goal:update-cursor";
+export const GOAL_UPDATE_CURSOR = "owner-goal:update-cursor";
+export const LAST_OWNER_MESSAGE = "last-owner-message";
 export const GOAL_STALE = "This /goal request was already handled or expired. Send a new command.";
 export const GOAL_PRIVATE = "Type /goal in your private chat.";
 const BUDGET_HELP = `Use 1–${MAX_RUNS} runs and 1–${MAX_TOKENS.toLocaleString("en-US")} tokens.`;
@@ -76,12 +77,60 @@ export class OwnerGoals {
 			return false;
 		}
 		const { kv } = this.storage;
-		const last = kv.get<{ id: number; received: number }>(UPDATE_CURSOR);
+		const last = kv.get<{ id: number; received: number }>(GOAL_UPDATE_CURSOR);
 		if (last && now - last.received < UPDATE_WINDOW_MS && updateId <= last.id) {
 			return false;
 		}
-		kv.put(UPDATE_CURSOR, { id: updateId, received: now });
+		kv.put(GOAL_UPDATE_CURSOR, { id: updateId, received: now });
 		return true;
+	}
+
+	handle(
+		text: string,
+		{
+			owner,
+			direct,
+			messageId,
+			updateId,
+			sentAt,
+			now,
+		}: {
+			owner: boolean;
+			direct: boolean;
+			messageId: number;
+			updateId?: number;
+			sentAt?: number;
+			now: number;
+		},
+		scope: () => string | undefined,
+	) {
+		const validId = Number.isSafeInteger(messageId) && messageId > 0;
+		const freshUpdate = owner && validId && this.observe(updateId, now);
+		if (!direct || !owner || !validId) {
+			return GOAL_PRIVATE;
+		}
+		const { kv } = this.storage;
+		const sent = (sentAt ?? 0) * 1000;
+		if (
+			!freshUpdate ||
+			messageId <= (kv.get<number>(LAST_OWNER_MESSAGE) ?? 0) ||
+			!Number.isSafeInteger(sent) ||
+			sent < now - GOAL_MAX_AGE_MS ||
+			sent > now + 60_000
+		) {
+			return GOAL_STALE;
+		}
+		kv.put(LAST_OWNER_MESSAGE, messageId);
+		const conversation = scope();
+		return conversation === undefined
+			? "This conversation is being reset. Send /goal when it finishes."
+			: this.command(text, conversation, messageId);
+	}
+
+	retire(conversation: string, epoch: string | undefined) {
+		if (epoch !== undefined) {
+			this.ledger.removeConversation(goalScope(conversation, epoch));
+		}
 	}
 
 	command(text: string, conversation: string, messageId: number) {

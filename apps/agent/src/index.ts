@@ -77,6 +77,8 @@ export default {
 				},
 				checkpoints: (release) => checkpoints().run(release, true),
 				skills: (release) => skills().run(release),
+				goals: (release) =>
+					ctx.exports.ConversationSmoke.getByName(conversationName).runGoals(release),
 				webPolicy: (release) =>
 					ctx.exports.ConversationSmoke.getByName(conversationName).runWebPolicy(release),
 				textAttachments: (release) => skills().textAttachments(release),
