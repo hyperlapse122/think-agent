@@ -79,6 +79,10 @@ export default {
 				skills: (release) => skills().run(release),
 				goals: (release) =>
 					ctx.exports.ConversationSmoke.getByName(conversationName).runGoals(release),
+				"monitor-history": (release) =>
+					ctx.exports.ConversationSmoke.getByName("monitor-history-smoke").runMonitorHistory(
+						release,
+					),
 				webPolicy: (release) =>
 					ctx.exports.ConversationSmoke.getByName(conversationName).runWebPolicy(release),
 				textAttachments: (release) => skills().textAttachments(release),

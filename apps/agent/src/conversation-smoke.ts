@@ -10,6 +10,7 @@ import { waitFor } from "./delegated-edit-smoke.ts";
 import type { Outgoing } from "./deliveries.ts";
 import { exerciseGoalRuns } from "./goal-run-smoke.ts";
 import { clearGoalFixture, exerciseGoals } from "./goal-smoke.ts";
+import { clearMonitorHistoryFixture, exerciseMonitorHistory } from "./monitor-history-smoke.ts";
 import { OwnerSearch } from "./owner-search.ts";
 import { Runs } from "./runs.ts";
 import type { RunStatus } from "./runs.ts";
@@ -372,6 +373,33 @@ export class ConversationSmoke extends Agent<Env> {
 				await this.cancelSchedule(cleanup.id);
 			}
 		});
+	}
+
+	async runMonitorHistory(release: string) {
+		if (!release || release !== this.env.RELEASE_SHA) {
+			return false;
+		}
+		return this.serialize(async () => {
+			const { storage } = this.ctx;
+			const cleanup = await this.schedule(
+				CLEANUP_DELAY_SECONDS,
+				"clearInterruptedMonitorHistory",
+				null,
+			);
+			try {
+				clearMonitorHistoryFixture(storage);
+				return await exerciseMonitorHistory(storage);
+			} catch {
+				return false;
+			} finally {
+				clearMonitorHistoryFixture(storage);
+				await this.cancelSchedule(cleanup.id);
+			}
+		});
+	}
+
+	async clearInterruptedMonitorHistory() {
+		await this.serialize(async () => clearMonitorHistoryFixture(this.ctx.storage));
 	}
 
 	async clearInterruptedFixture() {

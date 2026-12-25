@@ -134,6 +134,12 @@ case "$*" in
 			[[ $* == *'-X POST'* ]]
 			[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == 'Web policy smoke: '* ]]
 			;;
+		*'Accept: application/vnd.think-agent.monitor-history-smoke+json'*)
+			fixture=monitor-history
+			verdict=${MONITOR_HISTORY_PROBE:-ok}
+			[[ $* == *'-X POST'* ]]
+			[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == 'Goal controls smoke: '* ]]
+			;;
 		*'Accept: application/vnd.think-agent.transcript-smoke+json'*)
 			fixture=transcript
 			verdict=${TRANSCRIPT_PROBE:-ok}
@@ -253,6 +259,7 @@ run_smoke() {
 	: >"$MOCK_DIR/text-attachments-attempts"
 	: >"$MOCK_DIR/web-policy-attempts"
 	: >"$MOCK_DIR/goals-attempts"
+	: >"$MOCK_DIR/monitor-history-attempts"
 	: >"$GITHUB_STEP_SUMMARY"
 	BASH_ENV="$mock_dir/clock" WEBHOOK_INFO=$1 bash "$smoke" "$origin" test-sha
 }
@@ -341,7 +348,13 @@ expect_success() {
 		exit 1
 	fi
 	[[ $(wc -l <"$MOCK_DIR/goals-attempts") == 1 ]]
-	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`"$'\n'"Approval smoke: \`$approvals\`"$'\n'"MCP grant smoke: \`$grants\`"$'\n'"Event smoke: \`$events\`"$'\n'"Skills smoke: \`$skills\`"$'\n'"Model settings smoke: \`$models\`"$'\n'"Office document smoke: \`$documents\`"$'\n'"Text attachment smoke: \`$text_attachments\`"$'\n'"Web policy smoke: \`$web_policy\`"$'\n'"Goal controls smoke: \`$goals\`" ]]
+	local monitor_history='{"release":"test-sha","checks":{"monitor-history":"ok"}}'
+	if [[ $output != *"Monitor history smoke: $monitor_history"* ]]; then
+		echo "$label should record a release-matched monitor history pass" >&2
+		exit 1
+	fi
+	[[ $(wc -l <"$MOCK_DIR/monitor-history-attempts") == "${EXPECTED_MONITOR_HISTORY_ATTEMPTS:-1}" ]]
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "Checkpoint smoke: \`$evidence\`"$'\n'"Transcript smoke: \`$transcript\`"$'\n'"Diagnostics smoke: \`$diagnostics\`"$'\n'"Conversations smoke: \`$conversations\`"$'\n'"Approval smoke: \`$approvals\`"$'\n'"MCP grant smoke: \`$grants\`"$'\n'"Event smoke: \`$events\`"$'\n'"Skills smoke: \`$skills\`"$'\n'"Model settings smoke: \`$models\`"$'\n'"Office document smoke: \`$documents\`"$'\n'"Text attachment smoke: \`$text_attachments\`"$'\n'"Web policy smoke: \`$web_policy\`"$'\n'"Goal controls smoke: \`$goals\`"$'\n'"Monitor history smoke: \`$monitor_history\`" ]]
 	[[ $(wc -l <"$mcp_grant_attempts") == 1 ]]
 	[[ $(wc -l <"$checkpoint_attempts") == 1 && $(wc -l <"$transcript_attempts") == "$expected_transcripts" ]]
 	[[ $(wc -l <"$conversation_attempts") == 1 && $(wc -l <"$approval_attempts") == 1 ]]
@@ -575,7 +588,8 @@ for probe in wrong-release false-pass unexpected-status extra-fields extra-docum
 done
 WEB_POLICY_PROBE=transient EXPECTED_WEB_POLICY_ATTEMPTS=2 expect_success 'Web policy release propagation' "$healthy"
 summary=$(cat "$GITHUB_STEP_SUMMARY")
-web_policy_summary=${summary%$'\n'*}
+goal_summary=${summary%$'\n'*}
+web_policy_summary=${goal_summary%$'\n'*}
 prior_summaries=${web_policy_summary%$'\n'*}
 web_policy_failure='{"release":"test-sha","checks":{"web-policy":"failed"}}'
 WEB_POLICY_PROBE=failed expect_failure 'Web policy isolated check failed' "$healthy" "Web policy smoke: $web_policy_failure"
@@ -602,5 +616,15 @@ for probe in wrong-release missing-verdict false-pass unexpected-status extra-fi
 	GOALS_PROBE=$probe expect_failure "Goal controls $probe" "$healthy" 'Goal controls smoke'
 	[[ $(cat "$GITHUB_STEP_SUMMARY") == "$web_policy_summary" ]]
 	expect_fixture_attempts "$probe" "$MOCK_DIR/goals-attempts"
+done
+MONITOR_HISTORY_PROBE=transient EXPECTED_MONITOR_HISTORY_ATTEMPTS=2 expect_success 'Monitor history release propagation' "$healthy"
+monitor_failure='{"release":"test-sha","checks":{"monitor-history":"failed"}}'
+MONITOR_HISTORY_PROBE=failed expect_failure 'Monitor history check failed' "$healthy" "Monitor history smoke: $monitor_failure"
+[[ $(cat "$GITHUB_STEP_SUMMARY") == "$goal_summary"$'\n'"Monitor history smoke: \`$monitor_failure\`" ]]
+expect_fixture_attempts failed "$MOCK_DIR/monitor-history-attempts"
+for probe in wrong-release false-pass unexpected-status extra-fields extra-document invalid stale auth nonempty timeout; do
+	MONITOR_HISTORY_PROBE=$probe expect_failure "Monitor history $probe" "$healthy" 'Monitor history smoke'
+	[[ $(cat "$GITHUB_STEP_SUMMARY") == "$goal_summary" ]]
+	expect_fixture_attempts "$probe" "$MOCK_DIR/monitor-history-attempts"
 done
 echo 'Deploy smoke checks passed.'
