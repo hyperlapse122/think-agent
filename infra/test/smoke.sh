@@ -172,6 +172,7 @@ case "$*" in
 			invalid-stage) printf '{"release":"test-sha","checks":{"transcript":"failed"},"stage":"private detail"}\n503' ;;
 			stage-on-pass) printf '{"release":"test-sha","checks":{"transcript":"ok"},"stage":"korean"}\n200' ;;
 			stale) printf '\n412' ;;
+			missing-verdict) printf '{"release":"test-sha","checks":{}}\n200' ;;
 			wrong-release) printf '{"release":"old","checks":{"%s":"ok"}}\n200' "$fixture" ;;
 			unexpected-status) printf '{"release":"test-sha","checks":{"%s":"ok"}}\n503' "$fixture" ;;
 			false-pass) printf '{"release":"test-sha","checks":{"%s":"failed"}}\n200' "$fixture" ;;
@@ -597,7 +598,7 @@ goal_failure='{"release":"test-sha","checks":{"goals":"failed"}}'
 GOALS_PROBE=failed expect_failure 'Goal controls check failed' "$healthy" "Goal controls smoke: $goal_failure"
 [[ $(cat "$GITHUB_STEP_SUMMARY") == "$web_policy_summary"$'\n'"Goal controls smoke: \`$goal_failure\`" ]]
 expect_fixture_attempts failed "$MOCK_DIR/goals-attempts"
-for probe in wrong-release false-pass unexpected-status extra-fields extra-document invalid stale auth timeout; do
+for probe in wrong-release missing-verdict false-pass unexpected-status extra-fields extra-document invalid stale auth timeout; do
 	GOALS_PROBE=$probe expect_failure "Goal controls $probe" "$healthy" 'Goal controls smoke'
 	[[ $(cat "$GITHUB_STEP_SUMMARY") == "$web_policy_summary" ]]
 	expect_fixture_attempts "$probe" "$MOCK_DIR/goals-attempts"

@@ -1,13 +1,12 @@
 import { generateText } from "ai";
+import type { LanguageModel } from "ai";
 import { z } from "zod";
 import type { Deliveries } from "./deliveries.ts";
 import type { GoalLedger, GoalScope } from "./goal-ledger.ts";
 import { blockedInstruction } from "./instruction-scan.ts";
-import { createModel } from "./model.ts";
-import { deploymentModels } from "./model-settings.ts";
 import { goalScope, goalStatus } from "./owner-goals.ts";
 import { BudgetError } from "./runs.ts";
-import type { Runs } from "./runs.ts";
+import type { Meter, Runs } from "./runs.ts";
 
 export const GOAL_INTERVAL_SECONDS = 5;
 const CALL_TIMEOUT_MS = 25_000;
@@ -48,11 +47,11 @@ export class GoalRuns {
 
 	constructor(
 		private readonly storage: DurableObjectStorage,
-		private readonly env: Env,
 		private readonly ledger: GoalLedger,
 		private readonly runs: Runs,
 		private readonly deliveries: Deliveries,
 		private readonly host: {
+			model: (meter: Meter) => LanguageModel;
 			current: (name: string, epoch: string) => boolean;
 			schedule: (payload: GoalWake) => Promise<Wake>;
 			cancelSchedule: (id: string) => Promise<boolean>;
@@ -184,56 +183,49 @@ export class GoalRuns {
 		this.running.set(key, controller);
 
 		try {
-			const selection = deploymentModels(this.env);
 			const result = await generateText({
-				model: createModel(
-					this.env,
-					{
-						admit: async (estimate) => {
-							signal.throwIfAborted();
-							if (admitted || !this.host.current(name, epoch) || this.ledger.get(scope)?.reason) {
+				model: this.host.model({
+					admit: async (estimate) => {
+						signal.throwIfAborted();
+						if (admitted || !this.host.current(name, epoch) || this.ledger.get(scope)?.reason) {
+							throw new Error("Goal wake is no longer eligible.");
+						}
+						if (estimate > goal.tokenLimit - goal.tokens) {
+							stop = "token_limit";
+							throw new BudgetError("Goal token cap reached.");
+						}
+						if (this.runs.refusal(run, estimate)) {
+							stop = "deployment_limit";
+							throw new BudgetError("Deployment token cap reached.");
+						}
+						this.storage.transactionSync(() => {
+							if (this.ledger.claim(scope, occurrence, estimate) !== "claimed") {
 								throw new Error("Goal wake is no longer eligible.");
 							}
-							if (estimate > goal.tokenLimit - goal.tokens) {
-								stop = "token_limit";
-								throw new BudgetError("Goal token cap reached.");
-							}
-							if (this.runs.refusal(run, estimate)) {
-								stop = "deployment_limit";
-								throw new BudgetError("Deployment token cap reached.");
-							}
-							this.storage.transactionSync(() => {
-								if (this.ledger.claim(scope, occurrence, estimate) !== "claimed") {
-									throw new Error("Goal wake is no longer eligible.");
-								}
-								this.runs.start(run, "goal");
-							});
-							admitted = true;
-							await meter.admit(estimate);
-							await this.storage.sync();
-							signal.throwIfAborted();
-						},
-						settle: (estimate, usage) => {
-							if (!usage) {
-								return meter.settle(estimate);
-							}
-							const input = validTokens(usage.input);
-							const output = validTokens(usage.output);
-							tokens = Math.min(Number.MAX_SAFE_INTEGER, (input ?? 0) + (output ?? 0));
-							incomplete = !!usage.incomplete || input === undefined || output === undefined;
-							return meter.settle(estimate, {
-								...usage,
-								input: input ?? 0,
-								output: output ?? 0,
-								cached: Math.min(input ?? 0, validTokens(usage.cached) ?? 0),
-								incomplete,
-							});
-						},
+							this.runs.start(run, "goal");
+						});
+						admitted = true;
+						await meter.admit(estimate);
+						await this.storage.sync();
+						signal.throwIfAborted();
 					},
-					{ ...selection, fallback: undefined, fallbacks: [] },
-					"goal",
-					true,
-				),
+					settle: (estimate, usage) => {
+						if (!usage) {
+							return meter.settle(estimate);
+						}
+						const input = validTokens(usage.input);
+						const output = validTokens(usage.output);
+						tokens = Math.min(Number.MAX_SAFE_INTEGER, (input ?? 0) + (output ?? 0));
+						incomplete = !!usage.incomplete || input === undefined || output === undefined;
+						return meter.settle(estimate, {
+							...usage,
+							input: input ?? 0,
+							output: output ?? 0,
+							cached: Math.min(input ?? 0, validTokens(usage.cached) ?? 0),
+							incomplete,
+						});
+					},
+				}),
 				system: INSTRUCTIONS,
 				prompt: JSON.stringify({
 					objective: goal.objective,
