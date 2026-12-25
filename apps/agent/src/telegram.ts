@@ -5,6 +5,7 @@ import { GOAL_COMMAND } from "./owner-goals.ts";
 
 export const TELEGRAM_WEBHOOK_PATH = "/messengers/telegram/webhook";
 export const TELEGRAM_PROVIDER = "telegram";
+export const TELEGRAM_MESSAGE_LIMIT = 4000;
 
 const updateSchema = z.looseObject({
 	update_id: z.number().optional(),
@@ -171,6 +172,29 @@ export function withSafeMarkdown(messenger: MessengerDefinition) {
 /** An answer to a command. */
 export type Reply = string | { text: string; buttons: Buttons; transcript?: true };
 
+type SendOutcome = "sent" | "failed" | "uncertain" | { retryAfter: number };
+export const telegramCommandPost = Symbol("telegramCommandPost");
+export type TelegramCommandAdapter = MessengerDefinition["adapter"] & {
+	[telegramCommandPost]?: (
+		text: string,
+		buttons: Buttons | undefined,
+		transcript: boolean,
+	) => Promise<SendOutcome>;
+};
+
+export function withTelegramCommandPost(messenger: MessengerDefinition, env: Env) {
+	const adapter: TelegramCommandAdapter = messenger.adapter;
+	// Chat SDK posts don't expose Telegram's definite rejection and retry delay
+	// separately from an ambiguous send, or preserve our command formatting.
+	adapter[telegramCommandPost] = (text, buttons, transcript) =>
+		sendMessage(env, text, {
+			buttons,
+			kind: transcript ? "transcript" : "command",
+			disablePreview: true,
+		});
+	return messenger;
+}
+
 /** Sends one message to the owner. An `uncertain` one may have arrived, so don't repeat it. */
 export async function sendMessage(
 	env: Pick<Env, "TELEGRAM_OWNER_ID" | "TELEGRAM_BOT_TOKEN">,
@@ -181,7 +205,7 @@ export async function sendMessage(
 		messageId,
 		kind = "alert",
 	}: { disablePreview?: boolean; buttons?: Buttons; messageId?: number; kind?: string } = {},
-): Promise<"sent" | "failed" | "uncertain" | { retryAfter: number }> {
+): Promise<SendOutcome> {
 	const send = async (rich: boolean) => {
 		try {
 			const method = messageId ? "editMessageText" : rich ? "sendRichMessage" : "sendMessage";
@@ -310,7 +334,7 @@ export function messageParts(text: string) {
 	}
 	const parts: Array<string> = [];
 	let part = "";
-	const limit = 4000;
+	const limit = TELEGRAM_MESSAGE_LIMIT;
 	for (const block of text.match(
 		/^```[^\n]*\n[\s\S]*?^```[^\n]*\n?|(?:(?!^```)[^\n]+\n?)+|[^\n]+\n?|\n/gmu,
 	) ?? []) {
