@@ -94,11 +94,10 @@ import {
 	REMINDER_ID,
 	reminderTools,
 } from "./reminders.ts";
-import { REPORT_SKILL_FAILURE } from "./report-skill.ts";
 import { statusRelease } from "./release.ts";
 import type { Reminder, ReminderSchedule, ReminderScheduler } from "./reminders.ts";
 import { BudgetError, Runs } from "./runs.ts";
-import type { ModelUsage, RunOrigin } from "./runs.ts";
+import type { ModelUsage } from "./runs.ts";
 import { readSecondBrain, secondBrainNamespace } from "./second-brain.ts";
 import { SkillReview } from "./skill-review.ts";
 import { Skills } from "./skills.ts";
@@ -106,6 +105,7 @@ import type { SkillRevision } from "./skills.ts";
 import { Soul } from "./soul.ts";
 import { messageParts, sendDocument, withSafeMarkdown } from "./telegram.ts";
 import type { Reply } from "./telegram.ts";
+import { originOf, settleTurnResponse } from "./turn-response.ts";
 import { linksIn, readPage, UrlGrants } from "./web.ts";
 
 const MAX_CAPABILITY_MESSAGES = 100;
@@ -113,7 +113,6 @@ const CAPABILITY_MESSAGE_MS = 10 * 60 * 1000;
 const DELEGATE_BUDGET_MS = 15 * 60 * 1000;
 const KEEP_DELEGATES_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_REPLY_CHARS = 4000;
-const NO_UPDATE = "NO_UPDATE";
 const LAST_OWNER_MESSAGE = "last-owner-message";
 const REMINDER_RETRY = { maxAttempts: 3, baseDelayMs: 1000, maxDelayMs: 5000 };
 const REPORT_BUDGET_USAGE =
@@ -123,12 +122,6 @@ const REPORT_TOOLS_USAGE =
 	"Use /reminders tools ID to view the list. Add set TOOL [TOOL ...] to choose tools, none to block all tools, or clear to use the default tools. Find the ID in /reminders.";
 const REPORT_MODEL_USAGE =
 	"Use /reminders model ID to view a report's model. Add choices to list models, set MODEL to choose one, or clear to use the scheduled report default. Find the ID in /reminders.";
-
-// A background turn's ID names what started it, and Think keeps the ID across restarts.
-const ORIGINS = ["schedule", "event", "monitor", "delegate", "client"] as const;
-function originOf(requestId: string): RunOrigin {
-	return ORIGINS.find((origin) => requestId.startsWith(`${origin}:`)) ?? "chat";
-}
 
 // Both the main chat and the named chats use this Telegram operation ID.
 function capabilityMessageId(run: string) {
@@ -1457,72 +1450,32 @@ export class Assistant extends Chat implements Hub {
 		return error && filterCredentialText(error.replaceAll(this.env.TELEGRAM_BOT_TOKEN, "[token]"));
 	}
 
-	async endTurn({ conversation, requestId, status, error, text, waiting, reviewReply }: EndedTurn) {
-		const message = capabilityMessageId(requestId);
+	async endTurn(turn: EndedTurn) {
+		const message = capabilityMessageId(turn.requestId);
 		const source = message && this.capabilityMessages.get(message);
 		if (source) {
 			delete source.input;
 		}
-		const reason = this.safeRunError(error);
-		this.runs.finish(requestId, status, reason);
-		const run = this.runs.get(requestId);
-		// A completed hook can retry an interrupted delivery. A cleared turn must stay silent.
-		if (run?.status === "aborted") {
-			return;
-		}
-		if (reviewReply) {
-			this.ctx.waitUntil(
-				this.skillReview
-					.consider({ conversation, requestId, reviewReply, text, waiting })
-					.catch(() => console.error("Background skill review failed")),
-			);
-		}
-		await this.askForApprovals(conversation, waiting);
-		if (run?.status === "budget") {
-			await this.say(conversation, {
-				key: `stopped:${requestId}`,
-				kind: "alert",
-				text: `I stopped a ${run.origin} run. ${run.stop}`,
-			});
-			return;
-		}
-		if (
-			status === "completed" &&
-			!text &&
-			waiting.length === 0 &&
-			!requestId.startsWith(FILE_EDIT_TURN) &&
-			!this.approvals.isFileEditContinuation(conversation, requestId)
-		) {
-			await this.say(conversation, {
-				key: `empty:${requestId}`,
-				kind: "alert",
-				text: `A ${originOf(requestId)} run ended after its last step without an answer. Ask me to go on, or make the task smaller.`,
-			});
-			return;
-		}
-		// Whoever sent the message sees the reply where it was sent.
-		if (/^(?:messenger|client):/u.test(requestId) || status === "aborted") {
-			return;
-		}
-		if (status === "error") {
-			await this.say(conversation, {
-				key: `failed:${requestId}`,
-				kind: "alert",
-				text: reason?.startsWith(REPORT_SKILL_FAILURE)
-					? reason
-					: `A ${originOf(requestId)} run failed. Send /status for the reason.`,
-			});
-			return;
-		}
-		if (text && text !== NO_UPDATE) {
-			const quiet = originOf(requestId) === "monitor" && this.env.OWNER_QUIET_HOURS;
-			await this.say(conversation, {
-				key: `turn:${requestId}`,
-				kind: "turn",
-				text,
-				notBefore: quiet ? quietUntil(quiet, this.env.OWNER_TIME_ZONE) : undefined,
-			});
-		}
+		await settleTurnResponse(turn, this.safeRunError(turn.error), {
+			runs: this.runs,
+			review: (response) => {
+				this.ctx.waitUntil(
+					this.skillReview
+						.consider(response)
+						.catch(() => console.error("Background skill review failed")),
+				);
+			},
+			askForApprovals: (conversation, waiting) => this.askForApprovals(conversation, waiting),
+			isFileEditContinuation: (conversation, requestId) =>
+				this.approvals.isFileEditContinuation(conversation, requestId),
+			say: async (conversation, message) => {
+				await this.say(conversation, message);
+			},
+			monitorNotBefore: () => {
+				const quiet = this.env.OWNER_QUIET_HOURS;
+				return quiet ? quietUntil(quiet, this.env.OWNER_TIME_ZONE) : undefined;
+			},
+		});
 	}
 
 	private readonly processingMedia = new Set<number>();
