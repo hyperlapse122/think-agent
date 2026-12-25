@@ -9,9 +9,13 @@ function expect(actual: unknown, expected: unknown) {
 	}
 }
 
-expect(
-	routeOwnerMessage({ sender: "1", direct: true, caption: "see https://example.com/a" }, "1"),
-	{ session: "main", urls: ["https://example.com/a"] },
-);
-expect(routeOwnerMessage({ sender: "1", direct: false, text: "hi" }, "1"), undefined);
-expect(routeOwnerMessage({ sender: "2", direct: true, text: "hi" }, "1"), undefined);
+const owner = { provider: "telegram", sender: "1" };
+const message = { ...owner, direct: true };
+
+expect(routeOwnerMessage({ ...message, caption: "see https://example.com/a" }, owner), {
+	session: "main",
+	urls: ["https://example.com/a"],
+});
+expect(routeOwnerMessage({ ...message, direct: false }, owner), undefined);
+expect(routeOwnerMessage({ ...message, sender: "2" }, owner), undefined);
+expect(routeOwnerMessage({ ...message, provider: "fake" }, owner), undefined);
