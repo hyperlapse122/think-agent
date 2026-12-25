@@ -39,6 +39,14 @@ graph TD
 
 Background messages are sent at least zero times and at most once. Telegram accepts no idempotency key, so a send that a restart interrupts becomes `uncertain`, and the owner decides whether to resend it.
 
+### Queued delivery rollout and recovery
+
+Each new delivery stores its provider and a keyed fingerprint of the original owner destination. The fingerprint uses a key kept in the Durable Object's private storage. Bot token rotation leaves the fingerprint valid for the same Telegram owner. The queue checks the destination before sending each part and before accepting a manual resend. Replaying an existing delivery key preserves its original destination and content.
+
+Before rollout, let wanted deliveries reach their original owner where possible. On startup, the Worker adds nullable binding columns to the existing queue. Unbound pending rows become `failed`, and unbound sends in progress become `uncertain`. The migration keeps their payload, progress, and deduplication keys. Current owner settings cannot establish the destination of a legacy row.
+
+`/deliveries` hides message previews when the destination cannot be verified. If an owner setting changed by mistake, restore the original setting and use `/deliveries resend ID`. Check Telegram first when the delivery was uncertain. For a legacy row, use `/deliveries dismiss ID` and request a fresh result if you still need it. A fresh result is a new delivery and uses the current owner settings. Keep the binding checks in any recovery release because older code sends queued content using only the current owner settings.
+
 ## SDK first
 
 Use the SDK's feature when it has one. Write code only for a gap that you can name, and remove that code when the SDK closes the gap. Keep these exceptions:
@@ -534,6 +542,25 @@ The fixture uses only the smoke object's storage. It supplies wake occurrences
 directly and substitutes local callbacks for the scheduler and Telegram. This
 verifies deployed execution and delivery logic. Real scheduler timing, provider
 billing, and Telegram receipt require separate evidence.
+
+### Provider and delivery safety smoke
+
+Deploy uses a dedicated `ConversationSmoke` instance to exercise the shipped
+owner admission and delivery queue with synthetic identities and local callbacks.
+It rejects the same sender on another provider and in a group, and accepts the
+direct Telegram owner. A recipient change blocks dispatch, preview, and manual
+resend. Restoring the original recipient restores the preview and allows exactly
+one send. The fixture migrates unbound pending and sending rows and verifies
+that they remain hidden and cannot be resent. Each run removes the queue and
+its destination key. A cleanup alarm handles interrupted runs.
+
+To rerun the probe, use the authenticated checkpoint command with
+`Accept: application/vnd.think-agent.delivery-safety-smoke+json` and the
+deployed release in `If-Match`. Deploy requires HTTP 200 and the exact response
+`{"release":"<release-sha>","checks":{"delivery-safety":"ok"}}`. HTTP 503 reports
+`delivery-safety: "failed"`. The Deploy summary records only the release and verdict.
+This probe uses no real owner state or credentials. Telegram webhook delivery,
+provider availability, and receipt require separate evidence.
 
 ### Releases
 

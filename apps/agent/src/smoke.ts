@@ -2,6 +2,7 @@ import { createAI } from "agents/models/ai-sdk";
 import { generateText } from "ai";
 import { approvalStages } from "./approval-smoke.ts";
 import { checkpointStages } from "./checkpoint-smoke.ts";
+import { DELIVERY_SAFETY_SMOKE } from "./delivery-safety-smoke.ts";
 import { inspectDoctor } from "./doctor.ts";
 import { documentSmoke } from "./document-smoke.ts";
 import type { EventStage } from "./event-smoke.ts";
@@ -26,8 +27,10 @@ type Fixture =
 	| "mcp-grants"
 	| "skills"
 	| "events"
-	| "models";
+	| "models"
+	| "delivery-safety";
 const fixtureMediaTypes = new Map<string, Fixture>([
+	[`application/vnd.think-agent.${DELIVERY_SAFETY_SMOKE}+json`, "delivery-safety"],
 	["application/vnd.think-agent.models-smoke+json", "models"],
 	["application/vnd.think-agent.skills-smoke+json", "skills"],
 	["application/vnd.think-agent.events-smoke+json", "events"],

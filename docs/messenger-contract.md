@@ -1,6 +1,6 @@
-# Telegram dependencies in the Think messenger contract
+# Direct command replies and Telegram dependencies
 
-At `c795959`, Think handles ordinary chat replies. The Worker handles commands and button presses before Think sees a message. Scheduled sends also bypass the messenger. Registering another adapter would leave those paths pointed at Telegram.
+Think handles ordinary chat replies. The Worker handles commands and button presses before Think sees a message. The Assistant sends direct command text through the configured messenger. Callback handling, scheduled sends and file transfers still use Telegram.
 
 ## What the SDK supplies
 
@@ -19,7 +19,7 @@ Source names below are relative to [apps/agent/src](../apps/agent/src/). Suite n
 | Path | Implementation | Suites |
 | --- | --- | --- |
 | Identity | `index.ts` accepts POST at `/messengers/telegram/webhook`. A bad secret gets 401. In `telegram.ts`, `ownerMessage` passes the provider, sender and private-chat flag to `routeOwnerMessage`. After authorization the helper returns session `main` and extracts URLs from text or caption. | `channels`, `telegram` |
-| Commands | `index.ts` calls `Assistant.ownerInput` before `accept`. A command reply goes through `telegram.ts` directly. The Worker records unsuccessful replies through `failedReply` except for transcripts and goal commands. | `telegram`, `menus`, `owner-goals` |
+| Commands | `index.ts` calls `Assistant.replyToOwnerInput` before `accept`. It runs the command and sends the reply through the configured messenger in order, within its declared length. Only adapters declaring action support receive buttons, on the last part. An offline text-only adapter receives plain text and cannot approve an action by typing a decision. | `telegram`, `menus`, `owner-goals`, `approvals`, `deliveries` |
 | Buttons | `ownerPress` in `telegram.ts` applies the same owner check to the callback sender and chat. `index.ts` dispatches `menu:` to `menuPress`, edits eligible messages and answers the callback. `Assistant.ownerPress` routes reset confirmations to `conversations.ts` and other decisions to `approvals.ts`. | `telegram`, `menus`, `conversations`, `approvals` |
 | Approvals | `Approvals.press` parses the choice and ID. A pending request binds the execution to its conversation. Choices include approve once, reject and, where offered, allow in this conversation. The assistant schedules idempotent `applyDecision` after recording the decision. File edits retain the original message. | `approvals`, `delegate-files` |
 | Chat | `Assistant.getMessengers` wraps the Telegram adapter with `withSafeMarkdown`, native streaming and `messageParts`. In `conversations.ts`, `replyTarget` uses the message ID to select self or a named `Conversation` facet. The operation ID parser in `assistant.ts` assumes Telegram's numeric IDs. Facets share the root workspace, budgets and schedules. | `conversations`, `telegram-restarts` |
@@ -42,7 +42,9 @@ The menu omits several inputs. `assistant.ts` also handles `/chat`, `/chats` and
 
 The queue splits text into 4,000-character parts and puts buttons on the last part. It persists `sending` before the network call. A restart that finds this state marks the result `uncertain`. A second send could duplicate a message. The owner can inspect failed and uncertain deliveries with `/deliveries` and request a resend.
 
-For ordinary formatted sends, `telegram.ts` retries a definite failure as plain text. It never uses that fallback for an uncertain result. Telegram error 429 supplies a retry delay. The queue waits at least one second and fails on the fifth rejection or a delay over one hour. These rules apply to queued sends. Think manages streamed chat recovery separately. See `deliveries` and `telegram-restarts`.
+Telegram's adapter keeps the command formatting and disables link previews. It retries a definite rich-message rejection as plain text. It stops after an uncertain result and records the remaining text for manual recovery, starting with the uncertain part. A rate limit sends the remaining text to the owner-bound queue with the requested delay. Transcript and goal replies stay out of that queue. Other adapters post through Chat SDK and do not fall back to Telegram when a post fails.
+
+The queue waits at least one second and fails on the fifth rejection or a retry delay over one hour. Think manages streamed chat recovery separately. See `deliveries` and `telegram-restarts`.
 
 ### Attachments and voice
 
@@ -59,11 +61,11 @@ Export uses Telegram's `sendDocument`. Delegation has a separate selection bound
 
 ## Proposed checks for an offline test channel
 
-These checks describe gaps for [#95](https://github.com/hyperlapse122/think-agent/issues/95). No test channel exists in this change.
+These checks describe remaining gaps for [#95](https://github.com/hyperlapse122/think-agent/issues/95). The text-only command fixture uses the existing authorized webhook and an in-process fake adapter.
 
 1. Use a fake adapter with a distinct secret. Reject invalid signatures, group messages, missing senders and a foreign sender whose ID matches the Telegram owner. Assert zero turns and sends.
 2. Replay duplicate updates and identical message IDs from different providers. Switch conversations before recovery. Verify one turn per event and a reply to the original target. Exercise nonnumeric IDs and stop a queued turn.
-3. Capture commands, edits, callback acknowledgments and scheduled sends. Assert zero Telegram calls. Replay expired, repeated and wrong-conversation decisions. Without authenticated actions, leave approval unavailable. Plain chat text must never grant permission.
+3. Capture edits, callback acknowledgments and scheduled sends. Assert zero Telegram calls. Replay expired, repeated and wrong-conversation decisions. Leave approvals unavailable until the channel has an authenticated action path.
 4. Disable streaming and edits. Check ordered plain text within the adapter limit. Simulate rate limits, permanent rejection and a restart after sending. Verify that ambiguous sends stay uncertain and that resends retain their destination.
 5. Disable file transfer and verify an explicit unsupported response without forwarding private content elsewhere. With fake transfers, test each size boundary, false metadata and interrupted downloads. Rerun terminal and event tests to check that their authority stays unchanged.
 

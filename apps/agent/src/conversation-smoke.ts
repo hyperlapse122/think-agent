@@ -6,6 +6,7 @@ import { Chat } from "./chat.ts";
 import type { EndedTurn } from "./chat.ts";
 import { Conversations } from "./conversations.ts";
 import { containsCredential, CREDENTIAL_BLOCKED } from "./credential-filter.ts";
+import { clearDeliverySafetyFixture, exerciseDeliverySafety } from "./delivery-safety-smoke.ts";
 import { waitFor } from "./delegated-edit-smoke.ts";
 import type { Outgoing } from "./deliveries.ts";
 import { exerciseGoalRuns } from "./goal-run-smoke.ts";
@@ -396,6 +397,33 @@ export class ConversationSmoke extends Agent<Env> {
 				await this.cancelSchedule(cleanup.id);
 			}
 		});
+	}
+
+	async runDeliverySafety(release: string) {
+		if (!release || release !== this.env.RELEASE_SHA) {
+			return false;
+		}
+		return this.serialize(async () => {
+			const { storage } = this.ctx;
+			const cleanup = await this.schedule(
+				CLEANUP_DELAY_SECONDS,
+				"clearInterruptedDeliverySafety",
+				null,
+			);
+			try {
+				clearDeliverySafetyFixture(storage);
+				return await exerciseDeliverySafety(storage);
+			} catch {
+				return false;
+			} finally {
+				clearDeliverySafetyFixture(storage);
+				await this.cancelSchedule(cleanup.id);
+			}
+		});
+	}
+
+	async clearInterruptedDeliverySafety() {
+		await this.serialize(async () => clearDeliverySafetyFixture(this.ctx.storage));
 	}
 
 	async clearInterruptedMonitorHistory() {

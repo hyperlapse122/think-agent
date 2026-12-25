@@ -141,6 +141,7 @@ export default defineConfig({
 						"test/web-policy-smoke.test.ts",
 						"test/goal-smoke.test.ts",
 						"test/monitor-history-smoke.test.ts",
+						"test/delivery-safety-smoke.test.ts",
 						"test/plugin-manifest.test.ts",
 						"test/skill-review-smoke.test.ts",
 						"test/job-smoke.test.ts",
