@@ -1,4 +1,4 @@
-import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 import { WebToolPolicy } from "../src/web-tool-policy.ts";
@@ -74,19 +74,18 @@ it("returns a release-bound isolated web policy verdict", async () => {
 });
 
 it("rejects the wrong secret or release and clears interrupted synthetic state on alarm", async () => {
-	await runInDurableObject(fixture(), async (_, { storage }) => {
+	await runInDurableObject(fixture(), (_, { storage }) => {
 		new WebToolPolicy(storage.kv).command("/web_tools disable chat", 100);
 		new web.UrlGrants(storage.sql).setUp();
-		await storage.setAlarm(Date.now() + 60_000);
 	});
 	expect((await smoke("wrong")).status).toBe(401);
 	expect((await smoke(authorization, "stale")).status).toBe(412);
 	expect(await fixture().runWebPolicy("stale")).toBe(false);
-	await runInDurableObject(fixture(), (_, { storage }) => {
+	await runInDurableObject(fixture(), async (instance, { storage }) => {
 		expect(new WebToolPolicy(storage.kv).enabled("chat")).toBe(false);
+		await instance.schedule(0, "clearInterruptedFixture", null);
 	});
-	expect(await runDurableObjectAlarm(fixture())).toBe(true);
-	await expectClean();
+	await vi.waitFor(expectClean);
 });
 
 it.each(["dispatch bypass", "replayed command", "expanded URL grants"])(

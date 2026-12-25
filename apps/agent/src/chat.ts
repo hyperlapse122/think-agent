@@ -320,8 +320,8 @@ export abstract class Chat extends Think<Env> {
 		continuation: async (run) => (await this.hub()).continuationScheduleRun(this.conversation, run),
 		read: async (skill) => (await this.hub()).readReportSkill(skill),
 	});
-	private readonly transcript = new Transcript(this.ctx.storage.sql);
-	private readonly taskList = new TaskList(this.ctx.storage.kv);
+	protected readonly transcript = new Transcript(this.ctx.storage.sql);
+	protected readonly taskList = new TaskList(this.ctx.storage.kv);
 	private contextEpoch = 0;
 	private compactionInProgress = false;
 
@@ -423,7 +423,7 @@ export abstract class Chat extends Think<Env> {
 	}
 
 	/** Asks for what still waits. A restart can come between a turn's pause and its request. */
-	private async askAgain() {
+	protected async askAgain() {
 		await (await this.hub()).askForApprovals(this.conversation, await this.waiting());
 	}
 
@@ -891,11 +891,15 @@ export abstract class Chat extends Think<Env> {
 		await super.clearMessages();
 		if (run) {
 			// Think skips onChatResponse for turns discarded by a reset.
-			await (await this.hub()).finishClearedRun(run);
+			await this.finishClearedRun(run);
 		}
 		this.ctx.storage.kv.delete(LAST_MODEL_INPUT);
 		this.taskList.clear();
 		this.memory?.forgetShown();
+	}
+
+	protected async finishClearedRun(run: string) {
+		await (await this.hub()).finishClearedRun(run);
 	}
 
 	taskProgress() {

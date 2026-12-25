@@ -656,9 +656,7 @@ export class Assistant extends Chat implements Hub {
 	}
 
 	async finishClearedRun(run: string) {
-		if (this.runs.get(run)?.ended === null) {
-			this.runs.finish(run, "aborted");
-		}
+		this.runs.finish(run, "aborted");
 	}
 
 	private checkMcpReportTool(conversation: string, run: string, call: McpCall) {

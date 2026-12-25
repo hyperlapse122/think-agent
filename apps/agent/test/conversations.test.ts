@@ -271,15 +271,32 @@ it("warns before a reset, then empties only that conversation and its work", asy
 	const gate = Promise.withResolvers<void>();
 	model.hold = gate.promise;
 	const running = model.prompts.length;
-	await deliver(update(id(), "Long work"));
-	await waitFor(() => expect(model.prompts.length).toBeGreaterThan(running));
+	const held = id();
+	const run = async () =>
+		runInDurableObject(
+			await main(),
+			(_, { storage }) =>
+				storage.sql
+					.exec<{ status: string; ended: number | null }>(
+						"SELECT status, ended FROM runs WHERE id = ?",
+						`messenger:telegram:message:telegram:42:42:${held}`,
+					)
+					.toArray()[0],
+		);
+	try {
+		await deliver(update(held, "Long work"));
+		await waitFor(() => expect(model.prompts.length).toBeGreaterThan(running));
+		expect(await run()).toEqual({ status: "running", ended: null });
 
-	const warning = await command("/reset draft");
-	expect(warning).toMatch(/deletes the \d+ messages of draft .* unfinished work: 2\./u);
-	expect(await command("/reset nowhere")).toContain("no conversation nowhere");
-	expect(await command("/reset draft confirm")).toBe("draft is empty now.");
-	model.hold = undefined;
-	gate.resolve();
+		const warning = await command("/reset draft");
+		expect(warning).toMatch(/deletes the \d+ messages of draft .* unfinished work: 2\./u);
+		expect(await command("/reset nowhere")).toContain("no conversation nowhere");
+		expect(await command("/reset draft confirm")).toBe("draft is empty now.");
+		expect(await run()).toEqual({ status: "aborted", ended: expect.any(Number) });
+	} finally {
+		model.hold = undefined;
+		gate.resolve();
+	}
 	expect(await command("/approvals")).toBe("Nothing is waiting for approval.");
 	await talk("What do you know?", sent);
 	expect(model.prompts.at(-1)).not.toContain("Saffron");
