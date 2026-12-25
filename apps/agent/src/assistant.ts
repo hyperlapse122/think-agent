@@ -97,6 +97,7 @@ import {
 	ReminderState,
 	REMINDER_ID,
 	reminderTools,
+	scheduleReminder,
 	parseLocalSchedule,
 } from "./reminders.ts";
 import {
@@ -105,12 +106,16 @@ import {
 	reportProposalKey,
 } from "./report-proposal.ts";
 import type { ReportProposalInput, ReportProposalTerms } from "./report-proposal.ts";
+import { SCHEDULE_REMINDER, scheduleApprovalKey } from "./schedule-action.ts";
+import type { ScheduleTerms } from "./schedule-action.ts";
 import { statusRelease } from "./release.ts";
 import type {
 	Reminder,
+	ReminderInput,
 	ReminderSchedule,
 	ReminderScheduler,
 	ScheduledReport,
+	ScheduleResult,
 } from "./reminders.ts";
 import { BudgetError, Runs } from "./runs.ts";
 import type { ModelUsage } from "./runs.ts";
@@ -710,6 +715,59 @@ export class Assistant extends Chat implements Hub {
 		if (!allowsReportTool(scope, "mcp_ask") || !allowsReportTool(scope, mcpReportToolName(call))) {
 			throw new Error(REPORT_TOOL_DENIED);
 		}
+	}
+
+	async prepareSchedule(conversation: string, run: string, input: ReminderInput, direct: boolean) {
+		const epoch = this.approvals.mcpEpoch(conversation);
+		if (
+			!this.conversations.has(conversation) ||
+			epoch === undefined ||
+			!/^(?:messenger:telegram:|client:)/u.test(run)
+		) {
+			throw new Error("Only a turn started by the owner can change reminders.");
+		}
+		const checked = editReminderText(input.text);
+		if (/[\p{Cf}\p{Cc}]/u.test(input.text.replaceAll(/[\t\r\n]/gu, ""))) {
+			throw new Error("Use visible text for the reminder or report request.");
+		}
+		if ("error" in checked) {
+			throw new Error(checked.error);
+		}
+		if (containsOwnerCredential(JSON.stringify(input), this.env)) {
+			throw new Error(CREDENTIAL_BLOCKED);
+		}
+		return { ...input, conversation, epoch, timeZone: this.recurring.timeZone, direct };
+	}
+
+	async dispatchSchedule(
+		conversation: string,
+		run: string,
+		terms: ScheduleTerms,
+		signal: AbortSignal,
+	) {
+		const key = scheduleApprovalKey(terms, run);
+		const authorize = () => {
+			signal.throwIfAborted();
+			if (
+				terms.conversation !== conversation ||
+				terms.epoch !== this.approvals.mcpEpoch(conversation) ||
+				!this.conversations.has(conversation) ||
+				terms.timeZone !== this.recurring.timeZone ||
+				(!terms.direct &&
+					!this.approvals.reportProposalDecision(conversation, key, SCHEDULE_REMINDER))
+			) {
+				throw new Error(REPORT_APPROVAL_STALE);
+			}
+		};
+		authorize();
+		return scheduleReminder(
+			this.reminderScheduler,
+			this.recurring,
+			conversation,
+			this.skills,
+			terms,
+			authorize,
+		);
 	}
 
 	async prepareReportProposal(conversation: string, run: string, input: ReportProposalInput) {
@@ -1786,15 +1844,8 @@ export class Assistant extends Chat implements Hub {
 		return super.beforeTurn(context);
 	}
 
-	private getReminderTools(conversation: string, access: () => TurnAccess) {
-		return reminderTools(
-			this.reminderScheduler,
-			this.recurring,
-			this.env.OWNER_TIME_ZONE,
-			conversation,
-			access,
-			this.skills,
-		);
+	private getReminderTools(access: () => TurnAccess) {
+		return reminderTools(this.reminderScheduler, this.recurring, access);
 	}
 
 	private reportBudgetCommand(text: string, messageId: number) {
@@ -2148,7 +2199,7 @@ export class Assistant extends Chat implements Hub {
 			webAllowed,
 			access: () => this.approvals.turnAccess(caller.conversation, caller.run()),
 			browsers: this.browsers,
-			reminders: (conversation, access) => this.getReminderTools(conversation, access),
+			reminders: (access) => this.getReminderTools(access),
 			workspace: this.workspace,
 			delegations: this.delegations,
 			servers: this.servers,

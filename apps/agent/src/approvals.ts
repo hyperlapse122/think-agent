@@ -5,6 +5,11 @@ import { FILE_EDIT_ACTION } from "./delegate-files.ts";
 import type { FileEditBinding } from "./delegate-files.ts";
 import type { TurnAccess } from "./dispatch-policy.ts";
 import { REPORT_PROPOSAL } from "./report-proposal.ts";
+import { SCHEDULE_REMINDER } from "./schedule-action.ts";
+
+function scheduleApproval(action: string) {
+	return action === REPORT_PROPOSAL || action === SCHEDULE_REMINDER;
+}
 
 const EXPIRES_MS = 24 * 60 * 60 * 1000;
 const KEEP_MS = 30 * EXPIRES_MS;
@@ -64,7 +69,7 @@ export interface Waiting {
 	mcp?: McpOffer;
 	toolCallId?: string;
 	fileEdit?: FileEditBinding;
-	reportProposal?: { epoch: string; key: string };
+	scheduleApproval?: { epoch: string; key: string };
 }
 
 /**
@@ -155,7 +160,7 @@ export class Approvals {
 			this.pending()
 				.filter(
 					({ id, action }) =>
-						(action !== FILE_EDIT_ACTION && action !== REPORT_PROPOSAL) ||
+						(action !== FILE_EDIT_ACTION && !scheduleApproval(action)) ||
 						this.previewSent?.(`approval:${id}`),
 				)
 				.map(({ id, action }) => `${id} ${action}`)
@@ -189,8 +194,8 @@ export class Approvals {
 			return;
 		}
 		const chat = await this.open(conversation);
-		if (decision === "approved" && row.action === REPORT_PROPOSAL && row.expires <= Date.now()) {
-			await chat.rejectExecution(execution, "The report proposal expired.", {
+		if (decision === "approved" && scheduleApproval(row.action) && row.expires <= Date.now()) {
+			await chat.rejectExecution(execution, "The schedule approval expired.", {
 				autoContinue: false,
 			});
 		} else if (decision === "approved") {
@@ -211,14 +216,14 @@ export class Approvals {
 			await chat.approveExecution(execution);
 		} else if (decision === "rejected") {
 			await chat.rejectExecution(execution, "The owner rejected this action.", {
-				autoContinue: row.action !== FILE_EDIT_ACTION && row.action !== REPORT_PROPOSAL,
+				autoContinue: row.action !== FILE_EDIT_ACTION && !scheduleApproval(row.action),
 			});
 		} else {
 			await chat.rejectExecution(execution, "Nobody approved this in 24 hours.", {
 				autoContinue: false,
 			});
 		}
-		if (row.action === REPORT_PROPOSAL) {
+		if (scheduleApproval(row.action)) {
 			this.sql.exec("UPDATE approvals SET report_dispatched = 1 WHERE id = ?", row.id);
 		}
 		if (row.action === FILE_EDIT_ACTION) {
@@ -259,7 +264,7 @@ export class Approvals {
 			input,
 			mcp,
 			fileEdit,
-			reportProposal,
+			scheduleApproval: offer,
 		} of waiting) {
 			if (action === FILE_EDIT_ACTION && !fileEdit) {
 				continue;
@@ -267,8 +272,8 @@ export class Approvals {
 			const scheduleRun = this.scheduleRun(conversation, run);
 			const attended = !scheduleRun && isAttended(run);
 			if (
-				action === REPORT_PROPOSAL &&
-				(!attended || !reportProposal || this.mcpEpoch(conversation) !== reportProposal.epoch)
+				scheduleApproval(action) &&
+				(!attended || !offer || this.mcpEpoch(conversation) !== offer.epoch)
 			) {
 				continue;
 			}
@@ -288,12 +293,12 @@ export class Approvals {
 				now + EXPIRES_MS,
 				scheduleRun ?? null,
 				fileEdit ? JSON.stringify(fileEdit) : null,
-				reportProposal?.key ?? null,
+				offer?.key ?? null,
 			);
 			const row = this.sql
 				.exec<Row>("SELECT * FROM approvals WHERE execution = ?", executionId)
 				.toArray()[0];
-			if (reportProposal && !row) {
+			if (offer && !row) {
 				await (
 					await this.open(conversation)
 				).rejectExecution(
@@ -305,8 +310,7 @@ export class Approvals {
 			if (
 				row?.state === "pending" &&
 				(!fileEdit || row.file_edit === JSON.stringify(fileEdit)) &&
-				(!reportProposal ||
-					(row.conversation === conversation && row.report_key === reportProposal.key))
+				(!offer || (row.conversation === conversation && row.report_key === offer.key))
 			) {
 				const eligible =
 					mcp &&
@@ -366,11 +370,11 @@ export class Approvals {
 			return { text: "Unknown approval." };
 		}
 		if (
-			(row.action === FILE_EDIT_ACTION || row.action === REPORT_PROPOSAL) &&
+			(row.action === FILE_EDIT_ACTION || scheduleApproval(row.action)) &&
 			row.conversation !== this.currentConversation?.()
 		) {
 			return {
-				text: `Open ${row.conversation} to decide this ${row.action === FILE_EDIT_ACTION ? "file edit" : "report proposal"}.`,
+				text: `Open ${row.conversation} to decide this ${row.action === FILE_EDIT_ACTION ? "file edit" : "schedule"}.`,
 			};
 		}
 		if (row.state !== "pending") {
@@ -384,11 +388,11 @@ export class Approvals {
 			return { text: "The file review has not been delivered. Check /deliveries." };
 		}
 		if (
-			row.action === REPORT_PROPOSAL &&
+			scheduleApproval(row.action) &&
 			choice === "approve" &&
 			!this.previewSent?.(`approval:${id}`)
 		) {
-			return { text: "The report proposal has not been delivered. Check /deliveries." };
+			return { text: "The schedule approval has not been delivered. Check /deliveries." };
 		}
 		if (choice === "conversation" || choice === "always") {
 			const epoch = this.mcpEpoch(row.conversation);
@@ -549,14 +553,14 @@ export class Approvals {
 		);
 	}
 
-	reportProposalDecision(conversation: string, key: string) {
+	reportProposalDecision(conversation: string, key: string, action = REPORT_PROPOSAL) {
 		return this.sql
 			.exec<{ report_job: string | null }>(
 				`SELECT report_job FROM approvals WHERE conversation = ? AND report_key = ?
 			AND action = ? AND state = 'approved' AND attended = ? AND expires > ?`,
 				conversation,
 				key,
-				REPORT_PROPOSAL,
+				action,
 				OWNER_STARTED,
 				Date.now(),
 			)
@@ -571,8 +575,9 @@ export class Approvals {
 		return this.sql
 			.exec<ApprovalDecision>(
 				`SELECT execution, conversation, state AS decision FROM approvals
-			WHERE action = ? AND state IN ('approved', 'rejected', 'expired') AND report_dispatched IS NULL`,
+			WHERE action IN (?, ?) AND state IN ('approved', 'rejected', 'expired') AND report_dispatched IS NULL`,
 				REPORT_PROPOSAL,
+				SCHEDULE_REMINDER,
 			)
 			.toArray();
 	}

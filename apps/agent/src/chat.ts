@@ -41,7 +41,17 @@ import {
 	reportProposalTerms,
 } from "./report-proposal.ts";
 import type { ReportProposalInput, ReportProposalTerms } from "./report-proposal.ts";
-import type { ScheduledReport } from "./reminders.ts";
+import { reminderInput } from "./reminders.ts";
+import type { ReminderInput, ScheduledReport, ScheduleResult } from "./reminders.ts";
+import {
+	SCHEDULE_REMINDER,
+	exactScheduleRequest,
+	scheduleAction,
+	scheduleApprovalKey,
+	scheduleApprovalPreview,
+	scheduleTerms,
+} from "./schedule-action.ts";
+import type { ScheduleTerms } from "./schedule-action.ts";
 import { allowsReportTool, REPORT_TOOL_DENIED, usesReportTools } from "./report-tools.ts";
 import type { ReportToolScope } from "./report-tools.ts";
 import { ReportSkill } from "./report-skill.ts";
@@ -91,22 +101,8 @@ const INSTRUCTION_TOOLS = new Set([
 	"memory_admin",
 	"task_list",
 	REPORT_PROPOSAL,
+	SCHEDULE_REMINDER,
 ]);
-
-function explicitScheduleRequest(text: string, input: unknown) {
-	const request = text.trim();
-	if (blockedInstruction(request) || /[\r\n]/u.test(request)) {
-		return false;
-	}
-	const report =
-		input !== null && typeof input === "object" && "mode" in input && input.mode === "report";
-	if (report && !/\b(?:report|summary|digest|briefing)\b/iu.test(request)) {
-		return false;
-	}
-	return /^(?:please[ ,]+|(?:can|could|would) you )?(?:(?:schedule|remind me|set (?:up|a reminder)|create (?:a reminder|a report))\b|send me\s+(?:a |the )?(?:daily|weekly|weekday)\b)/iu.test(
-		request,
-	);
-}
 
 function scansTool(name: string) {
 	return INSTRUCTION_TOOLS.has(name) || name.startsWith("second_brain__");
@@ -128,6 +124,7 @@ function scanSkillSection(text: string) {
 function toolInputHasCredential(name: string, input: unknown) {
 	return (
 		(name === REPORT_PROPOSAL ||
+			name === SCHEDULE_REMINDER ||
 			name === "task_list" ||
 			name === "skills" ||
 			(name === "mcp" && isSkillRead(input))) &&
@@ -262,6 +259,18 @@ export interface Hub {
 		toolCallId: string,
 	): Promise<string>;
 	tell(message: Outgoing): Promise<boolean>;
+	prepareSchedule(
+		conversation: string,
+		run: string,
+		input: ReminderInput,
+		direct: boolean,
+	): Promise<ScheduleTerms>;
+	dispatchSchedule(
+		conversation: string,
+		run: string,
+		terms: ScheduleTerms,
+		signal: AbortSignal,
+	): Promise<ScheduleResult>;
 	prepareReportProposal(
 		conversation: string,
 		run: string,
@@ -587,6 +596,22 @@ export abstract class Chat extends Think<Env> {
 				actionRefusal: async (run, name) =>
 					(await this.reportSkillRefusal(run)) ?? (await this.reportToolRefusal(run, name)),
 			}),
+			[SCHEDULE_REMINDER]: scheduleAction(
+				async (input, run) => {
+					const source = this.schedulingSource;
+					if (!source || source.run !== run) {
+						throw new Error("Only a turn started by the owner can change reminders.");
+					}
+					return (await this.hub()).prepareSchedule(
+						this.conversation,
+						run,
+						input,
+						exactScheduleRequest(source.text, input),
+					);
+				},
+				async (terms, run, signal) =>
+					(await this.hub()).dispatchSchedule(this.conversation, run, terms, signal),
+			),
 			[FILE_EDIT_ACTION]: delegatedEditAction(async (run, requestId, toolCallId) =>
 				(await this.hub()).applyDelegatedEdit(this.conversation, run, requestId, toolCallId),
 			),
@@ -887,24 +912,16 @@ export abstract class Chat extends Think<Env> {
 				input: reportProposalInput.parse(input),
 			};
 		}
-		if (toolName === "schedule_reminder" && requestId) {
-			if (
-				/^(?:messenger:|client:)/u.test(requestId) &&
-				(this.schedulingSource?.run !== requestId ||
-					!explicitScheduleRequest(this.schedulingSource.text, input))
-			) {
+		if (toolName === SCHEDULE_REMINDER) {
+			if (!this.schedulingSource || this.schedulingSource.run !== requestId) {
 				return {
 					action: "block" as const,
-					reason:
-						"Scheduling needs an explicit owner request. Use propose_report to suggest a recurring report.",
+					reason: "Only a turn started by the owner can change reminders.",
 				};
 			}
-			if (requestId.startsWith("decision-continue:")) {
-				return {
-					action: "block" as const,
-					reason:
-						"Only a turn started by the owner can change reminders. Send a direct scheduling request.",
-				};
+			const parsed = reminderInput.safeParse(input);
+			if (parsed.success) {
+				return { action: "allow" as const, input: parsed.data };
 			}
 		}
 		if (toolName === FILE_EDIT_ACTION) {
@@ -1116,6 +1133,10 @@ export abstract class Chat extends Think<Env> {
 				descriptor.action === REPORT_PROPOSAL
 					? reportProposalTerms.safeParse(descriptor.input).data
 					: undefined;
+			const schedule =
+				descriptor.action === SCHEDULE_REMINDER
+					? scheduleTerms.safeParse(descriptor.input).data
+					: undefined;
 			return {
 				executionId,
 				run: descriptor.requestId,
@@ -1123,11 +1144,15 @@ export abstract class Chat extends Think<Env> {
 				summary: descriptor.summary,
 				input: terms
 					? reportProposalPreview(terms)
-					: JSON.stringify(call ?? descriptor.input, null, 2),
-				reportProposal: terms && {
-					epoch: terms.epoch,
-					key: reportProposalKey(terms, descriptor.requestId),
-				},
+					: schedule
+						? scheduleApprovalPreview(schedule)
+						: JSON.stringify(call ?? descriptor.input, null, 2),
+				scheduleApproval: terms
+					? { epoch: terms.epoch, key: reportProposalKey(terms, descriptor.requestId) }
+					: schedule && {
+							epoch: schedule.epoch,
+							key: scheduleApprovalKey(schedule, descriptor.requestId),
+						},
 				toolCallId: descriptor.toolCallId,
 				mcp: call &&
 					binding?.reuse && {

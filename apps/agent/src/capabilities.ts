@@ -30,7 +30,7 @@ type SharedBindings = WebBindings & {
 	reportToolAllowed: (name: string) => boolean;
 	access: () => TurnAccess;
 	browsers: BrowserSessions;
-	reminders: (conversation: string, access: () => TurnAccess) => ReturnType<typeof reminderTools>;
+	reminders: (access: () => TurnAccess) => ReturnType<typeof reminderTools>;
 	workspace: Workspace;
 	delegations: Delegations;
 	servers: McpServers;
@@ -86,7 +86,7 @@ const capabilities: ReadonlyArray<Capability> = [
 		}),
 	},
 	{
-		shared: ({ reminders, caller, access }) => reminders(caller.conversation, access),
+		shared: ({ reminders, access }) => reminders(access),
 		actions: ({ hub, conversation }) => ({
 			[REPORT_PROPOSAL]: reportProposalAction(
 				async (input, run) => (await hub()).prepareReportProposal(conversation, run, input),

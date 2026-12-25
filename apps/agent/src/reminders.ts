@@ -40,9 +40,11 @@ export function parseLocalSchedule(value: string): ThinkWallClockSchedule | unde
 
 const textSchema = z.string().trim().min(1).max(3500);
 
-const inputSchema = z.object({
+export const reminderInput = z.object({
 	when: z
 		.string()
+		.trim()
+		.max(120)
 		.describe(
 			"One of: an ISO 8601 timestamp with an explicit offset; `every day at HH:mm`, `every weekday at HH:mm` or `every week on monday,friday at HH:mm` in the owner's local time; or a five-field UTC cron for anything else",
 		),
@@ -59,7 +61,7 @@ const inputSchema = z.object({
 		),
 });
 
-export const manualReminderSchema = inputSchema.pick({ mode: true, skill: true }).extend({
+export const manualReminderSchema = reminderInput.pick({ mode: true, skill: true }).extend({
 	text: z.string(),
 	conversation: z.string().optional(),
 	proposalEpoch: z.string().optional(),
@@ -636,96 +638,100 @@ export function editReminderText(input: string): { text: string } | { error: str
 	return { text };
 }
 
+export type ReminderInput = z.infer<typeof reminderInput>;
+
+export async function scheduleReminder(
+	scheduler: ReminderScheduler,
+	recurring: ReminderState,
+	conversation: string,
+	skills: Skills,
+	{ when, text, mode, skill }: ReminderInput,
+	authorize: () => void,
+) {
+	const timeZone = recurring.timeZone;
+	if (skill) {
+		if (mode !== "report") {
+			return {
+				error: "Only reports can use a skill. Schedule a report or remove the attachment.",
+			};
+		}
+		const checked = skills.readReportSkill(skill);
+		if ("error" in checked) {
+			return {
+				error: `${checked.error} Use /skills usage to find an active revision. Use /skills archived to find skills you can restore.`,
+			};
+		}
+	}
+	const reminder: Reminder = { mode, text, conversation, ...(skill && { skill }) };
+	const value = when.trim();
+	const local = parseLocalSchedule(value);
+	if (local) {
+		return recurring.mutate(async () => {
+			authorize();
+			const id = recurring.add({ schedule: local, ...reminder });
+			if (!id) {
+				return { error: `At most ${MAX_RECURRING} recurring reminders are allowed.` };
+			}
+			await scheduler.reschedule();
+			return { id, schedule: local, timeZone, text, mode, ...(skill && { skill }) };
+		});
+	}
+	const date = z.iso.datetime({ offset: true }).safeParse(value);
+	if (!date.success && value.split(/\s+/).length !== 5) {
+		return { error: "Provide one of the forms that `when` describes." };
+	}
+	const timing = date.success ? new Date(value) : value;
+	if (typeof timing !== "string" && timing.getTime() < Date.now() + 1000) {
+		return { error: "Choose a future time at least one second away." };
+	}
+	const payload = {
+		...reminder,
+		...(typeof timing === "string" ? null : { dueAt: timing.toISOString() }),
+	};
+	return recurring.mutate(async () => {
+		let originalMatch: ReminderSchedule | undefined;
+		for (const schedule of await scheduler.list()) {
+			if (!isReminder(schedule) || !matchesSchedule(schedule, timing, payload)) {
+				continue;
+			}
+			const id = schedule.payload.replacementFor ?? schedule.id;
+			if (!recurring.isCurrent(id, schedule.id)) {
+				continue;
+			}
+			const current = recurring.text(id, schedule.payload.text);
+			if (current === text) {
+				return describe(schedule, recurring);
+			}
+			if (schedule.payload.text === text) {
+				originalMatch ??= schedule;
+			}
+		}
+		if (originalMatch) {
+			return editedMatch(originalMatch, recurring, text);
+		}
+		authorize();
+		let schedule: ReminderSchedule;
+		try {
+			schedule = await scheduler.add(timing, payload);
+		} catch (error) {
+			if (typeof timing !== "string") {
+				throw error;
+			}
+			// The Agents scheduler validates the cron expression before writing it.
+			return { error: "Could not schedule this UTC cron expression." };
+		}
+		return describe(schedule, recurring);
+	});
+}
+
+export type ScheduleResult = Awaited<ReturnType<typeof scheduleReminder>>;
+
 export function reminderTools(
 	scheduler: ReminderScheduler,
 	recurring: ReminderState,
-	timeZone: string,
-	conversation: string,
 	access: () => TurnAccess,
-	skills: Skills,
 ) {
 	return {
-		schedule_reminder: tool({
-			description: `Create a Telegram reminder or report when the owner's current message explicitly asks to schedule it. To suggest a recurring report, use propose_report. The owner's time zone is ${timeZone}.`,
-			inputSchema,
-			execute: async ({ when, text, mode, skill }) => {
-				const error = ownerRefusal(access(), "reminders");
-				if (error) {
-					return { error };
-				}
-				if (skill) {
-					if (mode !== "report") {
-						return {
-							error: "Only reports can use a skill. Schedule a report or remove the attachment.",
-						};
-					}
-					const checked = skills.readReportSkill(skill);
-					if ("error" in checked) {
-						return {
-							error: `${checked.error} Use /skills usage to find an active revision. Use /skills archived to find skills you can restore.`,
-						};
-					}
-				}
-				const reminder: Reminder = { mode, text, conversation, ...(skill && { skill }) };
-				const value = when.trim();
-				const local = parseLocalSchedule(value);
-				if (local) {
-					return recurring.mutate(async () => {
-						const id = recurring.add({ schedule: local, ...reminder });
-						if (!id) {
-							return { error: `At most ${MAX_RECURRING} recurring reminders are allowed.` };
-						}
-						await scheduler.reschedule();
-						return { id, schedule: local, timeZone, text, mode, ...(skill && { skill }) };
-					});
-				}
-				const date = z.iso.datetime({ offset: true }).safeParse(value);
-				if (!date.success && value.split(/\s+/).length !== 5) {
-					return { error: "Provide one of the forms that `when` describes." };
-				}
-				const timing = date.success ? new Date(value) : value;
-				if (typeof timing !== "string" && timing.getTime() < Date.now() + 1000) {
-					return { error: "Choose a future time at least one second away." };
-				}
-				const payload = {
-					...reminder,
-					...(typeof timing === "string" ? null : { dueAt: timing.toISOString() }),
-				};
-				return recurring.mutate(async () => {
-					let originalMatch: ReminderSchedule | undefined;
-					for (const schedule of await scheduler.list()) {
-						if (!isReminder(schedule) || !matchesSchedule(schedule, timing, payload)) {
-							continue;
-						}
-						const id = schedule.payload.replacementFor ?? schedule.id;
-						if (!recurring.isCurrent(id, schedule.id)) {
-							continue;
-						}
-						const current = recurring.text(id, schedule.payload.text);
-						if (current === text) {
-							return describe(schedule, recurring);
-						}
-						if (schedule.payload.text === text) {
-							originalMatch ??= schedule;
-						}
-					}
-					if (originalMatch) {
-						return editedMatch(originalMatch, recurring, text);
-					}
-					let schedule: ReminderSchedule;
-					try {
-						schedule = await scheduler.add(timing, payload);
-					} catch (error) {
-						if (typeof timing !== "string") {
-							throw error;
-						}
-						// The Agents scheduler validates the cron expression before writing it.
-						return { error: "Could not schedule this UTC cron expression." };
-					}
-					return describe(schedule, recurring);
-				});
-			},
-		}),
 		list_reminders: tool({
 			description:
 				"List the owner's Telegram reminders and scheduled reports, including paused jobs and any attached skill name and revision.",
