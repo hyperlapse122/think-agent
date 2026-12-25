@@ -3,6 +3,8 @@ import { env, exports } from "cloudflare:workers";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { ModelSettings } from "../src/model-settings.ts";
 import { ModelSmoke } from "../src/model-smoke.ts";
+import { ReminderState } from "../src/reminders.ts";
+import { Runs } from "../src/runs.ts";
 import { spyOnGateway } from "./harness.ts";
 
 function smoke(secret = "client-secret", release = env.RELEASE_SHA) {
@@ -61,7 +63,11 @@ function expectClean() {
 	return runInDurableObject(fixture(), async (_, { storage }) => {
 		expect(Array.from(storage.kv.list())).toEqual([]);
 		expect(
-			storage.sql.exec("SELECT name FROM sqlite_master WHERE name = 'owner_menus'").toArray(),
+			storage.sql
+				.exec(
+					"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB '_cf_*' AND name NOT GLOB 'sqlite_*'",
+				)
+				.toArray(),
 		).toEqual([]);
 		expect(await storage.getAlarm()).toBeNull();
 	});
@@ -162,6 +168,35 @@ it("fails and cleans up if the stale reset is accepted", async () => {
 	await expectClean();
 	bypass.mockRestore();
 	expect((await smoke()).status).toBe(200);
+});
+
+it("fails and cleans up if report routing is lost before dispatch", async () => {
+	const { primary, fallback } = catalogs();
+	const drop = vi.spyOn(Runs.prototype, "snapshotReportModel").mockImplementation(() => {});
+	await expectFailure("report-routing");
+	await expectClean();
+	expect(primary).toHaveBeenCalledTimes(1);
+	expect(fallback).toHaveBeenCalledTimes(1);
+	drop.mockRestore();
+	expect((await smoke()).status).toBe(200);
+	await expectClean();
+});
+
+it("fails and cleans up if the report override cannot be cleared", async () => {
+	catalogs();
+	const set = ReminderState.prototype.setReportModel;
+	const ignoreClear = vi
+		.spyOn(ReminderState.prototype, "setReportModel")
+		.mockImplementation(function (this: ReminderState, id, model) {
+			if (model) {
+				set.call(this, id, model);
+			}
+		});
+	await expectFailure("report-routing");
+	await expectClean();
+	ignoreClear.mockRestore();
+	expect((await smoke()).status).toBe(200);
+	await expectClean();
 });
 
 it("bounds stalled Workers AI metadata and prevents follow-up pages after the deadline", async () => {

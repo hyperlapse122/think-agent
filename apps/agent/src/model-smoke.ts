@@ -1,7 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import { fallbackRoutes } from "./fallback-routes.ts";
+import { JobHistory } from "./job-history.ts";
 import { Menus } from "./menus.ts";
 import { deploymentModels, ModelSettings } from "./model-settings.ts";
+import type { ModelSelection } from "./model-settings.ts";
+import { manualReminderOccurrence, ReminderState } from "./reminders.ts";
+import { Runs } from "./runs.ts";
 import type { Reply } from "./telegram.ts";
 
 const CATALOG_TIMEOUT_MS = 8000;
@@ -19,6 +23,7 @@ export const modelStages = [
 	"reopen",
 	"stale-reset",
 	"reset",
+	"report-routing",
 	"cleanup",
 ] as const;
 type ModelStage = (typeof modelStages)[number];
@@ -27,6 +32,10 @@ function requireCheck(condition: unknown): asserts condition {
 	if (!condition) {
 		throw new Error("Model smoke assertion failed");
 	}
+}
+
+function manualReportRun(id: string, request: number) {
+	return `schedule:${manualReminderOccurrence(id, request)}`;
 }
 
 function buttons(reply: Reply | undefined) {
@@ -151,6 +160,89 @@ async function exerciseModels(
 	requireCheck(
 		JSON.stringify((await models.resolveTurn()).foreground) === JSON.stringify(defaults),
 	);
+
+	enter("report-routing");
+	await exerciseReportRouting(storage, models, primary.id, fallback.id);
+}
+
+async function exerciseReportRouting(
+	storage: DurableObjectStorage,
+	models: ModelSettings,
+	defaultId: string,
+	reportModelId: string,
+) {
+	const reportId = "fixture-report";
+	const siblingId = "fixture-sibling";
+	const report = { mode: "report", text: "Count the parcels." } as const;
+	const requested = Date.now();
+	const reminders = new ReminderState(storage, "UTC");
+	const openRuns = () => new Runs(storage, { run: 100, day: 100 }, {}, "UTC");
+	const runs = openRuns();
+	const jobs = new JobHistory(storage.sql, runs);
+	reminders.setUp();
+	runs.setUp();
+	jobs.setUp();
+
+	requireCheck((await models.resolveReport()).source === "Conversation model");
+	const { schedule } = await models.resolveMenu();
+	requireCheck(
+		(await models.changeOverride("schedule", defaultId, "primary", schedule.revision)) ===
+			undefined,
+	);
+	reminders.setReportModel(reportId, { id: reportModelId, provider: "fallback" });
+
+	const queue = async (state: ReminderState, id: string, request: number) => {
+		const resolved = await models.resolveReport(state.reportModel(id));
+		storage.transactionSync(() => {
+			jobs.queueManual(id, request, requested, report, state);
+			runs.snapshotReportModel(manualReportRun(id, request), resolved.selection);
+		});
+		return resolved;
+	};
+
+	const selected = await queue(reminders, reportId, 1);
+	requireCheck(
+		selected.source === "Report model" &&
+			selected.selection.primary === reportModelId &&
+			selected.selection.provider === "workers-ai" &&
+			selected.warnings.length === 0,
+	);
+	const sibling = await queue(reminders, siblingId, 2);
+	requireCheck(
+		sibling.source === "Scheduled report default" &&
+			sibling.selection.primary === defaultId &&
+			sibling.selection.provider === undefined &&
+			sibling.warnings.length === 0,
+	);
+
+	reminders.setReportModel(reportId);
+	const reopened = new ReminderState(storage, "UTC");
+	const reopenedRuns = openRuns();
+	const reopenedJobs = new JobHistory(storage.sql, reopenedRuns);
+	const dispatch = async (id: string, request: number, expected: ModelSelection) => {
+		let submitted = false;
+		await reopenedJobs.dispatchManual(request, {
+			message: async () => {
+				throw new Error("Unexpected literal reminder");
+			},
+			report: async (_, run, _text, { origin }) => {
+				requireCheck(run === manualReportRun(id, request));
+				const snapshot = reopenedRuns.queuedReportModel(run);
+				requireCheck(snapshot);
+				const { background } = await models.resolveTurn({ origin, snapshot });
+				requireCheck(JSON.stringify(background) === JSON.stringify(expected));
+				submitted = true;
+			},
+		});
+		requireCheck(submitted && reopenedJobs.manualRun(request)?.payload === null);
+	};
+
+	requireCheck(reopened.reportModel(reportId) === undefined);
+	await dispatch(reportId, 1, selected.selection);
+	await dispatch(siblingId, 2, sibling.selection);
+	const future = await queue(reopened, reportId, 3);
+	requireCheck(future.source === "Scheduled report default");
+	await dispatch(reportId, 3, sibling.selection);
 }
 
 export class ModelSmoke extends DurableObject<Env> {

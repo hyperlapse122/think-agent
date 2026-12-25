@@ -528,11 +528,13 @@ for probe in stale wrong-release unexpected-status extra-fields timeout; do
 	expect_fixture_attempts "$probe" "$MOCK_DIR/skills-attempts"
 	[[ $(cat "$GITHUB_STEP_SUMMARY") != *'Skills smoke'* ]]
 done
-models_failure='{"release":"test-sha","checks":{"models":"failed"},"stage":"catalog"}'
-MODELS_PROBE=models-catalog expect_failure 'Live catalog unavailable' "$healthy" "Model settings smoke: $models_failure"
-[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "Model settings smoke: \`$models_failure\`" ]]
-[[ $(wc -l <"$MOCK_DIR/models-attempts") == 1 ]]
-[[ ! -s $MOCK_DIR/documents-attempts ]]
+for stage in catalog report-routing; do
+	models_failure='{"release":"test-sha","checks":{"models":"failed"},"stage":"'"$stage"'"}'
+	MODELS_PROBE=models-$stage expect_failure "Model smoke failure at $stage" "$healthy" "Model settings smoke: $models_failure"
+	[[ $(tail -n 1 "$GITHUB_STEP_SUMMARY") == "Model settings smoke: \`$models_failure\`" ]]
+	[[ $(wc -l <"$MOCK_DIR/models-attempts") == 1 ]]
+	[[ ! -s $MOCK_DIR/documents-attempts ]]
+done
 for probe in failed 'models-private detail' wrong-release false-pass extra-fields timeout; do
 	MODELS_PROBE=$probe expect_failure "$probe" "$healthy" 'Model settings smoke'
 	[[ $(cat "$GITHUB_STEP_SUMMARY") != *'Model settings smoke'* ]]
